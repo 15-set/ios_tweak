@@ -18,5 +18,9 @@
   "insulation_0.1.43_iphoneos-arm64.deb": {
     "name": "",
     "desc": "充电使用原生温控"
+  },
+  "insulation_0.1.43.deb": {
+    "name": "",
+    "desc": "解除温控。CPU模式可选原生温控/模拟低电/防止降频;充电组新增开关,选择充电时是否让位苹果原生温控（默认开）。作者:be-huge&doimty&King"
   }
 }
