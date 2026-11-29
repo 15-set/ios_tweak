@@ -26,14 +26,14 @@ Version: 0.1.43
 Maintainer: doimty
 Installed-Size: 950
 Depends: firmware (>= 15.0)
-Filename: debs/insulation_0.1.43.deb
+Filename: debs/insulation_0.1.43_iphoneos-arm64.deb
 Size: 118442
 MD5sum: d06d2b960253b13bad0dd82040f29f80
 SHA1: 883e838b5a9c46f8f23e66126815387680a15957
 SHA256: 40ec69784d3d4412db445f7bc619d588b65ecb43287e3c6c3d7a9b071c1c244d
 SHA512: 2dae335b6bb64a5b08b101aeb024c047eb463e36405b7edb1ac948cba50f5ea719fc0a27d3da0cce449a716cfbbaef490ecdc1b9936601bb100cdad48b405f10
 Section: Tweaks
-Description: 解除温控。CPU 模式可选原生温控/模拟低电/防止降频；充电组新增开关，选择充电时是否让位苹果原生温控（默认开）。作者: be-huge & doimty & King
+Description: 充电使用原生温控
 Name: insulation
 Author: be-huge & doimty & King
 
