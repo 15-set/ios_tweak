@@ -21,21 +21,22 @@ Author: DangKhoa (汉化: King)
 icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
 Package: com.be-huge.insulation
-Architecture: iphoneos-arm64
-Version: 0.1.39.3
+Architecture: iphoneos-arm64e
+Version: 0.1.39.47
 Maintainer: doimty
-Installed-Size: 950
+Installed-Size: 1029
 Depends: firmware (>= 15.0)
-Filename: debs/insulation_0.1.39.3_iphoneos-arm64.deb
-Size: 122156
-MD5sum: cdbe41c18b2353f8980fa3405f31102f
-SHA1: 0feb798a24c9dd930960397ca4d17f4a63521c1f
-SHA256: 129c27fb92fd071c9ff681822542a758851fca721de99bfd98b6bf502ccb2c33
-SHA512: e397bf87a18d3f2a2952c080d8d9630825cd9a4be72b2a8bb127251ae82c329fc12a3281e0f46beaf8afc0ae0510db0433696f3784a6e8aa06bbe692ddaa1686
+Filename: debs/insulation_0.1.39.47_iphoneos-arm64e.deb
+Size: 198542
+MD5sum: 962a4221bcd90ddc4fb8eaa6a12145b0
+SHA1: 03c6d92b0902202adae859e78f31649bce64ffda
+SHA256: 742acd60aaf60457b9a4e50b6a6b83cb3b218eea9e447d6bf144402b03422091
+SHA512: 765d0894cb612519e7c38d38b399ce15ef2b7129062c82086931cbb93d0a5a7b6e6be5340905a5d84e846b94c12943ab0a6955faba987369b09c839e679faedd
 Section: Tweaks
 Description: 充电使用原生温控
 Name: insulation
 Author: be-huge & doimty & King
+icon: https://huayuarc.github.io/icon/Insulation.png
 
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
