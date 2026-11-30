@@ -22,16 +22,16 @@ icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
 Package: com.be-huge.insulation
 Architecture: iphoneos-arm64
-Version: 0.1.47
+Version: 0.1.49
 Maintainer: doimty
 Installed-Size: 950
 Depends: firmware (>= 15.0)
-Filename: debs/insulation_0.1.47_iphoneos-arm64.deb
-Size: 69420
-MD5sum: 2e996aad9b9b7604dcd09508d4824835
-SHA1: af981a9f25f017169a70d07bc75b0e0b7326e7d8
-SHA256: 6a081dc3d5938d93b519afe4585552aea0ce4b860a0a41ce36f8f6ec58116648
-SHA512: 3f0c715baddda50872b0093c26150d107540436c0681cc05d584ffcb03a9cdd3239dd10f15ecab5b1c1744629eaad934bcea9b819189802d42eace118e9ce6be
+Filename: debs/insulation_0.1.49_iphoneos-arm64.deb
+Size: 70852
+MD5sum: 0503693dced1a7b4c252b7784183250a
+SHA1: 352f68dc09c93809c0ba8653a906cc32a76306ad
+SHA256: bc8ebf013992b56b57128ce2dc88a60909f77ffbce0da9987119bb3da87b825d
+SHA512: a0234c44e025c3ab25b75c3c8a77863cd23cd28724485451fd0913b67f1d5136f150e100254d3d807d660c5a66d93839e72ddd190d896f54336f45ce7d72d4db
 Section: Tweaks
 Description: 解除温控。CPU模式可选原生温控/模拟低电/ 防止降频;充电组开关选择充电时是否让位苹果原生温控(默认开)。
 Name: insulation
