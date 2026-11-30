@@ -20,6 +20,25 @@ Name: HotspotPro (简体中文)
 Author: DangKhoa (汉化: King)
 icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
+Package: com.be-huge.insulation
+Architecture: iphoneos-arm64e
+Version: 1.0
+Maintainer: doimty
+Installed-Size: 1029
+Depends: firmware (>= 15.0)
+Filename: debs/insulation_1.0_chargelimit 升级.deb
+Size: 130612
+MD5sum: 478fa1bfb6c8de8bdbd22642bee2c8e0
+SHA1: 4d9dc42d937bd70f02a5445f6fe42ec8ace5207b
+SHA256: c5030eeaf016723dfffc369ecf34a348669b7ff61d0bc8d3571c32d75db3f337
+SHA512: a64cdb93b454ce81829b4773c20f9d187a65041a147d744a2ff0673dd972d7627a18706716054ab9461cf6a0e2ec7560ccd2513d0599a1e6f972efae188c8ded
+Section: Tweaks
+Description: 解除温控，一切从简即可。支持命令行切换模式：ins off（原生温控）/ ins low（低功耗）/ ins max（全性能）/ ins status（查看当前模式）
+ 新增：电池温度控制（来自 ChargeLimiter）（温控增强：King）
+Name: insulation
+Author: be-huge & doimty & King
+icon: https://huayuarc.github.io/icon/Insulation.png
+
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
 Version: 2.5.1-18
