@@ -37,23 +37,6 @@ Description: 解除温控。CPU模式可选原生温控/模拟低电/ 防止降�
 Name: insulation
 Author: be-huge & doimty & King
 
-Package: com.wkk.aihuishounolaunchad
-Architecture: iphoneos-arm64
-Version: 1.0-1
-Maintainer: wkk
-Installed-Size: 168
-Depends: mobilesubstrate
-Filename: debs/爱回收去广告_1.0-1_iphoneos-arm64.deb
-Size: 3248
-MD5sum: c3f3d570f4456150c41c941ea82057a5
-SHA1: b89dfc19e8145e61d021149b53b52d5ea3e8e336
-SHA256: 6567a8703dd075d44711e8f3945212cf486dd700af9a562c5ef60c444b3e86ac
-SHA512: 3e92e1b5d1e544766478d9484a477ec433b83bc23d09fb60bddb7b1e5db9a731b4f65cc9f4ff924a90feb6439becda081ea4cf6c0f2b78f8ba2eb6b6999b7403
-Section: Tweaks
-Description: 去除爱回收 App 开屏广告。
-Name: 爱回收去广告
-Author: wkk
-
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
 Version: 2.5.1-18
