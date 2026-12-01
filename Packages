@@ -37,6 +37,25 @@ Description: 解除温控。CPU模式可选原生温控/模拟低电/防止降�
 Name: insulation
 Author: be-huge & doimty & King
 
+Package: byg.iosios.net.smartbatteryios15
+Architecture: iphoneos-arm64
+Version: 1.6
+Maintainer: 搬运工
+Depends: ws.hbang.common
+Conflicts: com.idevicelover.smartbattery2
+Filename: debs/SmartBattery_1.6-zh_iphoneos-arm64.deb
+Size: 885448
+MD5sum: 9cd779ac13bcc8a7ffccd9767b210380
+SHA1: 403cf37dabcc0c476b834f3fd4d0fd1e4971cbdc
+SHA256: 412f1229a9664784d6d9363b4c65732419da269404322e6ec6f1d94a15c41bce
+SHA512: 29faeb6cf2d7af4bfc9fb3d947defcd6597321041af90c52516bca4b1db312c06f0c203b2a38e440575e749c55f58bf448fd293869ab76d067acb953ea624902
+Section: 插件
+Description: An awesome MobileSubstrate tweak!省电插件，现破解使用，各项省电优化，锁屏低电量，WiFi功耗等等，喜欢省电的小伙伴们有福气啦，搬运工源搬你所想！
+Name: SmartBattery省电插件-Rootless
+Author: EliasSfeir, King
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
+
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
 Version: 2.5.1-18
