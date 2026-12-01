@@ -37,23 +37,6 @@ Name: HotspotPro (简体中文)
 Author: DangKhoa (汉化: King)
 icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
-Package: com.be-huge.insulation
-Architecture: iphoneos-arm64
-Version: 1.0
-Maintainer: doimty
-Installed-Size: 950
-Depends: firmware (>= 15.0)
-Filename: debs/insulation_1.0_iphoneos-arm64 (1).deb
-Size: 80876
-MD5sum: f43e96dfff8dace189b3323e34656645
-SHA1: 4cf7843d005f296fa1429ec0a3f12890949023e2
-SHA256: b2f527d7e435fc6a5087adf74177e6415d51164127c37e155ce15b7db25a7c57
-SHA512: 3f72abae0347edb6ce4272ba56b822a33348c909ee853cb99ec8eebe5b7f4405a0d2b9c2555a757f91647a2e15d47056a2c3839eb411dd28e395e6dc479fd862
-Section: Tweaks
-Description: 解除温控。CPU模式可选原生温控/模拟低电/防止降频;充电时自动变成模拟低频频率降温,同时把其余用户设置(防止温控暗屏/禁温度计弹窗/禁用口袋高温/锁定阳光暴晒)临时全部关闭,拔电后自动恢复你原来的设置和你选的CPU模式。
-Name: insulation
-Author: be-huge & doimty & King
-
 Package: byg.iosios.net.smartbatteryios15
 Architecture: iphoneos-arm64
 Version: 1.6
