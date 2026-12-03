@@ -4,12 +4,12 @@ Version: 1.17.3
 Maintainer: bswbw
 Installed-Size: 1293
 Depends: firmware (>= 15.0)
-Filename: debs/ChargeLimiter_1.17.3_iphoneos-arm64.deb
-Size: 199316
-MD5sum: fc3282a95dff929cc61cdf89589c01fe
-SHA1: ee96afb0dfb6f70a8add0102ebbd359a8899612f
-SHA256: d8eb154533e1b2846281fecb1b7ca8da33cf5f55972921d284df59dc81857628
-SHA512: 3c61fd96506e13cad35015ebe801be0972d6f0c2070c717c8d40cde2743b94845eaadcb970fefd3b5a9821586efc1f2494ec5ef28f6eb3ad8ee6b7298d28cf09
+Filename: debs/ChargeLimiter_1.17.3_iphoneos-arm64_targettemp3.deb
+Size: 198528
+MD5sum: 3b3bdad5ba9426f2cc74fac10673d354
+SHA1: 574254143aaa6908e10e8d76a4e59c0a5bb71471
+SHA256: 9bb74825b5f5975e80c04a7c51b70b6aeb0ad6d3e534c21933ecfbba0de59407
+SHA512: 075e86eb79c59d34245c0a197ad7a0aa435f76c05b4339a7a27a2be2777889d394eaf780ec6332761ee853f400cc669481b49eb44ba8cd83fca9f18a9ac9a44c
 Section: Tweaks
 Description: 充电上限/下限、电池温控、定时满充。全部在「设置」里配置，由后台守护进程执行，无桌面图标。作者 bswbw
 Name: ChargeLimiter
