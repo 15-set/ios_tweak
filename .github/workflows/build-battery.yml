@@ -53,8 +53,9 @@ jobs:
       - name: 编译
         run: |
           set -o pipefail
-          export THEOS_PACKAGE_SCHEME=roothide
-          echo "scheme=$THEOS_PACKAGE_SCHEME"
+          # 不设 THEOS_PACKAGE_SCHEME：当前 Theos 主线无 roothide scheme。
+          # roothide 包 = 默认根布局(/Library/...) + 架构 iphoneos-arm64e(control 指定) + 双切片(ARCHS)。
+          echo "scheme=<default root layout, arch=iphoneos-arm64e>"
           make clean
           set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -69,7 +70,7 @@ jobs:
       - name: 打包
         run: |
           set -e
-          export THEOS_PACKAGE_SCHEME=roothide
+          unset THEOS_PACKAGE_SCHEME
           rm -rf ./debs ./packages
           set +e
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
