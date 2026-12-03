@@ -7,8 +7,8 @@ Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开
  亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
  插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
  状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
-Maintainer: King
-Author: King
+Maintainer: Huayuarc, King
+Author: Ntonia, King
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
 Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png

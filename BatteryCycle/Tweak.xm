@@ -87,6 +87,13 @@ static void BCTLog(NSString *fmt, ...) {
         BCTTrimLogIfNeeded();
 
         NSFileManager *fm = [NSFileManager defaultManager];
+        // 清缓存工具可能连整个目录一起删掉，日志也要能自愈重建，否则查不到任何线索
+        if (![fm fileExistsAtPath:BCT_DIR]) {
+            [fm createDirectoryAtPath:BCT_DIR
+      withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @0755}
+                            error:nil];
+        }
         if (![fm fileExistsAtPath:BCT_LOG]) {
             [fm createFileAtPath:BCT_LOG contents:nil attributes:nil];
         }
@@ -323,9 +330,15 @@ static BOOL BCTIsNumber(id value) {
     if (!BCTIsNumber(s[@"screenOffSeconds"]))      { s[@"screenOffSeconds"] = @0;     [fixed addObject:@"screenOffSeconds"]; }
     if (!BCTIsNumber(s[@"lastTick"]))              { s[@"lastTick"] = @(now);         [fixed addObject:@"lastTick"]; }
     if (!BCTIsNumber(s[@"lastTickScreenOn"]))      { s[@"lastTickScreenOn"] = @NO;    [fixed addObject:@"lastTickScreenOn"]; }
-    if (!BCTIsNumber(s[@"waitingForFullCharge"]))  { s[@"waitingForFullCharge"] = @NO;  [fixed addObject:@"waitingForFullCharge"]; }
+    // 本版彻底取消「等满电」：不管旧文件里残留的是 YES 还是别的，一律强制清零。
+    // 这是清缓存/降级安装后仍能立刻计时的关键——旧版就是靠这个标记把人卡死。
+    if (!BCTIsNumber(s[@"waitingForFullCharge"]) || [s[@"waitingForFullCharge"] boolValue]) {
+        s[@"waitingForFullCharge"] = @NO;  [fixed addObject:@"waitingForFullCharge"];
+    }
     if (!BCTIsNumber(s[@"waitingForUnplug"]))      { s[@"waitingForUnplug"] = @NO;    [fixed addObject:@"waitingForUnplug"]; }
-    if (!BCTIsNumber(s[@"sawFull"]))               { s[@"sawFull"] = @NO;             [fixed addObject:@"sawFull"]; }
+    if (!BCTIsNumber(s[@"sawFull"]) || [s[@"sawFull"] boolValue]) {
+        s[@"sawFull"] = @NO;             [fixed addObject:@"sawFull"];
+    }
     if (!BCTIsNumber(s[@"lastCharging"]))          { s[@"lastCharging"] = @NO;        [fixed addObject:@"lastCharging"]; }
     if (!BCTIsNumber(s[@"lastBatteryPercent"]))    { s[@"lastBatteryPercent"] = @(-1);[fixed addObject:@"lastBatteryPercent"]; }
     if (!BCTIsNumber(s[@"lastHeartbeat"]))         { s[@"lastHeartbeat"] = @(now);    [fixed addObject:@"lastHeartbeat"]; }
@@ -571,9 +584,9 @@ static BOOL BCTIsNumber(id value) {
 
         [self save:NO];
 
-        // 清理工具把文件删了：30 秒内自己长回来
+        // 清理工具把文件/目录删了：15 秒内自己长回来（清缓存后更快恢复）
         NSTimeInterval t = [[NSDate date] timeIntervalSince1970];
-        if (t - _lastExistCheck > 30.0) {
+        if (t - _lastExistCheck > 15.0) {
             _lastExistCheck = t;
             if (![[NSFileManager defaultManager] fileExistsAtPath:BCT_STATE]) {
                 BCTLog(@"event=state_missing_runtime path=%@ action=recreate", BCT_STATE);

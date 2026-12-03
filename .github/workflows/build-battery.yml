@@ -50,6 +50,20 @@ jobs:
           tar xzf "$RUNNER_TEMP/bct-panel.tgz" -C layout/Library/PreferenceBundles/
           ls layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/
 
+      - name: 改面板统计规则文案 + ldid 重签
+        run: |
+          set -e
+          PANEL="layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/BatteryCycleTimeSettings"
+          # 等长 UTF16LE 替换：不改任何偏移/长度，只换字符串内容
+          python3 patch_panel.py "$PANEL"
+          # 替换破坏了原签名，必须用真正的 ldid 重签（两个 slice 都会签）。
+          # 绝不能手工伪造签名——上次闪退/白苹果就是这么来的。
+          ldid -S "$PANEL"
+          echo "面板已重签: $(shasum -a 256 "$PANEL" | cut -d' ' -f1)"
+          # 结构自检：签名后仍是双 slice 可解析的 Mach-O
+          file "$PANEL"
+          "$(xcrun -f lipo)" -info "$PANEL"
+
       - name: 编译
         run: |
           set -o pipefail
