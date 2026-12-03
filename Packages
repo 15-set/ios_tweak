@@ -61,15 +61,15 @@ Architecture: iphoneos-arm64e
 Version: 2.5.1-18
 Maintainer: wwg151 <wwg151@users.noreply.github.com>
 Depends: firmware (>= 11.0), firmware(>=12.2) | org.swift.libswift (>=5.0), coreutils (>= 8.30-1), dpkg (>= 1.19.4-1), apt (>= 1.8.2), libzstd1
-Filename: debs/sileo_roothide_长按下载免跳转.deb
-Size: 3519192
-MD5sum: 9a7a95a45bfcc521a58a1240999b826d
-SHA1: 200c16516dbe34bec69b4a68ceb02dbac1a6af68
-SHA256: 801175735ed1fc9a7536f7b09c7ab125abfc693a9aef9f93e987341101191a03
-SHA512: 2d959cb854cdb2625e9d68228b6cdeddb5ea0f237343196b1f2e45569eb213b01da0dca389f1e09000a596cee88bf225c8eefc9fc87fcb3f25cc913e3bb64934
+Filename: debs/sileo_roothide_2.5.1-18.deb
+Size: 3519176
+MD5sum: f76616cd15f74bf93eb8435ddc1733b4
+SHA1: a2fe46cff7983675aaaeccdb91fc29f2cf4cc58c
+SHA256: d8e46837cebdc8a22416d2a8adb80c104ee1dc1e7b5cf13d5081f082a09a3f17
+SHA512: 55d2c66845f7052dd25619d666254a0cb7db13891650ab4b9c3ff913f7fe6c7b16c5496da0157b7eba622dbc53246a0ba849178cbbcf48052e960ab6f55e365e
 Section: 插件
 Description: A modern APT package manager frontend
-Name: Sileo
+Name: Sileo roothide
 Author: wwg151 <wwg151@users.noreply.github.com>
 Icon: https://getsileo.app/img/icon.png
 SileoDepiction: https://featuredpage.getsileo.app/depiction.json
