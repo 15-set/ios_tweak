@@ -1,0 +1,138 @@
+name: build-battery-cycle
+
+on:
+  push:
+    branches: [battery-cycle-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 与 ios_tweak 已验证配置一致：arm64e ABI v2 只有 Apple clang 能产出，
+    # 必须 macOS runner；macos-14 默认 arm64 机型账号不支持，固定 Intel 机型。
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: BatteryCycle
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链（Xcode SDK / Apple clang）
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== xcode =="; xcodebuild -version | head -3
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-path
+          echo "== SDK 版本 =="; xcrun --sdk iphoneos --show-sdk-version
+          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+
+      - name: 安装依赖（ldid / xz / dpkg）
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v xz; command -v dpkg-deb
+
+      - name: 安装 Theos（git clone --recursive，不拉 theos/sdks，直接用 Xcode SDK）
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 还原设置面板（base64 → 二进制）
+        run: |
+          set -e
+          mkdir -p layout/Library/PreferenceBundles
+          base64 -D -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz" 2>/dev/null || \
+            base64 --decode -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz"
+          tar xzf "$RUNNER_TEMP/bct-panel.tgz" -C layout/Library/PreferenceBundles/
+          ls layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          echo "scheme=$THEOS_PACKAGE_SCHEME"
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Error [0-9]+|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -20 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包
+        run: |
+          set -e
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./debs ./packages
+          set +e
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          set -e
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          if [ -n "$deb" ] && dpkg-deb -I "$deb" >/dev/null 2>&1; then
+            echo "theos 产物有效: $deb"
+          else
+            echo "回退 dpkg-deb 打包 staging"
+            mkdir -p packages; rm -f packages/*.deb
+            dpkg-deb --root-owner-group -Zxz --build .theos/_ "packages/com.netskao.batterycycletime_0.2.4.deb"
+            deb=$(ls -t packages/*.deb | head -1)
+          fi
+          echo "产物: $deb ($(du -h "$deb" | cut -f1))"
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb" | head -40
+
+      - name: 校验产物（arm64+arm64e 双切片 / ABI v2）
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          deb=$(ls -t packages/*.deb | head -1)
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          dylib=$(find "$RUNNER_TEMP/chk" -name "BatteryCycleTime.dylib" | head -1)
+          echo "dylib=$dylib"
+          "$LIPO" -info "$dylib"
+          "$LIPO" -info "$dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          python3 - "$dylib" <<'PY'
+          import struct, sys
+          d=open(sys.argv[1],'rb').read()
+          n=struct.unpack('>I',d[4:8])[0]
+          for i in range(n):
+              cpu,sub,off,sz,al=struct.unpack('>IIIII',d[8+20*i:8+20*i+20])
+              if cpu==0x0100000C:
+                  s=struct.unpack('<I',d[off+8:off+12])[0]
+                  print('arm64e cpusubtype=0x%08x' % s)
+                  assert s & 0x80000000, 'FATAL: arm64e 是旧 ABI v1'
+          print('ABI v2 OK')
+          PY
+
+      - name: 上传 deb 到仓库根目录供下载
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          deb=$(ls -t BatteryCycle/packages/*.deb | head -1)
+          name=$(basename "$deb")
+          cp "$deb" "./$name"
+          echo "deb_name=$name" >> "$GITHUB_ENV"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f "$name"
+          git commit -m "build: $name" || true
+          git push origin HEAD:battery-cycle-build || \
+            git push -f origin HEAD:battery-cycle-build
+
+      - name: 上传 deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: battery-cycle-roothide
+          path: BatteryCycle/packages/*.deb
+          if-no-files-found: error
