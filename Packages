@@ -1,3 +1,26 @@
+Package: com.huayuarc.cputhermal
+Architecture: iphoneos-arm64
+Version: 1.6.2-286
+Maintainer: Huayuarc
+Installed-Size: 2180
+Depends: mobilesubstrate, preferenceloader
+Filename: debs/CPU智能温控-1.6.2-286-iphoneos-arm64-ios15.deb
+Size: 234182
+MD5sum: 543b69b66dc527a2afd4534ae6d58aaf
+SHA1: 934ae6e43819f597aadb545fc2ae730f46086055
+SHA256: debe4a943b0f81fc5727d68ab6b5c2cc9d6d0381ce346e075270cb52da6d83b1
+SHA512: 926ceaa79ca78706b620990f3ac9daeee0a850d942766168d721413f777a37887fa06232f96ac76a66fc8dcff96ad7a2664b05693617b8ca3aba41fdd7d27efa
+Section: Tweaks
+Description: 三种模式一键切换的智能温控管理。
+ 智能：游戏满频、应用低频率、桌面原生、滑动提速、熄屏省电；
+ 低功耗：全局省电，可放行个别应用；
+ 解除温控：全局满频，可单独压低指定应用；
+ 每个应用可单独设置档位。适配 iOS 15-17。
+Name: CPU智能温控（ios15）
+Author: Huayuarc
+Icon: https://raw.githubusercontent.com/qq391160/cputhermal-assets/main/IMG_1132.png
+Sileodepiction: https://huayuarc.github.io/sileodepiction/CPUthermal/js.json
+
 Package: com.chargelimiter.mod
 Architecture: iphoneos-arm64
 Version: 1.17.3
