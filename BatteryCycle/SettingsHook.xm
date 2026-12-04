@@ -66,6 +66,12 @@
 //   plist 读取/推算逻辑。现全部包 @try/@catch，plist 异常回退 00:00:00，
 //   并把 error 参数改为真实 NSError 指针，杜绝设置闪退。
 //   插件显示名与设置页入口文字统一改为「手机亮屏」（包名不变，避免覆盖冲突）。
+//
+// v28 修复（BCTSettingsDebug-16.log：点开全是 0）：
+//   日志 `REFRESH ERROR: -[__NSTaggedDate doubleValue]: unrecognized selector`
+//   说明原版/主插件把某个时间字段写成了 NSDate，直接 -doubleValue 抛异常，
+//   被 v27 的 @catch 捕获后整页回退 00:00:00。现统一用安全转换：
+//   NSNumber 取 doubleValue/boolValue，NSDate 取 timeIntervalSince1970，其余为 0。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -140,6 +146,19 @@ static void BCTForceReloadOnce(id ctrl) {
 }
 
 // ---------------- 读主插件统计（只读） ----------------
+// v28：原版/主插件可能把时间字段写成 NSDate，直接调 -doubleValue 会抛
+// unrecognized selector（日志 REFRESH ERROR: __NSTaggedDate doubleValue），
+// 导致整页回退全 0。这里统一安全转换。
+static double BCTSafeDouble(id v) {
+    if ([v isKindOfClass:[NSNumber class]]) return [v doubleValue];
+    if ([v isKindOfClass:[NSDate class]])   return [(NSDate *)v timeIntervalSince1970];
+    return 0;
+}
+static BOOL BCTSafeBool(id v) {
+    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    return NO;
+}
+
 static NSString *BCTFormatHMS(double sec) {
     if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
     long t = (long)floor(sec);
@@ -207,11 +226,11 @@ static double BCTSecondsForKey(NSString *key) {
     @try {
         NSDictionary *st = [self bctReadState];
         if (!st) st = @{};
-        double on  = [[st objectForKey:@"screenOnSeconds"] doubleValue];
-        double off = [[st objectForKey:@"screenOffSeconds"] doubleValue];
-        NSTimeInterval tick = [[st objectForKey:@"lastTick"] doubleValue];
-        BOOL active = [[st objectForKey:@"active"] boolValue];
-        BOOL onNow  = [[st objectForKey:@"screenOnNow"] boolValue];
+        double on  = BCTSafeDouble([st objectForKey:@"screenOnSeconds"]);
+        double off = BCTSafeDouble([st objectForKey:@"screenOffSeconds"]);
+        NSTimeInterval tick = BCTSafeDouble([st objectForKey:@"lastTick"]);
+        BOOL active = BCTSafeBool([st objectForKey:@"active"]);
+        BOOL onNow  = BCTSafeBool([st objectForKey:@"screenOnNow"]);
 
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         if (!self.bctReady || tick != self.bctLastPlistTick) {
@@ -545,7 +564,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V27 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V28 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -582,7 +601,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v27 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v28 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
