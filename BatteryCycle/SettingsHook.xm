@@ -1,4 +1,4 @@
-// BatteryCycleEmbeddedSettings.xm v20 — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v21 — 独立插件「电池内嵌」
 //
 // 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
@@ -23,6 +23,11 @@
 //   b) 第一次进电池页不显示：安装 hook 后延迟强制 reloadSpecifiers/reloadData。
 //   c) 点击识别改为优先按 specifier identifier，其次按 cell 文字，避免indexPath错位/文字为空。
 //   d) 每次进入页面重新确认 didSelect 的 IMP 未被其他插件覆盖。
+//
+// v21 修复（BCTSettingsDebug-9.log：NEW SPECIFIERS inserted 但界面仍不显示）：
+//   PSLinkCell 没有 action/detail 时会被 Preferences 视为无效链接行，specifiers 数组里有，
+//   但表格不渲染。现给行补 action=bctOpenEmbedded: 并动态添加对应方法；
+//   点击仍优先由 didSelect 拦截，action 只作为 PSLinkCell 的合法性与兜底。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -42,6 +47,7 @@
 #define BCT_STATE      @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
 #define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE_V20"
 #define BCT_ROW_TITLE  @"电池内嵌"
+#define BCT_ACTION     @"bctOpenEmbedded:"
 static char kBCTForceReloadedKey;
 
 // ---------------- 日志 ----------------
@@ -184,6 +190,32 @@ static double BCTSecondsForKey(NSString *key) {
 
 @end
 
+// ---------------- PSLinkCell 需要的 action（合法性与兜底） ----------------
+static void BCTEmbeddedOpen(id self, SEL _cmd, id spec) {
+    BCTWriteDebug(@"ACTION bctOpenEmbedded fired");
+    @try {
+        BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+        UINavigationController *nav = [(UIViewController *)self navigationController];
+        if (nav) {
+            [nav pushViewController:vc animated:YES];
+        } else {
+            [(PSListController *)self pushController:vc];
+        }
+        BCTWriteDebug(@"ACTION push done");
+    } @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"ACTION ERROR: %@", e]);
+    }
+}
+
+static void BCTEnsureActionMethod(Class cls) {
+    if (!cls) return;
+    SEL sel = NSSelectorFromString(BCT_ACTION);
+    if ([cls instancesRespondToSelector:sel]) return;
+    BOOL ok = class_addMethod(cls, sel, (IMP)BCTEmbeddedOpen, "v@:@");
+    BCTWriteDebug([NSString stringWithFormat:@"ADD ACTION %@ -> %@",
+                   NSStringFromClass(cls), ok ? @"YES" : @"NO"]);
+}
+
 // ---------------- 运行时 hook（电池页类已加载后安装） ----------------
 static IMP BCTOrigSpecifiers = NULL;
 static IMP BCTOrigDidSelect  = NULL;
@@ -221,6 +253,8 @@ static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
                                                          detail:nil cell:PSLinkCell edit:nil];
         [row setProperty:BCT_ROW_TITLE forKey:@"title"];
         [row setProperty:BCT_ROW_ID forKey:@"identifier"];
+        [row setTarget:self];
+        [row setProperty:BCT_ACTION forKey:@"action"];
         [arr insertObject:row atIndex:at];
         BCTWriteDebug([NSString stringWithFormat:@"NEW SPECIFIERS inserted at %ld", (long)at]);
     }
@@ -305,6 +339,8 @@ static void BCTInstallDynamicHooks(Class cls) {
                          &BCTOrigSpecifiers, "@@:");
         BCTWriteDebug(@"HOOK -specifiers installed");
 
+        BCTEnsureActionMethod(cls);
+
         BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
                          (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
         BCTWriteDebug(@"HOOK -didSelect installed");
@@ -360,7 +396,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v20 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v21 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
