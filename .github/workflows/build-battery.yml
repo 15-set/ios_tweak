@@ -70,6 +70,7 @@ jobs:
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           CLANG="$(xcrun --sdk iphoneos -f clang)"
           mkdir -p stubs/Preferences.framework
+          rm -f stubs/Preferences.framework/*.tbd
           "$CLANG" -isysroot "$SDK" -miphoneos-version-min=15.0 \
             -arch arm64 -arch arm64e -fobjc-arc -dynamiclib \
             -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
