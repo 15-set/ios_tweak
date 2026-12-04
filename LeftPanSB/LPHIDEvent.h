@@ -27,6 +27,9 @@ typedef NS_ENUM(NSInteger, LPHIDTouchPhase) {
 // (or restores a cached one from before a reboot).
 - (void)startCapturingSenderID;
 
+// Called from the HID capture callback once a real digitizer touch is seen.
+- (void)commitSenderID:(uint64_t)senderID;
+
 - (void)postSequence:(NSArray<LPHIDStep *> *)steps;
 
 @end
