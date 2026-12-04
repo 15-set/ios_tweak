@@ -1,8 +1,14 @@
-// BatteryCycleSettings.xm v9 (v15)
+// BatteryCycleSettings.xm v10 (v16)
 // 入口：设置 → 电池 → 电池健康(BATTERY_HEALTH) 下一行，纯文字「电池周期」。
-// 关键修复：BatteryUIController 覆盖了 tableView:didSelectRowAtIndexPath: 且不调 super，
-//           只 hook PSListController 拦不到点击 —— 本次额外直接 hook BatteryUIController 本身。
-// 二级页：hook 点击后手动 pushController:，用已验证可显示的 -specifiers 重写方式。
+//
+// 本次重构（针对前几版点击一闪即退的根因）：
+//  1) 不再用 insertContiguousSpecifiers:atIndex:animated: —— 它维护独立插入数组，
+//     导致 indexPath 与 specifiers 索引错位，点击取到 BATTERY_HEALTH 而非我们的行。
+//     改为 hook 电池页 -specifiers，把行直接插进返回数组，索引天然一致。
+//  2) 不再依赖 detail Class 自动 push（电池页里失效）。改用 specifier 的 action
+//     机制：行设 action=bctOpenCycle: + target=controller，点击时系统自动调用，
+//     方法实现由 ctor 里 class_addMethod 注入到电池页控制器。这正是 HotspotPro 用的机制。
+//  3) didSelect hook 仅写诊断日志，不干预，避免重复 push。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -10,19 +16,16 @@
 #import <objc/runtime.h>
 #include <unistd.h>
 
-// iOS 15 电池页真实控制器（日志确认 BatteryUIController）
 @interface BatteryUIController : PSListController
 @end
 
-// Preferences 私有方法，头文件未公开，手动声明以便编译
 @interface PSListController (BCTPrivate)
-- (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
 - (void)pushController:(id)controller;
-- (void)prepareSpecifiersMetadata;
 @end
 
 #define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
 #define BCT_ROW_ID @"BCT_EMBEDDED_BATTERY_CYCLE"
+#define BCT_ACTION @"bctOpenCycle:"
 
 static NSString *BCTFormatHMS(double sec) {
     if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
@@ -77,16 +80,8 @@ static void BCTWriteDebug(NSString *text) {
                 [fh writeData:data];
                 [fh closeFile];
             }
-        } @catch (NSException *e) { /* 日志失败绝不影响功能 */ }
+        } @catch (NSException *e) { /* ignore */ }
     }
-}
-
-static NSString *BCTSpecInfo(PSSpecifier *s) {
-    NSString *name = [s name] ?: @"-";
-    NSString *ident = [s identifier] ?: @"-";
-    id tv = [s propertyForKey:@"title"];
-    NSString *title = [tv isKindOfClass:[NSString class]] ? tv : @"-";
-    return [NSString stringWithFormat:@"name=%@ id=%@ title=%@", name, ident, title];
 }
 
 // ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
@@ -173,52 +168,13 @@ static NSString *BCTSpecInfo(PSSpecifier *s) {
 
 @end
 
-// ---------------- 在电池页插入入口 ----------------
+// ---------------- 电池页行插入（hook -specifiers） ----------------
 
-static const char kBCTInjectedKey = 0;
 static const char kBCTLoggedKey = 0;
 
-static void BCTTryInjectBatteryPage(PSListController *ctrl) {
-    if (![ctrl isKindOfClass:[PSListController class]]) return;
-    if ([ctrl isKindOfClass:[BCTCycleListController class]]) return;
-
-    NSString *cls = NSStringFromClass([ctrl class]);
-    NSArray *specs = [ctrl specifiers];
-    if (![specs isKindOfClass:[NSArray class]]) specs = @[];
-
-    if (!objc_getAssociatedObject(ctrl, &kBCTLoggedKey)) {
-        objc_setAssociatedObject(ctrl, &kBCTLoggedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        BCTWriteDebug([NSString stringWithFormat:@"==== PANE %@ (%lu specs) ====",
-                       cls, (unsigned long)specs.count]);
-        for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-            id s = specs[i];
-            if ([s isKindOfClass:[PSSpecifier class]]) {
-                BCTWriteDebug([NSString stringWithFormat:@"  [%ld] %@", (long)i, BCTSpecInfo(s)]);
-            }
-        }
-    }
-
-    if (objc_getAssociatedObject(ctrl, &kBCTInjectedKey)) return;
-
-    NSInteger insertAt = -1;
-    for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        PSSpecifier *s = specs[i];
-        if (![s isKindOfClass:[PSSpecifier class]]) continue;
-        NSString *ident = [s identifier] ?: @"";
-        if ([ident isEqualToString:@"BATTERY_HEALTH"]) {
-            insertAt = i + 1;
-            BCTWriteDebug([NSString stringWithFormat:@"MATCH BATTERY_HEALTH at %ld in %@",
-                           (long)i, cls]);
-            break;
-        }
-    }
-
-    if (insertAt < 0 || insertAt > (NSInteger)specs.count) return;
-
-    objc_setAssociatedObject(ctrl, &kBCTInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
+static PSSpecifier *BCTMakeRow(id target) {
     PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:@"电池周期"
-                                                     target:ctrl
+                                                     target:target
                                                         set:NULL
                                                         get:NULL
                                                      detail:nil
@@ -226,76 +182,71 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                                                        edit:nil];
     [row setProperty:@"电池周期" forKey:@"title"];
     [row setProperty:BCT_ROW_ID forKey:@"identifier"];
-    // 双保险：detail 指向本 dylib 内的二级页类，不设 bundle（类已在进程内），
-    // 让系统自动 push 也能生效；若被我们的 didSelect hook 拦下则不重复 push。
-    [row setProperty:@"BCTCycleListController" forKey:@"detail"];
-    [row setProperty:@YES forKey:@"isController"];
-
-    [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
-    BOOL didMeta = NO;
-    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
-        [ctrl performSelector:@selector(prepareSpecifiersMetadata)];
-        didMeta = YES;
-    }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld metadata=%@",
-                   cls, (long)insertAt, didMeta ? @"YES" : @"NO"]);
+    // 用 action 机制代替 detail push：点击时系统调 target 的 bctOpenCycle:
+    [row setTarget:target];
+    [row setProperty:BCT_ACTION forKey:@"action"];
+    return row;
 }
 
-// ---------------- 点击处理（供父类与电池页共用） ----------------
-// 返回 YES 表示已处理（我们自己的行），调用方应直接 return 不再 %orig。
-static BOOL BCTHandleDidSelect(PSListController *ctrl, UITableView *tv, NSIndexPath *ip) {
-    PSSpecifier *spec = nil;
-    @try { spec = [ctrl specifierAtIndexPath:ip]; } @catch (NSException *e) { spec = nil; }
-    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT row=%ld id=%@ cls=%@",
-                   (long)[ip row], [spec identifier] ?: @"-", NSStringFromClass([ctrl class])]);
-    if (spec && [[spec identifier] isEqualToString:BCT_ROW_ID]) {
-        BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT BCT row in %@ -> manual push",
-                       NSStringFromClass([ctrl class])]);
-        @try {
-            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
-            [ctrl pushController:vc];
-            [tv deselectRowAtIndexPath:ip animated:YES];
-            BCTWriteDebug(@"MANUAL PUSH done");
-        } @catch (NSException *e) {
-            BCTWriteDebug([NSString stringWithFormat:@"MANUAL PUSH ERROR: %@", e]);
+static NSArray *BCTInjectIntoSpecifiers(id ctrl, NSArray *orig) {
+    NSString *cls = NSStringFromClass([ctrl class]);
+    if (![orig isKindOfClass:[NSArray class]]) return orig;
+    if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return orig;
+    if ([ctrl isKindOfClass:[BCTCycleListController class]]) return orig;
+
+    for (PSSpecifier *s in orig) {
+        if ([s isKindOfClass:[PSSpecifier class]] &&
+            [[s identifier] isEqualToString:BCT_ROW_ID]) {
+            return orig; // 已插入
         }
-        return YES;
     }
-    return NO;
+
+    if (!objc_getAssociatedObject(ctrl, &kBCTLoggedKey)) {
+        objc_setAssociatedObject(ctrl, &kBCTLoggedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BCTWriteDebug([NSString stringWithFormat:@"==== PANE %@ (%lu specs) ====",
+                       cls, (unsigned long)orig.count]);
+    }
+
+    NSInteger insertAt = -1;
+    for (NSInteger i = 0; i < (NSInteger)orig.count; i++) {
+        PSSpecifier *s = orig[i];
+        if (![s isKindOfClass:[PSSpecifier class]]) continue;
+        if ([[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
+            insertAt = i + 1;
+            break;
+        }
+    }
+    if (insertAt < 0 || insertAt > (NSInteger)orig.count) return orig;
+
+    NSMutableArray *m = [orig mutableCopy];
+    [m insertObject:BCTMakeRow(ctrl) atIndex:insertAt];
+    BCTWriteDebug([NSString stringWithFormat:@"INJECTED via -specifiers into %@ at index %ld",
+                   cls, (long)insertAt]);
+    return [m copy];
 }
 
-%hook PSListController
-
-- (void)viewDidLoad {
-    %orig;
-    @try { BCTTryInjectBatteryPage(self); }
-    @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(didLoad) in %@: %@",
-                       NSStringFromClass([self class]), e]);
+// ---------------- action 实现（注入到电池页控制器） ----------------
+static void BCTOpenCycle(id self, SEL _cmd, id spec) {
+    BCTWriteDebug(@"ACTION bctOpenCycle fired");
+    @try {
+        BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+        [self performSelector:@selector(pushController:) withObject:vc];
+        BCTWriteDebug(@"ACTION push done");
+    } @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"ACTION ERROR: %@", e]);
     }
 }
 
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    @try { BCTTryInjectBatteryPage(self); }
-    @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(willAppear) in %@: %@",
-                       NSStringFromClass([self class]), e]);
-    }
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (BCTHandleDidSelect(self, tableView, indexPath)) return;
-    %orig;
-}
-
-%end
-
-// 关键：BatteryUIController 自己覆盖了 didSelect 且不调 super，必须直接 hook 它
 %hook BatteryUIController
 
+- (NSArray *)specifiers {
+    NSArray *orig = %orig;
+    return BCTInjectIntoSpecifiers(self, orig);
+}
+
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (BCTHandleDidSelect(self, tableView, indexPath)) return;
+    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT row=%ld cls=%@",
+                   (long)[indexPath row], NSStringFromClass([self class])]);
     %orig;
 }
 
@@ -304,7 +255,13 @@ static BOOL BCTHandleDidSelect(PSListController *ctrl, UITableView *tv, NSIndexP
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v9 loaded pid=%d bundle=%@",
-                       getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
+        Class bc = objc_getClass("BatteryUIController");
+        BOOL added = NO;
+        if (bc) {
+            added = class_addMethod(bc, NSSelectorFromString(BCT_ACTION),
+                                    (IMP)BCTOpenCycle, "v@:@");
+        }
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v10 loaded pid=%d actionAdded=%@",
+                       getpid(), added ? @"YES" : @"NO"]);
     }
 }
