@@ -9,15 +9,16 @@ INSTALL_TARGET_PROCESSES = Preferences
 
 include $(THEOS)/makefiles/common.mk
 
-# 只编译一个 tweak：BatteryCycleSettings -> 注入 com.apple.Preferences
-TWEAK_NAME = BatteryCycleSettings
+# 只编译一个 tweak：BatteryCycleEmbeddedSettings -> 注入 com.apple.Preferences
+# 文件名必须与原版「电池周期」的 BatteryCycleSettings.dylib 不同，避免 dpkg 文件占用冲突。
+TWEAK_NAME = BatteryCycleEmbeddedSettings
 
-BatteryCycleSettings_FILES = SettingsHook.xm
-BatteryCycleSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
-BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
+BatteryCycleEmbeddedSettings_FILES = SettingsHook.xm
+BatteryCycleEmbeddedSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
+BatteryCycleEmbeddedSettings_FRAMEWORKS = UIKit Foundation
 # 必须真正链接 Preferences.framework（iOS 15 私有类符号不独立导出，
 # dynamic_lookup 会导致 dylib 加载失败、零日志）。用真实 stub dylib 提供链接符号，
 # 生成的 LC_LOAD_DYLIB 指向系统真实路径，由已加载 Preferences 的进程满足。
-BatteryCycleSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences
+BatteryCycleEmbeddedSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences
 
 include $(THEOS_MAKE_PATH)/tweak.mk

@@ -44,7 +44,7 @@ jobs:
           rm -rf layout/Library/PreferenceLoader
           mkdir -p layout
           # 独立 filter：只注入 Preferences
-          cat > BatteryCycleSettings.plist <<'PLIST'
+          cat > BatteryCycleEmbeddedSettings.plist <<'PLIST'
           { Filter = { Bundles = ( "com.apple.Preferences" ); }; }
           PLIST
 
@@ -73,7 +73,7 @@ jobs:
           if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
           elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
           fi
-          TARGET="$PREFIX/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
+          TARGET="$PREFIX/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.dylib"
           if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
               "$LDID" -S "$TARGET" >/dev/null 2>&1
           fi
@@ -107,11 +107,11 @@ jobs:
           deb=$(ls -t packages/*.deb | head -1)
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
+          SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.dylib"
           test -f "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64
           "$LIPO" -info "$SD" | grep -qw arm64e
-          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist"
+          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.plist"
           # 独立插件不得携带原版的计时/面板/入口
           if find "$RUNNER_TEMP/chk" \( -name "BatteryCycleTime.dylib" -o -name "*Settings.bundle" -o -path "*PreferenceLoader*" \) | grep -q .; then
             echo "FATAL: 独立插件不应包含原版计时/面板/入口"; exit 1
