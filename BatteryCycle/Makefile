@@ -1,7 +1,7 @@
 export ARCHS = arm64 arm64e
 export TARGET = iphone:clang:latest:15.0
 
-# 独立插件「电池内嵌」：只注入 com.apple.Preferences，在电池页插入入口。
+# 独立插件「手机亮屏」：只注入 com.apple.Preferences，在电池页插入入口。
 # 不包含计时逻辑、不包含 PreferenceLoader 面板、不碰原版「电池周期」任何文件。
 # 架构 arm64/arm64e，control 声明 iphoneos-arm64e，roothide 原生 .jbroot 布局。
 

@@ -1,6 +1,6 @@
-// BatteryCycleEmbeddedSettings.xm v24 — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v27 — 独立插件「手机亮屏」
 //
-// 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
+// 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「手机亮屏」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
 // state.plist（本插件只读，不计时、不写、不覆盖主插件任何文件）。
 //
@@ -48,7 +48,7 @@
 //      确保点击兜底可用。
 //
 // v25 修复（BCTSettingsDebug-13.log：能点开但二级页空白，每点一次多一行）：
-//   a) 日志 id=电池内嵌 / 电池内嵌.3 说明 preferenceSpecifierNamed 用 title 当
+//   a) 日志 id=手机亮屏 / 手机亮屏.3 说明 preferenceSpecifierNamed 用 title 当
 //      identifier，系统又给重复项加 ".3"，旧判重按 BCT_ROW_ID 比较失效 → 重复插行。
 //      现按 identifier（含后缀）/ title 多重判重。
 //   b) 二级页原用 PSListController + 重写 -specifiers，内部 _specifiers 缓存不认，
@@ -60,6 +60,12 @@
 //   plist 更新即重新对齐；不写文件、不新增后台任务，页面离开立即停定时器。
 //   状态文件全部在 Library/Preferences/BatteryCycleTime，不在 Caches，
 //   清理缓存不会影响计时；本插件只读不写，不产生额外后台耗电。
+//
+// v27 修复（BCTSettingsDebug-15.log：点开二级页闪退）+ 改名：
+//   日志到 SECOND PAGE viewWillAppear 就重启进程，崩溃点在本插件新增的
+//   plist 读取/推算逻辑。现全部包 @try/@catch，plist 异常回退 00:00:00，
+//   并把 error 参数改为真实 NSError 指针，杜绝设置闪退。
+//   插件显示名与设置页入口文字统一改为「手机亮屏」（包名不变，避免覆盖冲突）。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -79,7 +85,7 @@
 
 #define BCT_STATE      @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
 #define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE_V20"
-#define BCT_ROW_TITLE  @"电池内嵌"
+#define BCT_ROW_TITLE  @"手机亮屏"
 #define BCT_ACTION     @"bctOpenEmbedded:"
 static char kBCTForceReloadedKey;
 
@@ -166,54 +172,72 @@ static double BCTSecondsForKey(NSString *key) {
 @property (nonatomic) NSTimeInterval bctLastPlistTick;
 @property (nonatomic) BOOL bctFrozen;
 @property (nonatomic) BOOL bctOnNow;
+@property (nonatomic) BOOL bctReady;
 @end
 
 @implementation BCTCycleTableController
 
 - (instancetype)init {
     self = [super initWithStyle:UITableViewStyleGrouped];
-    if (self) self.title = @"电池内嵌";
+    if (self) self.title = @"手机亮屏";
     return self;
 }
 
 - (NSDictionary *)bctReadState {
-    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
-    if (!data || !data.length) return nil;
-    id obj = [NSPropertyListSerialization propertyListWithData:data
-                                                      options:NSPropertyListImmutable
-                                                       format:NULL error:NULL];
-    return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
+    @try {
+        NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
+        if (!data || !data.length) return nil;
+        NSError *err = nil;
+        id obj = [NSPropertyListSerialization propertyListWithData:data
+                                                          options:NSPropertyListImmutable
+                                                           format:NULL error:&err];
+        if (err || ![obj isKindOfClass:[NSDictionary class]]) return nil;
+        return (NSDictionary *)obj;
+    } @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"STATE READ ERROR: %@", e]);
+        return nil;
+    }
 }
 
-// v26：主插件为省电每 30 秒才落盘一次，直接读 plist 秒数不会每秒变。
-// 这里以「本次页面可见期间读到的 plist 版本 + 进入时刻」为基准本地推算，
-// plist 一更新就重新对齐；不写任何文件、不增加后台任务。
+// v27：v26 在这里崩溃（日志到 SECOND PAGE viewWillAppear 就重启进程）。
+// 全部包 @try/@catch，plist 异常时回退到 00:00:00，绝不让设置闪退。
+// 主插件为省电每 30 秒才落盘一次，这里仍以「读到的 plist 版本 + 进入时刻」
+// 为基准本地推算实时秒数；不写文件、不增加后台任务。
 - (void)bctRefreshValues {
-    NSDictionary *st = [self bctReadState];
-    double on  = [st[@"screenOnSeconds"] doubleValue];
-    double off = [st[@"screenOffSeconds"] doubleValue];
-    NSTimeInterval tick = [st[@"lastTick"] doubleValue];
-    BOOL active = [st[@"active"] boolValue];
-    BOOL onNow  = [st[@"screenOnNow"] boolValue];
+    @try {
+        NSDictionary *st = [self bctReadState];
+        if (!st) st = @{};
+        double on  = [[st objectForKey:@"screenOnSeconds"] doubleValue];
+        double off = [[st objectForKey:@"screenOffSeconds"] doubleValue];
+        NSTimeInterval tick = [[st objectForKey:@"lastTick"] doubleValue];
+        BOOL active = [[st objectForKey:@"active"] boolValue];
+        BOOL onNow  = [[st objectForKey:@"screenOnNow"] boolValue];
 
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (!self.bctValues || tick != self.bctLastPlistTick) {
-        self.bctBaseOn = on;
-        self.bctBaseOff = off;
-        self.bctBaseTime = now;
-        self.bctLastPlistTick = tick;
-        self.bctFrozen = !active;
-        self.bctOnNow = onNow;
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if (!self.bctReady || tick != self.bctLastPlistTick) {
+            self.bctBaseOn = on;
+            self.bctBaseOff = off;
+            self.bctBaseTime = now;
+            self.bctLastPlistTick = tick;
+            self.bctFrozen = !active;
+            self.bctOnNow = onNow;
+            self.bctReady = YES;
+        }
+        double delta = now - self.bctBaseTime;
+        if (delta < 0 || delta > 3600) delta = 0;
+        double liveOn = self.bctBaseOn;
+        double liveOff = self.bctBaseOff;
+        if (!self.bctFrozen && delta > 0) {
+            if (self.bctOnNow) liveOn += delta; else liveOff += delta;
+        }
+        self.bctValues = @[BCTFormatHMS(liveOn), BCTFormatHMS(liveOff),
+                           BCTFormatHMS(liveOn + liveOff)];
+    } @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"REFRESH ERROR: %@", e]);
+        if (!self.bctValues) {
+            self.bctValues = @[@"00:00:00", @"00:00:00", @"00:00:00"];
+        }
     }
-    double delta = now - self.bctBaseTime;
-    if (delta < 0 || delta > 3600) delta = 0;
-    double liveOn = self.bctBaseOn;
-    double liveOff = self.bctBaseOff;
-    if (!self.bctFrozen && delta > 0) {
-        if (self.bctOnNow) liveOn += delta; else liveOff += delta;
-    }
-    self.bctValues = @[BCTFormatHMS(liveOn), BCTFormatHMS(liveOff),
-                       BCTFormatHMS(liveOn + liveOff)];
     [self.tableView reloadData];
 }
 
@@ -306,7 +330,7 @@ static BOOL BCTHooksInstalled = NO;
 
 // v25：preferenceSpecifierNamed 会用 name（即 BCT_ROW_TITLE）当 identifier，
 // 且系统给重复 identifier 自动加 ".3" 后缀，所以必须多重判重，
-// 否则每点一次就多插一行「电池内嵌」。
+// 否则每点一次就多插一行「手机亮屏」。
 static BOOL BCTIsMyRow(PSSpecifier *s) {
     if (![s isKindOfClass:[PSSpecifier class]]) return NO;
     NSString *sid = [s identifier] ?: @"";
@@ -428,7 +452,7 @@ static Class BCTHookedClass = Nil;
 // 前置声明：reload 后需要重新调用注入
 static void BCTTryInjectBatteryPage(PSListController *ctrl);
 
-// v24：系统 reloadSpecifiers 会从原始 plist 重建数组，把插入的「电池内嵌」行清掉。
+// v24：系统 reloadSpecifiers 会从原始 plist 重建数组，把插入的「手机亮屏」行清掉。
 //      在原实现完成后延迟补插，解决「第一遍不显示」。
 static IMP BCTOrigReloadSpecifiers = NULL;
 static void BCTNewReloadSpecifiers(id self, SEL _cmd) {
@@ -521,7 +545,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V26 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V27 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -558,7 +582,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v26 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v27 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }

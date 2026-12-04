@@ -1,8 +1,8 @@
 Package: com.netskao.batterycycleembedded
-Name: 电池内嵌
-Version: 0.4.8
+Name: 手机亮屏
+Version: 0.4.9
 Architecture: iphoneos-arm64e
-Description: 电池内嵌 - 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口。
+Description: 手机亮屏 - 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口。
  点开显示本轮亮屏/熄屏/合计，读数来自主插件「电池周期」写入的统计数据，本插件只读不计时。
  与「电池周期」是两个独立插件，可同时安装，互不覆盖、互不删除。
 Maintainer: Huayuarc, King
