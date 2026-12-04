@@ -40,12 +40,19 @@
 //
 // v24 修复（BCTSettingsDebug-12.log：行能显示但灰色不可点，第一遍不显示、多开几次才显示）：
 //   a) PSLinkCell 缺少 enabled=YES / detail 会被当作禁用链接行渲染成灰色且不可点；
-//      现补 enabled=YES、detail=BCTCycleListController（告诉系统这是可 push 的链接行）。
+//      现补 enabled=YES、detail=BCTCycleTableController（告诉系统这是可 push 的链接行）。
 //   b) 第一遍不显示是因为系统随后 reloadSpecifiers 从原始 plist 重建数组，把插入行清掉；
 //      现 hook 电池页的 -reloadSpecifiers，在系统重建后延迟补插；
 //      并在 -viewDidAppear: 也注入一次，保证首次进入即显示。
 //   c) 若原版插件已注册同名 action，强制把该 selector 的实现覆盖为我们的实现，
 //      确保点击兜底可用。
+//
+// v25 修复（BCTSettingsDebug-13.log：能点开但二级页空白，每点一次多一行）：
+//   a) 日志 id=电池内嵌 / 电池内嵌.3 说明 preferenceSpecifierNamed 用 title 当
+//      identifier，系统又给重复项加 ".3"，旧判重按 BCT_ROW_ID 比较失效 → 重复插行。
+//      现按 identifier（含后缀）/ title 多重判重。
+//   b) 二级页原用 PSListController + 重写 -specifiers，内部 _specifiers 缓存不认，
+//      页面空白。现改为 UITableViewController + Grouped 表格直接显示三行。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -140,65 +147,60 @@ static double BCTSecondsForKey(NSString *key) {
 }
 
 // ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
-@interface BCTCycleListController : PSListController
-@property (nonatomic, strong) NSArray *bctSpecs;
+// v25：弃用 PSListController + PSSpecifier 自建二级页（PSListController 的
+// 内部 _specifiers 缓存不认我们重写的 -specifiers，导致页面空白）。
+// 改用原生 UITableViewController + Grouped 表格，直接显示三行，稳定可靠。
+@interface BCTCycleTableController : UITableViewController
 @property (nonatomic, strong) NSTimer *bctTimer;
 @end
 
-@implementation BCTCycleListController
+@implementation BCTCycleTableController
 
-- (NSArray *)specifiers {
-    if (!self.bctSpecs) {
-        PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏" target:self
-                                                            set:NULL get:@selector(bctOnValue)
-                                                         detail:nil cell:PSStaticTextCell edit:nil];
-        [on setProperty:@"亮屏" forKey:@"title"];
-        [on setProperty:@"BCT_SCREEN_ON" forKey:@"identifier"];
-
-        PSSpecifier *off = [PSSpecifier preferenceSpecifierNamed:@"熄屏" target:self
-                                                             set:NULL get:@selector(bctOffValue)
-                                                          detail:nil cell:PSStaticTextCell edit:nil];
-        [off setProperty:@"熄屏" forKey:@"title"];
-        [off setProperty:@"BCT_SCREEN_OFF" forKey:@"identifier"];
-
-        PSSpecifier *total = [PSSpecifier preferenceSpecifierNamed:@"合计" target:self
-                                                               set:NULL get:@selector(bctTotalValue)
-                                                            detail:nil cell:PSStaticTextCell edit:nil];
-        [total setProperty:@"合计" forKey:@"title"];
-        [total setProperty:@"BCT_TOTAL" forKey:@"identifier"];
-
-        self.bctSpecs = @[on, off, total];
-    }
-    return self.bctSpecs;
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleGrouped];
+    if (self) self.title = @"电池内嵌";
+    return self;
 }
 
-- (NSString *)bctOnValue  { return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds")); }
-- (NSString *)bctOffValue { return BCTFormatHMS(BCTSecondsForKey(@"screenOffSeconds")); }
-- (NSString *)bctTotalValue {
-    return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds") + BCTSecondsForKey(@"screenOffSeconds"));
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec { return 3; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec { return @"本轮"; }
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *iden = @"BCTCycleCell";
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:iden];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                    reuseIdentifier:iden];
+    }
+    NSArray *titles = @[@"亮屏", @"熄屏", @"合计"];
+    cell.textLabel.text = titles[ip.row];
+    double on  = BCTSecondsForKey(@"screenOnSeconds");
+    double off = BCTSecondsForKey(@"screenOffSeconds");
+    if (ip.row == 0)      cell.detailTextLabel.text = BCTFormatHMS(on);
+    else if (ip.row == 1) cell.detailTextLabel.text = BCTFormatHMS(off);
+    else                  cell.detailTextLabel.text = BCTFormatHMS(on + off);
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"电池内嵌";
     BCTWriteDebug(@"SECOND PAGE viewDidLoad loaded");
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     BCTWriteDebug(@"SECOND PAGE viewWillAppear");
+    [self.tableView reloadData];
     if (!self.bctTimer) {
         __weak typeof(self) weakSelf = self;
         self.bctTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
                                                          block:^(NSTimer *t) {
             __strong typeof(weakSelf) self = weakSelf;
-            if (!self) return;
-            for (PSSpecifier *s in [self specifiers]) {
-                [self reloadSpecifier:s animated:NO];
-            }
+            if (self) [self.tableView reloadData];
         }];
     }
-    [self.bctTimer fire];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -213,7 +215,7 @@ static double BCTSecondsForKey(NSString *key) {
 static void BCTEmbeddedOpen(id self, SEL _cmd, id spec) {
     BCTWriteDebug(@"ACTION bctOpenEmbedded fired");
     @try {
-        BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+        BCTCycleTableController *vc = [[BCTCycleTableController alloc] init];
         UINavigationController *nav = [(UIViewController *)self navigationController];
         if (nav) {
             [nav pushViewController:vc animated:YES];
@@ -249,6 +251,20 @@ static IMP BCTOrigSpecifiers = NULL;
 static IMP BCTOrigDidSelect  = NULL;
 static BOOL BCTHooksInstalled = NO;
 
+// v25：preferenceSpecifierNamed 会用 name（即 BCT_ROW_TITLE）当 identifier，
+// 且系统给重复 identifier 自动加 ".3" 后缀，所以必须多重判重，
+// 否则每点一次就多插一行「电池内嵌」。
+static BOOL BCTIsMyRow(PSSpecifier *s) {
+    if (![s isKindOfClass:[PSSpecifier class]]) return NO;
+    NSString *sid = [s identifier] ?: @"";
+    if ([sid isEqualToString:BCT_ROW_ID]) return YES;
+    if ([sid isEqualToString:BCT_ROW_TITLE] ||
+        [sid hasPrefix:[BCT_ROW_TITLE stringByAppendingString:@"."]]) return YES;
+    id title = [s propertyForKey:@"title"];
+    if ([title isKindOfClass:[NSString class]] && [title isEqualToString:BCT_ROW_TITLE]) return YES;
+    return NO;
+}
+
 // 替换 -specifiers：在返回数组里直接插行（数据源级，顺序天然一致）
 static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
     NSArray *orig = BCTOrigSpecifiers
@@ -259,10 +275,7 @@ static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
 
     // 去重：已有我们的行就不再插
     for (PSSpecifier *s in arr) {
-        if ([s isKindOfClass:[PSSpecifier class]] &&
-            [[s identifier] isEqualToString:BCT_ROW_ID]) {
-            return arr;
-        }
+        if (BCTIsMyRow(s)) return arr;
     }
 
     // 精确定位「电池健康」的下一行
@@ -315,7 +328,7 @@ static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip)
     if (mine) {
         BCTWriteDebug(@"DIDSELECT matched -> push");
         @try {
-            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+            BCTCycleTableController *vc = [[BCTCycleTableController alloc] init];
             UINavigationController *nav = [(UIViewController *)self navigationController];
             if (nav) {
                 [nav pushViewController:vc animated:YES];
@@ -425,10 +438,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     // 实时判重：当前数组里已有我们的行就不再插（不用永久标记，
     // 因为 reloadSpecifiers 或其他插件可能把行清掉，下次进入要能补回来）
     for (PSSpecifier *s in specs) {
-        if ([s isKindOfClass:[PSSpecifier class]] &&
-            [[s identifier] isEqualToString:BCT_ROW_ID]) {
-            return;
-        }
+        if (BCTIsMyRow(s)) return;
     }
 
     NSInteger at = -1;
@@ -451,14 +461,14 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     [row setProperty:BCT_ACTION forKey:@"action"];
     // v24：PSLinkCell 必须显式 enabled，并给出 detail 类名，否则渲染成灰色禁用行且不可点
     [row setProperty:@YES forKey:@"enabled"];
-    [row setProperty:@"BCTCycleListController" forKey:@"detail"];
+    [row setProperty:@"BCTCycleTableController" forKey:@"detail"];
 
     if (![ctrl respondsToSelector:@selector(insertContiguousSpecifiers:atIndex:animated:)]) return;
     [ctrl insertContiguousSpecifiers:@[row] atIndex:at animated:NO];
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V24 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V25 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -495,7 +505,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v24 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v25 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
