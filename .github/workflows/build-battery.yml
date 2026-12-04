@@ -64,6 +64,22 @@ jobs:
           file "$PANEL"
           "$(xcrun -f lipo)" -info "$PANEL"
 
+      - name: 生成 Preferences.framework stub（供链接期绑定符号，与 HotspotPro 一致）
+        run: |
+          set -e
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CLANG="$(xcrun --sdk iphoneos -f clang)"
+          mkdir -p stubs/Preferences.framework
+          "$CLANG" -isysroot "$SDK" -miphoneos-version-min=15.0 \
+            -arch arm64 -arch arm64e -fobjc-arc -dynamiclib \
+            -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
+            -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
+            -framework Foundation
+          echo "== stub 架构 =="
+          "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
+          echo "== stub 导出符号 =="
+          nm -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
+
       - name: 编译
         run: |
           set -o pipefail
