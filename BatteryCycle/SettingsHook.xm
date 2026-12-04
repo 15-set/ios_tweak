@@ -15,6 +15,7 @@
 @interface PSListController (BCTPrivate)
 - (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
 - (void)pushController:(id)controller;
+- (void)prepareSpecifiersMetadata;
 @end
 
 #define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
@@ -224,7 +225,12 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     [row setProperty:BCT_ROW_ID forKey:@"identifier"];
 
     [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
-    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld",
+    // 关键：重建 specifier <-> indexPath 映射。缺这步时表格映射仍是旧的，
+    // 点击新插入的行会被当成 BATTERY_HEALTH，push 到电池健康页后一闪退回。
+    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
+        [ctrl performSelector:@selector(prepareSpecifiersMetadata)];
+    }
+    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld + metadata",
                    cls, (long)insertAt]);
 }
 
@@ -258,6 +264,9 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     } @catch (NSException *e) {
         spec = nil;
     }
+    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT row=%ld id=%@ cls=%@",
+                   (long)[indexPath row], [spec identifier] ?: @"-",
+                   NSStringFromClass([self class])]);
     if (spec && [[spec identifier] isEqualToString:BCT_ROW_ID]) {
         BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT BCT row in %@ -> manual push",
                        NSStringFromClass([self class])]);
@@ -278,7 +287,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v7 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v8 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
