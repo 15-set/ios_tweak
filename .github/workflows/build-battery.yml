@@ -35,10 +35,10 @@ jobs:
           brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
           command -v ldid; command -v xz; command -v dpkg-deb
 
-      - name: 安装 Theos（git clone --recursive，不拉 theos/sdks，直接用 Xcode SDK）
+      - name: 安装 roothide/theos（支持 THEOS_PACKAGE_SCHEME=roothide，生成 .jbroot / .roothidepatch）
         run: |
           set -e
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
       - name: 还原设置面板（base64 → 二进制）
@@ -84,9 +84,10 @@ jobs:
       - name: 编译
         run: |
           set -o pipefail
-          # 不设 THEOS_PACKAGE_SCHEME：当前 Theos 主线无 roothide scheme。
-          # roothide 包 = 默认根布局(/Library/...) + 架构 iphoneos-arm64e(control 指定) + 双切片(ARCHS)。
-          echo "scheme=<default root layout, arch=iphoneos-arm64e>"
+          # roothide 原生构建：Theos 会把 dylib 的 install name / 依赖改成 @loader_path/.jbroot/...，
+          # 并生成 .roothidepatch 标记——与 HotspotPro 一致，这是设置页 dylib 能被加载的关键。
+          export THEOS_PACKAGE_SCHEME=roothide
+          echo "scheme=roothide"
           make clean
           set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -101,7 +102,7 @@ jobs:
       - name: 打包
         run: |
           set -e
-          unset THEOS_PACKAGE_SCHEME
+          export THEOS_PACKAGE_SCHEME=roothide
           rm -rf ./debs ./packages
           set +e
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
@@ -134,6 +135,11 @@ jobs:
           done
           test -f "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: 缺设置页 filter plist"; exit 1; }
           grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: filter 目标不对"; exit 1; }
+          # roothide 关键校验：必须有 .roothidepatch 标记，且 dylib 依赖含 .jbroot
+          SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
+          test -f "$SD.roothidepatch" || { echo "FATAL: 缺 .roothidepatch 标记"; exit 1; }
+          otool -L "$SD" | grep -q ".jbroot" || { echo "FATAL: dylib 依赖未用 .jbroot 布局"; exit 1; }
+          echo "roothide 布局校验通过"
           # ABI v2 由 macOS + Apple clang + 部署目标>=14 保证（theos 自动判 IS_NEW_ABI=1），
           # 编译日志已确认 Apple clang 17 / iOS 15 目标。此处只做 file/lipo 结构校验，
           # 不再手工解析 cpusubtype（fat header 可能是 FAT_MAGIC_64，手工解析易误判）。
