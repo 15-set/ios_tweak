@@ -1,4 +1,4 @@
-// BatteryCycleSettings.xm v12 (v18) — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v20 — 独立插件「电池内嵌」
 //
 // 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
@@ -15,20 +15,34 @@
 //   4) 点击时按 cell 显示的文字判断，命中就手动 push 二级页并拦截系统默认处理，
 //      不再依赖 indexPath→specifier 映射，彻底避免点到「电池健康」；
 //   5) 插行前按 identifier 去重，杜绝重复入口。
+//
+// v20 修复（与原版「电池周期」同时安装时）：
+//   a) 原版 v11 与本插件此前用同一个 identifier：BCT_EMBEDDED_BATTERY_CYCLE，
+//      导致原版先插行后，本插件去重直接跳过 → 只看到原版那行且点不开。
+//      现改用独立 identifier：BCT_EMBEDDED_BATTERY_CYCLE_V20，两行可同时存在。
+//   b) 第一次进电池页不显示：安装 hook 后延迟强制 reloadSpecifiers/reloadData。
+//   c) 点击识别改为优先按 specifier identifier，其次按 cell 文字，避免indexPath错位/文字为空。
+//   d) 每次进入页面重新确认 didSelect 的 IMP 未被其他插件覆盖。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
 #include <unistd.h>
+#include <dispatch/dispatch.h>
 
 @interface PSListController (BCTPrivate)
 - (void)pushController:(id)controller;
+- (void)reloadSpecifiers;
+- (UITableView *)tableView;
+- (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
+- (PSSpecifier *)specifierForIndexPath:(NSIndexPath *)indexPath;
 @end
 
 #define BCT_STATE      @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
-#define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE"
+#define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE_V20"
 #define BCT_ROW_TITLE  @"电池内嵌"
+static char kBCTForceReloadedKey;
 
 // ---------------- 日志 ----------------
 static NSArray *BCTLogPaths(void) {
@@ -57,6 +71,27 @@ static void BCTWriteDebug(NSString *text) {
             }
         } @catch (NSException *e) { /* 日志失败绝不影响功能 */ }
     }
+}
+
+// 首次进入时 hook 可能晚于 specifiers 缓存，延迟强制刷新一次表格
+static void BCTForceReloadOnce(id ctrl) {
+    if (!ctrl) return;
+    if (objc_getAssociatedObject(ctrl, &kBCTForceReloadedKey)) return;
+    objc_setAssociatedObject(ctrl, &kBCTForceReloadedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak PSListController *weakCtrl = (PSListController *)ctrl;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        PSListController *c = weakCtrl;
+        if (!c) return;
+        if ([c respondsToSelector:@selector(reloadSpecifiers)]) {
+            [c reloadSpecifiers];
+        }
+        if ([c respondsToSelector:@selector(tableView)]) {
+            [[c tableView] reloadData];
+        }
+        BCTWriteDebug(@"FORCE RELOAD done");
+    });
 }
 
 // ---------------- 读主插件统计（只读） ----------------
@@ -192,7 +227,7 @@ static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
     return arr;
 }
 
-// 替换点击：按 cell 文字判断，命中就手动 push 并拦截系统默认处理
+// 替换点击：优先按 specifier identifier 判断，其次按 cell 文字，避免indexPath错位/文字为空
 static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
     NSString *txt = @"";
     @try {
@@ -200,10 +235,22 @@ static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip)
         txt = cell.textLabel.text ?: @"";
     } @catch (NSException *e) { txt = @""; }
 
-    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT text=%@ sec=%ld row=%ld",
-                   txt, (long)ip.section, (long)ip.row]);
+    NSString *sid = @"";
+    @try {
+        PSSpecifier *sp = nil;
+        if ([self respondsToSelector:@selector(specifierAtIndexPath:)]) {
+            sp = [(PSListController *)self specifierAtIndexPath:ip];
+        } else if ([self respondsToSelector:@selector(specifierForIndexPath:)]) {
+            sp = [(PSListController *)self specifierForIndexPath:ip];
+        }
+        if ([sp isKindOfClass:[PSSpecifier class]]) sid = [sp identifier] ?: @"";
+    } @catch (NSException *e) { sid = @""; }
 
-    if ([txt isEqualToString:BCT_ROW_TITLE]) {
+    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT text=%@ id=%@ sec=%ld row=%ld",
+                   txt, sid, (long)ip.section, (long)ip.row]);
+
+    BOOL mine = [sid isEqualToString:BCT_ROW_ID] || [txt isEqualToString:BCT_ROW_TITLE];
+    if (mine) {
         BCTWriteDebug(@"DIDSELECT matched -> push");
         @try {
             BCTCycleListController *vc = [[BCTCycleListController alloc] init];
@@ -248,20 +295,35 @@ static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const
     }
 }
 
+static Class BCTHookedClass = Nil;
+
 static void BCTInstallDynamicHooks(Class cls) {
-    if (BCTHooksInstalled || !cls) return;
+    if (!cls) return;
 
-    BCTReplaceMethod(cls, @selector(specifiers), (IMP)BCTNewSpecifiers,
-                     &BCTOrigSpecifiers, "@@:");
-    BCTWriteDebug(@"HOOK -specifiers installed");
+    if (!BCTHooksInstalled) {
+        BCTReplaceMethod(cls, @selector(specifiers), (IMP)BCTNewSpecifiers,
+                         &BCTOrigSpecifiers, "@@:");
+        BCTWriteDebug(@"HOOK -specifiers installed");
 
-    BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
-                     (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
-    BCTWriteDebug(@"HOOK -didSelect installed");
+        BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
+                         (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
+        BCTWriteDebug(@"HOOK -didSelect installed");
 
-    BCTHooksInstalled = (BCTOrigSpecifiers != NULL && BCTOrigDidSelect != NULL);
-    BCTWriteDebug([NSString stringWithFormat:@"DYNAMIC HOOKS %@",
-                   BCTHooksInstalled ? @"READY" : @"PARTIAL"]);
+        BCTHooksInstalled = (BCTOrigSpecifiers != NULL && BCTOrigDidSelect != NULL);
+        BCTHookedClass = cls;
+        BCTWriteDebug([NSString stringWithFormat:@"DYNAMIC HOOKS %@",
+                       BCTHooksInstalled ? @"READY" : @"PARTIAL"]);
+        return;
+    }
+
+    // 每次重新进入页面，确认 didSelect 没有被后来加载的其他插件覆盖
+    if (cls == BCTHookedClass && BCTOrigDidSelect) {
+        Method m = class_getInstanceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:));
+        if (m && method_getImplementation(m) != (IMP)BCTNewDidSelect) {
+            method_setImplementation(m, (IMP)BCTNewDidSelect);
+            BCTWriteDebug(@"RE-INSTALL didSelect");
+        }
+    }
 }
 
 static void BCTTryHookBatteryPage(PSListController *ctrl) {
@@ -270,6 +332,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
     if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
     if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
     BCTInstallDynamicHooks([ctrl class]);
+    BCTForceReloadOnce(ctrl);
 }
 
 %hook PSListController
@@ -297,7 +360,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v12 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v20 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
