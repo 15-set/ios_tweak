@@ -1,4 +1,4 @@
-// BatteryCycleEmbeddedSettings.xm v22 — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v23 — 独立插件「电池内嵌」
 //
 // 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
@@ -33,6 +33,10 @@
 //   根因改为：直接修改 -specifiers 返回的数组不会影响 PSListController 内部缓存的
 //   _specifiers，表格仍按旧缓存渲染。改回系统认可的 insertContiguousSpecifiers:atIndex:animated:
 //   真正写入内部缓存并刷新表格；点击不再依赖映射，由 didSelect 按 specifier identifier 拦截。
+//
+// v23 修复（BCTSettingsDebug-11.log：INJECT V22 at 4 后FORCE RELOAD，仍不显示）：
+//   BCTForceReloadOnce 调用的 reloadSpecifiers 会从原始 -specifiers 重建数组，把刚插入的行清掉。
+//   现移除强制 reload；改为每次进入页面按当前 specifiers 实时判重，缺行就补插，不设永久标记。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -55,7 +59,6 @@
 #define BCT_ROW_TITLE  @"电池内嵌"
 #define BCT_ACTION     @"bctOpenEmbedded:"
 static char kBCTForceReloadedKey;
-static char kBCTInjectedKey;
 
 // ---------------- 日志 ----------------
 static NSArray *BCTLogPaths(void) {
@@ -373,15 +376,14 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 
     BCTInstallDynamicHooks([ctrl class]);
 
-    if (objc_getAssociatedObject(ctrl, &kBCTInjectedKey)) return;
-
     NSArray *specs = [ctrl specifiers];
     if (![specs isKindOfClass:[NSArray class]]) return;
 
+    // 实时判重：当前数组里已有我们的行就不再插（不用永久标记，
+    // 因为 reloadSpecifiers 或其他插件可能把行清掉，下次进入要能补回来）
     for (PSSpecifier *s in specs) {
         if ([s isKindOfClass:[PSSpecifier class]] &&
             [[s identifier] isEqualToString:BCT_ROW_ID]) {
-            objc_setAssociatedObject(ctrl, &kBCTInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
     }
@@ -410,9 +412,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    objc_setAssociatedObject(ctrl, &kBCTInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V22 at %ld", (long)at]);
-    BCTForceReloadOnce(ctrl);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V23 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -440,7 +440,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v22 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v23 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
