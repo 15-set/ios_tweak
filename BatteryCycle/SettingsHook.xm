@@ -1,8 +1,8 @@
-// BatteryCycleSettings.xm v5
-// 只在「设置 → 电池」页(BatteryUIController)插入一行「电池周期」纯文字入口，
-// 精确位置：identifier=BATTERY_HEALTH(电池健康) 的下一行。
-// 二级页自建，但这次用 insertContiguousSpecifiers 真正写入 PSListController 内部数组，
-// 解决 v9 只重写 -specifiers 导致 iOS 15 表格空白的问题；不再加载旧 PreferenceBundle。
+// BatteryCycleSettings.xm v6 (v12)
+// 入口：设置 → 电池 → 电池健康(BATTERY_HEALTH) 下一行，纯文字「电池周期」。
+// 二级页：回到 v3 已验证可 push 的方式（重写 -specifiers），
+//         去掉 v5 在 viewDidLoad 里 insertContiguousSpecifiers 导致的 push 退回。
+// 不加载旧 PreferenceBundle；删除旧的 PreferenceLoader 独立入口。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -80,44 +80,48 @@ static NSString *BCTSpecInfo(PSSpecifier *s) {
 // ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
 
 @interface BCTCycleListController : PSListController
+@property (nonatomic, strong) NSArray *bctSpecs;
 @property (nonatomic, strong) NSTimer *bctTimer;
-@property (nonatomic, assign) BOOL bctBuilt;
 @end
 
 @implementation BCTCycleListController
 
-- (NSArray *)bctBuildSpecs {
-    PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏"
-                                                    target:self
-                                                       set:NULL
-                                                       get:@selector(bctOnValue)
-                                                    detail:nil
-                                                      cell:PSStaticTextCell
-                                                      edit:nil];
-    [on setProperty:@"亮屏" forKey:@"title"];
-    [on setProperty:@"BCT_SCREEN_ON" forKey:@"identifier"];
+// v3 已验证可 push 的方式：重写 -specifiers，lazy 构建并缓存。
+- (NSArray *)specifiers {
+    if (!self.bctSpecs) {
+        PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏"
+                                                        target:self
+                                                           set:NULL
+                                                           get:@selector(bctOnValue)
+                                                        detail:nil
+                                                          cell:PSStaticTextCell
+                                                          edit:nil];
+        [on setProperty:@"亮屏" forKey:@"title"];
+        [on setProperty:@"BCT_SCREEN_ON" forKey:@"identifier"];
 
-    PSSpecifier *off = [PSSpecifier preferenceSpecifierNamed:@"熄屏"
-                                                     target:self
-                                                        set:NULL
-                                                        get:@selector(bctOffValue)
-                                                     detail:nil
-                                                       cell:PSStaticTextCell
-                                                       edit:nil];
-    [off setProperty:@"熄屏" forKey:@"title"];
-    [off setProperty:@"BCT_SCREEN_OFF" forKey:@"identifier"];
+        PSSpecifier *off = [PSSpecifier preferenceSpecifierNamed:@"熄屏"
+                                                         target:self
+                                                            set:NULL
+                                                            get:@selector(bctOffValue)
+                                                         detail:nil
+                                                           cell:PSStaticTextCell
+                                                           edit:nil];
+        [off setProperty:@"熄屏" forKey:@"title"];
+        [off setProperty:@"BCT_SCREEN_OFF" forKey:@"identifier"];
 
-    PSSpecifier *total = [PSSpecifier preferenceSpecifierNamed:@"合计"
-                                                       target:self
-                                                          set:NULL
-                                                          get:@selector(bctTotalValue)
-                                                       detail:nil
-                                                         cell:PSStaticTextCell
-                                                         edit:nil];
-    [total setProperty:@"合计" forKey:@"title"];
-    [total setProperty:@"BCT_TOTAL" forKey:@"identifier"];
+        PSSpecifier *total = [PSSpecifier preferenceSpecifierNamed:@"合计"
+                                                           target:self
+                                                              set:NULL
+                                                              get:@selector(bctTotalValue)
+                                                           detail:nil
+                                                             cell:PSStaticTextCell
+                                                             edit:nil];
+        [total setProperty:@"合计" forKey:@"title"];
+        [total setProperty:@"BCT_TOTAL" forKey:@"identifier"];
 
-    return @[on, off, total];
+        self.bctSpecs = @[on, off, total];
+    }
+    return self.bctSpecs;
 }
 
 - (NSString *)bctOnValue    { return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds")); }
@@ -129,11 +133,12 @@ static NSString *BCTSpecInfo(PSSpecifier *s) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"电池周期";
-    // 关键：必须真正写入 PSListController 的内部数组，只重写 -specifiers 在 iOS 15 会空白。
-    if (!self.bctBuilt) {
-        self.bctBuilt = YES;
-        [self insertContiguousSpecifiers:[self bctBuildSpecs] atIndex:0 animated:NO];
+    // 让表格用我们重写后的 specifiers 初始化元数据（HotspotPro 也走这一步）。
+    if ([self respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
+        [self performSelector:@selector(prepareSpecifiersMetadata)];
     }
+    BCTWriteDebug([NSString stringWithFormat:@"SECOND PAGE viewDidLoad loaded specs=%lu",
+                   (unsigned long)[[self specifiers] count]]);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -168,6 +173,8 @@ static const char kBCTLoggedKey = 0;
 
 static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if (![ctrl isKindOfClass:[PSListController class]]) return;
+    // 二级页自身不再注入，避免干扰它的 specifiers
+    if ([ctrl isKindOfClass:[BCTCycleListController class]]) return;
 
     NSString *cls = NSStringFromClass([ctrl class]);
     NSArray *specs = [ctrl specifiers];
@@ -247,7 +254,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v5 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v6 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
