@@ -53,6 +53,13 @@
 //      现按 identifier（含后缀）/ title 多重判重。
 //   b) 二级页原用 PSListController + 重写 -specifiers，内部 _specifiers 缓存不认，
 //      页面空白。现改为 UITableViewController + Grouped 表格直接显示三行。
+//
+// v26 优化（BCTSettingsDebug-14.log：功能 OK，但秒数不实时变化）：
+//   主插件为省电 30 秒才落盘一次 state.plist，页面每秒读 plist 自然不会秒秒变。
+//   现改为页面可见时以「读到的 plist 版本 + 进入时刻」为基准本地推算实时秒数，
+//   plist 更新即重新对齐；不写文件、不新增后台任务，页面离开立即停定时器。
+//   状态文件全部在 Library/Preferences/BatteryCycleTime，不在 Caches，
+//   清理缓存不会影响计时；本插件只读不写，不产生额外后台耗电。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -152,6 +159,13 @@ static double BCTSecondsForKey(NSString *key) {
 // 改用原生 UITableViewController + Grouped 表格，直接显示三行，稳定可靠。
 @interface BCTCycleTableController : UITableViewController
 @property (nonatomic, strong) NSTimer *bctTimer;
+@property (nonatomic, strong) NSArray *bctValues;
+@property (nonatomic) double bctBaseOn;
+@property (nonatomic) double bctBaseOff;
+@property (nonatomic) NSTimeInterval bctBaseTime;
+@property (nonatomic) NSTimeInterval bctLastPlistTick;
+@property (nonatomic) BOOL bctFrozen;
+@property (nonatomic) BOOL bctOnNow;
 @end
 
 @implementation BCTCycleTableController
@@ -160,6 +174,47 @@ static double BCTSecondsForKey(NSString *key) {
     self = [super initWithStyle:UITableViewStyleGrouped];
     if (self) self.title = @"电池内嵌";
     return self;
+}
+
+- (NSDictionary *)bctReadState {
+    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
+    if (!data || !data.length) return nil;
+    id obj = [NSPropertyListSerialization propertyListWithData:data
+                                                      options:NSPropertyListImmutable
+                                                       format:NULL error:NULL];
+    return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
+}
+
+// v26：主插件为省电每 30 秒才落盘一次，直接读 plist 秒数不会每秒变。
+// 这里以「本次页面可见期间读到的 plist 版本 + 进入时刻」为基准本地推算，
+// plist 一更新就重新对齐；不写任何文件、不增加后台任务。
+- (void)bctRefreshValues {
+    NSDictionary *st = [self bctReadState];
+    double on  = [st[@"screenOnSeconds"] doubleValue];
+    double off = [st[@"screenOffSeconds"] doubleValue];
+    NSTimeInterval tick = [st[@"lastTick"] doubleValue];
+    BOOL active = [st[@"active"] boolValue];
+    BOOL onNow  = [st[@"screenOnNow"] boolValue];
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (!self.bctValues || tick != self.bctLastPlistTick) {
+        self.bctBaseOn = on;
+        self.bctBaseOff = off;
+        self.bctBaseTime = now;
+        self.bctLastPlistTick = tick;
+        self.bctFrozen = !active;
+        self.bctOnNow = onNow;
+    }
+    double delta = now - self.bctBaseTime;
+    if (delta < 0 || delta > 3600) delta = 0;
+    double liveOn = self.bctBaseOn;
+    double liveOff = self.bctBaseOff;
+    if (!self.bctFrozen && delta > 0) {
+        if (self.bctOnNow) liveOn += delta; else liveOff += delta;
+    }
+    self.bctValues = @[BCTFormatHMS(liveOn), BCTFormatHMS(liveOff),
+                       BCTFormatHMS(liveOn + liveOff)];
+    [self.tableView reloadData];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
@@ -175,11 +230,9 @@ static double BCTSecondsForKey(NSString *key) {
     }
     NSArray *titles = @[@"亮屏", @"熄屏", @"合计"];
     cell.textLabel.text = titles[ip.row];
-    double on  = BCTSecondsForKey(@"screenOnSeconds");
-    double off = BCTSecondsForKey(@"screenOffSeconds");
-    if (ip.row == 0)      cell.detailTextLabel.text = BCTFormatHMS(on);
-    else if (ip.row == 1) cell.detailTextLabel.text = BCTFormatHMS(off);
-    else                  cell.detailTextLabel.text = BCTFormatHMS(on + off);
+    if (ip.row < (NSInteger)self.bctValues.count) {
+        cell.detailTextLabel.text = self.bctValues[ip.row];
+    }
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -192,13 +245,13 @@ static double BCTSecondsForKey(NSString *key) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     BCTWriteDebug(@"SECOND PAGE viewWillAppear");
-    [self.tableView reloadData];
+    [self bctRefreshValues];
     if (!self.bctTimer) {
         __weak typeof(self) weakSelf = self;
         self.bctTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
                                                          block:^(NSTimer *t) {
             __strong typeof(weakSelf) self = weakSelf;
-            if (self) [self.tableView reloadData];
+            if (self) [self bctRefreshValues];
         }];
     }
 }
@@ -468,7 +521,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V25 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V26 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -505,7 +558,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v25 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v26 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
