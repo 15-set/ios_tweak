@@ -243,17 +243,6 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld", cls, (long)insertAt]);
 }
 
-// 注入即写日志：只要 dylib 被加载，日志一定出现
-%ctor {
-    %init;  // 关键：自定义 %ctor 后必须手动 %init，否则所有 %hook 都不会注册
-    @autoreleasepool {
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
-        NSString *exe = [[NSBundle mainBundle] executablePath] ?: @"-";
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v3 loaded pid=%d bundle=%@ exe=%@",
-                       getpid(), bid, exe]);
-    }
-}
-
 %hook PSListController
 
 - (void)viewDidLoad {
@@ -277,3 +266,16 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 }
 
 %end
+
+// 注入即写日志：只要 dylib 被加载，日志一定出现。
+// 关键：%ctor 必须放在所有 %hook 之后，%init 才能正确展开注册 hook；
+// 且自定义 %ctor 后必须手动 %init，否则 %hook PSListController 不生效。
+%ctor {
+    %init;
+    @autoreleasepool {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
+        NSString *exe = [[NSBundle mainBundle] executablePath] ?: @"-";
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v3 loaded pid=%d bundle=%@ exe=%@",
+                       getpid(), bid, exe]);
+    }
+}
