@@ -30,7 +30,7 @@ BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
 # /System/Library/PrivateFrameworks/Preferences.framework/Preferences（ordinal 5）。
 # Xcode SDK 不含私有框架，所以用仓库自带的 tbd stub 提供链接符号；
 # 生成的 LC_LOAD_DYLIB 会指向真实系统路径，运行时由已加载 Preferences 的进程满足。
-BatteryCycleSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences -Wl,-undefined,error
+BatteryCycleSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
