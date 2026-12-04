@@ -1,6 +1,6 @@
 Package: com.netskao.batterycycletime
 Name: 电池周期
-Version: 0.3.6
+Version: 0.3.7
 Architecture: iphoneos-arm64e
 Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
  插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
