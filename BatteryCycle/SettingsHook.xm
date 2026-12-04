@@ -1,4 +1,4 @@
-// BatteryCycleEmbeddedSettings.xm v21 — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v22 — 独立插件「电池内嵌」
 //
 // 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
@@ -28,6 +28,11 @@
 //   PSLinkCell 没有 action/detail 时会被 Preferences 视为无效链接行，specifiers 数组里有，
 //   但表格不渲染。现给行补 action=bctOpenEmbedded: 并动态添加对应方法；
 //   点击仍优先由 didSelect 拦截，action 只作为 PSLinkCell 的合法性与兜底。
+//
+// v22 修复（BCTSettingsDebug-10.log：ADD ACTION YES + 插入 + 强刷仍不显示）：
+//   根因改为：直接修改 -specifiers 返回的数组不会影响 PSListController 内部缓存的
+//   _specifiers，表格仍按旧缓存渲染。改回系统认可的 insertContiguousSpecifiers:atIndex:animated:
+//   真正写入内部缓存并刷新表格；点击不再依赖映射，由 didSelect 按 specifier identifier 拦截。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -39,6 +44,7 @@
 @interface PSListController (BCTPrivate)
 - (void)pushController:(id)controller;
 - (void)reloadSpecifiers;
+- (void)prepareSpecifiersMetadata;
 - (UITableView *)tableView;
 - (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
 - (PSSpecifier *)specifierForIndexPath:(NSIndexPath *)indexPath;
@@ -49,6 +55,7 @@
 #define BCT_ROW_TITLE  @"电池内嵌"
 #define BCT_ACTION     @"bctOpenEmbedded:"
 static char kBCTForceReloadedKey;
+static char kBCTInjectedKey;
 
 // ---------------- 日志 ----------------
 static NSArray *BCTLogPaths(void) {
@@ -335,17 +342,13 @@ static void BCTInstallDynamicHooks(Class cls) {
     if (!cls) return;
 
     if (!BCTHooksInstalled) {
-        BCTReplaceMethod(cls, @selector(specifiers), (IMP)BCTNewSpecifiers,
-                         &BCTOrigSpecifiers, "@@:");
-        BCTWriteDebug(@"HOOK -specifiers installed");
-
         BCTEnsureActionMethod(cls);
 
         BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
                          (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
         BCTWriteDebug(@"HOOK -didSelect installed");
 
-        BCTHooksInstalled = (BCTOrigSpecifiers != NULL && BCTOrigDidSelect != NULL);
+        BCTHooksInstalled = (BCTOrigDidSelect != NULL);
         BCTHookedClass = cls;
         BCTWriteDebug([NSString stringWithFormat:@"DYNAMIC HOOKS %@",
                        BCTHooksInstalled ? @"READY" : @"PARTIAL"]);
@@ -362,12 +365,53 @@ static void BCTInstallDynamicHooks(Class cls) {
     }
 }
 
-static void BCTTryHookBatteryPage(PSListController *ctrl) {
+// 用系统认可的 insertContiguousSpecifiers 写入 PSListController 内部缓存并刷新表格
+static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     NSString *cls = NSStringFromClass([ctrl class]);
-    // 只要电池页控制器（排除电池健康子页），且类此时已加载
     if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
     if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
+
     BCTInstallDynamicHooks([ctrl class]);
+
+    if (objc_getAssociatedObject(ctrl, &kBCTInjectedKey)) return;
+
+    NSArray *specs = [ctrl specifiers];
+    if (![specs isKindOfClass:[NSArray class]]) return;
+
+    for (PSSpecifier *s in specs) {
+        if ([s isKindOfClass:[PSSpecifier class]] &&
+            [[s identifier] isEqualToString:BCT_ROW_ID]) {
+            objc_setAssociatedObject(ctrl, &kBCTInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+    }
+
+    NSInteger at = -1;
+    for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
+        PSSpecifier *s = specs[i];
+        if ([s isKindOfClass:[PSSpecifier class]] &&
+            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
+            at = i + 1;
+            break;
+        }
+    }
+    if (at < 0 || at > (NSInteger)specs.count) return;
+
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:BCT_ROW_TITLE
+                                                      target:ctrl set:NULL get:NULL
+                                                      detail:nil cell:PSLinkCell edit:nil];
+    [row setProperty:BCT_ROW_TITLE forKey:@"title"];
+    [row setProperty:BCT_ROW_ID forKey:@"identifier"];
+    [row setTarget:ctrl];
+    [row setProperty:BCT_ACTION forKey:@"action"];
+
+    if (![ctrl respondsToSelector:@selector(insertContiguousSpecifiers:atIndex:animated:)]) return;
+    [ctrl insertContiguousSpecifiers:@[row] atIndex:at animated:NO];
+    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
+        [ctrl prepareSpecifiersMetadata];
+    }
+    objc_setAssociatedObject(ctrl, &kBCTInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V22 at %ld", (long)at]);
     BCTForceReloadOnce(ctrl);
 }
 
@@ -375,7 +419,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
 
 - (void)viewDidLoad {
     %orig;
-    @try { BCTTryHookBatteryPage(self); }
+    @try { BCTTryInjectBatteryPage(self); }
     @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"HOOK ERROR(didLoad) %@: %@",
                        NSStringFromClass([self class]), e]);
@@ -384,7 +428,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    @try { BCTTryHookBatteryPage(self); }
+    @try { BCTTryInjectBatteryPage(self); }
     @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"HOOK ERROR(willAppear) %@: %@",
                        NSStringFromClass([self class]), e]);
@@ -396,7 +440,7 @@ static void BCTTryHookBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v21 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v22 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
