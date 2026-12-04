@@ -109,11 +109,14 @@ jobs:
           deb=$(ls -t packages/*.deb | head -1)
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          dylib=$(find "$RUNNER_TEMP/chk" -name "BatteryCycleTime.dylib" | head -1)
-          echo "dylib=$dylib"
-          "$LIPO" -info "$dylib"
-          "$LIPO" -info "$dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
-          "$LIPO" -info "$dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          for dylib in $(find "$RUNNER_TEMP/chk" -name "BatteryCycleTime.dylib" -o -name "BatteryCycleSettings.dylib"); do
+            echo "dylib=$dylib"
+            "$LIPO" -info "$dylib"
+            "$LIPO" -info "$dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64: $dylib"; exit 1; }
+            "$LIPO" -info "$dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e: $dylib"; exit 1; }
+          done
+          test -f "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: 缺设置页 filter plist"; exit 1; }
+          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: filter 目标不对"; exit 1; }
           # ABI v2 由 macOS + Apple clang + 部署目标>=14 保证（theos 自动判 IS_NEW_ABI=1），
           # 编译日志已确认 Apple clang 17 / iOS 15 目标。此处只做 file/lipo 结构校验，
           # 不再手工解析 cpusubtype（fat header 可能是 FAT_MAGIC_64，手工解析易误判）。

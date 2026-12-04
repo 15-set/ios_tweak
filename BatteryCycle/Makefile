@@ -6,16 +6,24 @@ export TARGET = iphone:clang:latest:15.0
 # 走默认（rootful 布局）；架构由 control 的 Architecture: iphoneos-arm64e 指定，
 # 双切片由 ARCHS = arm64 arm64e 产出。与原包布局完全一致。
 
-INSTALL_TARGET_PROCESSES = SpringBoard
+INSTALL_TARGET_PROCESSES = SpringBoard Preferences
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = BatteryCycleTime
+# 两个 tweak：
+#   BatteryCycleTime    -> 注入 SpringBoard，负责计时/统计/自愈（原逻辑，未改动）
+#   BatteryCycleSettings -> 注入 com.apple.Preferences，负责把「电池周期」内嵌到电池页
+TWEAK_NAME = BatteryCycleTime BatteryCycleSettings
 
 BatteryCycleTime_FILES = Tweak.xm
 BatteryCycleTime_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
 BatteryCycleTime_FRAMEWORKS = UIKit Foundation
 BatteryCycleTime_PRIVATE_FRAMEWORKS =
+
+BatteryCycleSettings_FILES = SettingsHook.xm
+BatteryCycleSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
+BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
+BatteryCycleSettings_PRIVATE_FRAMEWORKS = Preferences
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
