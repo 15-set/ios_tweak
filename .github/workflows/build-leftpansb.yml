@@ -1,0 +1,89 @@
+name: build-leftpansb
+
+on:
+  push:
+    branches: [leftpansb-build]
+    paths:
+      - 'LeftPanSB/**'
+      - '.github/workflows/build-leftpansb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # arm64e ABI v2 needs Apple clang from Xcode; this account only supports Intel runners.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare toolchain
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK version: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Install dependencies
+        run: brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+
+      - name: Install Theos
+        run: git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cd LeftPanSB
+          make clean || true
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ]; then
+            echo "::error::build failed rc=$rc"
+            grep -E "error:|fatal error|Error [0-9]+|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -25 || true
+            exit 1
+          fi
+
+      - name: Package and verify
+        run: |
+          set -e
+          cd LeftPanSB
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          [ -n "$deb" ] || { echo "::error::no deb produced"; tail -40 "$RUNNER_TEMP/pkg.log"; exit 1; }
+          echo "== deb info =="
+          dpkg-deb -I "$deb"
+          echo "== deb contents =="
+          dpkg-deb -c "$deb"
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          echo "== architectures =="
+          find "$RUNNER_TEMP/chk" -type f \( -name '*.dylib' -o -name 'LeftPanSBPrefs' \) -print0 |
+            while IFS= read -r -d '' f; do echo "-- $f"; file "$f"; lipo -info "$f" 2>/dev/null || true; done
+
+      - name: Publish deb to raw-download branch
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE"
+          deb=$(ls -t LeftPanSB/packages/*.deb | head -1)
+          name=$(basename "$deb")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan artifacts-leftpansb
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          git add -f "$deb"
+          git commit -m "build: $name"
+          git push -f origin HEAD:artifacts-leftpansb
+          echo "Published $name to artifacts-leftpansb"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leftpansb-deb
+          path: LeftPanSB/packages/*.deb
+          if-no-files-found: error
+          retention-days: 30

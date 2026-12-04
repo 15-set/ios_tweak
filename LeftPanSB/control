@@ -1,0 +1,9 @@
+Package: com.25mao.leftpan.sb
+Name: 左滑返回 (SpringBoard 全局)
+Version: 3.0-1
+Section: Tweaks
+Architecture: iphoneos-arm64
+Depends: firmware (>= 15.0), preferenceloader, mobilesubstrate (>= 0.9.5000) | ellekit
+Maintainer: Mao <admin@25mao.com>
+Author: Mao <admin@25mao.com>
+Description: 全局右边缘左滑返回，方向锁避免抢占滚动；仅注入 SpringBoard，App 屏蔽注入也生效。
