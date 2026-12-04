@@ -245,6 +245,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 
 // 注入即写日志：只要 dylib 被加载，日志一定出现
 %ctor {
+    %init;  // 关键：自定义 %ctor 后必须手动 %init，否则所有 %hook 都不会注册
     @autoreleasepool {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         NSString *exe = [[NSBundle mainBundle] executablePath] ?: @"-";
