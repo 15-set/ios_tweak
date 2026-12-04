@@ -23,13 +23,14 @@ BatteryCycleTime_PRIVATE_FRAMEWORKS =
 BatteryCycleSettings_FILES = SettingsHook.xm
 BatteryCycleSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
 BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
-# 不要 -framework Preferences：
-# Xcode 的 iOS SDK 不含 System/Library/PrivateFrameworks（只有公共框架），
-# -F 指向它必然 "search path not found / framework not found"。
-# 头文件由 Theos 提供；PSListController/PSSpecifier 的类符号留给运行时解析——
-# 注入目标 com.apple.Preferences 本身已加载 Preferences.framework，
-# dyld 会在运行时把这些 ObjC 类符号绑定到目标进程里的实现。
-BatteryCycleSettings_LDFLAGS += -Wl,-undefined,dynamic_lookup
+# 关键修复：必须真正链接 Preferences.framework，不能用 -undefined dynamic_lookup。
+# 原因：iOS 15 上 PSListController/PSSpecifier 的 ObjC 类符号不会作为独立 dyld 符号导出，
+# 若用 dynamic_lookup，dylib 加载进 Preferences 时符号解析失败 → dylib 根本加载不了 →
+# %ctor 都不执行、零日志、零入口。HotspotPro 能工作就是因为它的 LC_LOAD_DYLIB 里有
+# /System/Library/PrivateFrameworks/Preferences.framework/Preferences（ordinal 5）。
+# Xcode SDK 不含私有框架，所以用仓库自带的 tbd stub 提供链接符号；
+# 生成的 LC_LOAD_DYLIB 会指向真实系统路径，运行时由已加载 Preferences 的进程满足。
+BatteryCycleSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences -Wl,-undefined,error
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
