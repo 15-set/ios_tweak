@@ -1,17 +1,16 @@
-// BatteryCycleSettings.xm v2
+// BatteryCycleSettings.xm v3
 // 把「电池周期」内嵌到 设置 → 电池 页面，位置在「电池健康」下方。
-// 注入目标 com.apple.Preferences，hook PSListController 基类：
-//   - 不依赖 iOS 15 电池页的私有类名（各版本类名不同）
-//   - 识别条件放宽：specifier 英文 name/identifier/title（BATTERY_USAGE/Battery/battery_health/
-//     电池健康…）+ 控制器类名含 Battery，任一命中即可
-//   - 每次进入任意设置页把类名 + 所有 specifier 写入诊断日志，便于确认 iOS 15.3.1 电池页真实结构
-//   - 匹配失败也什么都不做，绝不让设置 App 崩溃
-//   - 与 SpringBoard 计时 dylib 完全独立，出问题只影响设置 App，不会白苹果
+// v3 变化：
+//   1) dylib 一旦被注入（%ctor）立刻写日志，不再等到页面出现；
+//   2) 同时 hook viewDidLoad / viewWillAppear，任一时机都可插入；
+//   3) 日志增加 /var/mobile/Media/ 路径，Filza 里更容易找到；
+//   4) 保留全部宽泛识别条件，匹配失败绝不让设置 App 崩溃。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
+#include <unistd.h>
 
 #define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
 
@@ -48,6 +47,7 @@ static double BCTSecondsForKey(NSString *key) {
 
 static NSArray *BCTLogPaths(void) {
     return @[@"/var/mobile/Library/Caches/BCTSettingsDebug.log",
+             @"/var/mobile/Media/BCTSettingsDebug.log",
              @"/tmp/BCTSettingsDebug.log",
              @"/var/jb/var/mobile/Library/Caches/BCTSettingsDebug.log"];
 }
@@ -243,14 +243,34 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld", cls, (long)insertAt]);
 }
 
+// 注入即写日志：只要 dylib 被加载，日志一定出现
+%ctor {
+    @autoreleasepool {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
+        NSString *exe = [[NSBundle mainBundle] executablePath] ?: @"-";
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v3 loaded pid=%d bundle=%@ exe=%@",
+                       getpid(), bid, exe]);
+    }
+}
+
 %hook PSListController
+
+- (void)viewDidLoad {
+    %orig;
+    @try {
+        BCTTryInjectBatteryPage(self);
+    } @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(didLoad) in %@: %@",
+                       NSStringFromClass([self class]), e]);
+    }
+}
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     @try {
         BCTTryInjectBatteryPage(self);
     } @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR in %@: %@",
+        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(willAppear) in %@: %@",
                        NSStringFromClass([self class]), e]);
     }
 }
