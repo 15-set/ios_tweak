@@ -1,15 +1,12 @@
-Package: com.netskao.batterycycletime
-Name: 电池周期
-Version: 0.3.9
+Package: com.netskao.batterycycleembedded
+Name: 电池内嵌
+Version: 0.4.0
 Architecture: iphoneos-arm64e
-Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
- 插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
- 亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
- 插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
- 状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
+Description: 电池内嵌 - 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口。
+ 点开显示本轮亮屏/熄屏/合计，读数来自主插件「电池周期」写入的统计数据，本插件只读不计时。
+ 与「电池周期」是两个独立插件，可同时安装，互不覆盖、互不删除。
 Maintainer: Huayuarc, King
 Author: Ntonia, King
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Depends: mobilesubstrate, firmware (>= 15.0)
 Pre-Depends: rootless-compat (>= 0.9)
-Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png

@@ -1,13 +1,20 @@
-// BatteryCycleSettings.xm v11 (v17)
-// 入口：设置 → 电池 → 电池健康(BATTERY_HEALTH) 下一行，纯文字「电池周期」。
+// BatteryCycleSettings.xm v12 (v18) — 独立插件「电池内嵌」
 //
-// v16 失败根因：%ctor 里 objc_getClass("BatteryUIController") 返回 nil（该类延迟加载），
-//   导致 %hook BatteryUIController 完全没注册，actionAdded=NO，入口消失。
-// v17 修复：
-//   1) hook 一律挂在启动时就存在的 PSListController 上（已验证 viewDidLoad 能抓到电池页）。
-//   2) 在 viewDidLoad 抓到电池页、类已加载后，用 class_addMethod 动态给该类加 bctOpenCycle:。
-//   3) 行用 PSLinkCell + action=bctOpenCycle: + target=ctrl，点击由系统 specifier 机制调用。
-//   4) 不设 detail，避免 detail 自动 push 失败导致的“一闪退回”。
+// 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
+// 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
+// state.plist（本插件只读，不计时、不写、不覆盖主插件任何文件）。
+//
+// 机制（相对 v17 的根本改动）：
+//  v17 失败原因：电池页 BatteryUIController 覆盖了 didSelect 且走系统 specifier 映射，
+//    action 不被调用、detail push 一闪退回、insertContiguousSpecifiers 造成 indexPath 错位。
+//  v18 做法：
+//   1) hook 启动时就存在的 PSListController，viewDidLoad/viewWillAppear 里按类名抓到电池页；
+//   2) 此时类已加载，用 objc runtime 动态替换 BatteryUIController 的 -specifiers 和
+//      -tableView:didSelectRowAtIndexPath:，绕开「%ctor 时类未加载导致 hook 不注册」；
+//   3) -specifiers 直接在返回数组里插行（数据源级），数组顺序与 cell 顺序天然一致；
+//   4) 点击时按 cell 显示的文字判断，命中就手动 push 二级页并拦截系统默认处理，
+//      不再依赖 indexPath→specifier 映射，彻底避免点到「电池健康」；
+//   5) 插行前按 identifier 去重，杜绝重复入口。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -17,42 +24,13 @@
 
 @interface PSListController (BCTPrivate)
 - (void)pushController:(id)controller;
-- (void)prepareSpecifiersMetadata;
 @end
 
-#define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
-#define BCT_ROW_ID @"BCT_EMBEDDED_BATTERY_CYCLE"
-#define BCT_ACTION @"bctOpenCycle:"
+#define BCT_STATE      @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
+#define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE"
+#define BCT_ROW_TITLE  @"电池内嵌"
 
-static NSString *BCTFormatHMS(double sec) {
-    if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
-    long t = (long)floor(sec);
-    long h = t / 3600;
-    long m = (t % 3600) / 60;
-    long s = t % 60;
-    return [NSString stringWithFormat:@"%ld:%02ld:%02ld", h, m, s];
-}
-
-static NSDictionary *BCTReadState(void) {
-    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
-    if (!data || data.length == 0) return nil;
-    NSError *err = nil;
-    id obj = [NSPropertyListSerialization propertyListWithData:data
-                                                      options:NSPropertyListImmutable
-                                                       format:NULL
-                                                        error:&err];
-    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
-    return (NSDictionary *)obj;
-}
-
-static double BCTSecondsForKey(NSString *key) {
-    NSDictionary *s = BCTReadState();
-    if (!s) return 0;
-    id v = s[key];
-    if (![v isKindOfClass:[NSNumber class]]) return 0;
-    return [v doubleValue];
-}
-
+// ---------------- 日志 ----------------
 static NSArray *BCTLogPaths(void) {
     return @[@"/var/mobile/Library/Caches/BCTSettingsDebug.log",
              @"/var/mobile/Media/BCTSettingsDebug.log",
@@ -77,12 +55,31 @@ static void BCTWriteDebug(NSString *text) {
                 [fh writeData:data];
                 [fh closeFile];
             }
-        } @catch (NSException *e) { /* ignore */ }
+        } @catch (NSException *e) { /* 日志失败绝不影响功能 */ }
     }
 }
 
-// ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
+// ---------------- 读主插件统计（只读） ----------------
+static NSString *BCTFormatHMS(double sec) {
+    if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
+    long t = (long)floor(sec);
+    return [NSString stringWithFormat:@"%ld:%02ld:%02ld", t/3600, (t%3600)/60, t%60];
+}
 
+static double BCTSecondsForKey(NSString *key) {
+    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
+    if (!data || data.length == 0) return 0;
+    NSError *err = nil;
+    id obj = [NSPropertyListSerialization propertyListWithData:data
+                                                      options:NSPropertyListImmutable
+                                                       format:NULL error:&err];
+    if (![obj isKindOfClass:[NSDictionary class]]) return 0;
+    id v = ((NSDictionary *)obj)[key];
+    if (![v isKindOfClass:[NSNumber class]]) return 0;
+    return [v doubleValue];
+}
+
+// ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
 @interface BCTCycleListController : PSListController
 @property (nonatomic, strong) NSArray *bctSpecs;
 @property (nonatomic, strong) NSTimer *bctTimer;
@@ -92,33 +89,21 @@ static void BCTWriteDebug(NSString *text) {
 
 - (NSArray *)specifiers {
     if (!self.bctSpecs) {
-        PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏"
-                                                        target:self
-                                                           set:NULL
-                                                           get:@selector(bctOnValue)
-                                                        detail:nil
-                                                          cell:PSStaticTextCell
-                                                          edit:nil];
+        PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏" target:self
+                                                            set:NULL get:@selector(bctOnValue)
+                                                         detail:nil cell:PSStaticTextCell edit:nil];
         [on setProperty:@"亮屏" forKey:@"title"];
         [on setProperty:@"BCT_SCREEN_ON" forKey:@"identifier"];
 
-        PSSpecifier *off = [PSSpecifier preferenceSpecifierNamed:@"熄屏"
-                                                         target:self
-                                                            set:NULL
-                                                            get:@selector(bctOffValue)
-                                                         detail:nil
-                                                           cell:PSStaticTextCell
-                                                           edit:nil];
+        PSSpecifier *off = [PSSpecifier preferenceSpecifierNamed:@"熄屏" target:self
+                                                             set:NULL get:@selector(bctOffValue)
+                                                          detail:nil cell:PSStaticTextCell edit:nil];
         [off setProperty:@"熄屏" forKey:@"title"];
         [off setProperty:@"BCT_SCREEN_OFF" forKey:@"identifier"];
 
-        PSSpecifier *total = [PSSpecifier preferenceSpecifierNamed:@"合计"
-                                                           target:self
-                                                              set:NULL
-                                                              get:@selector(bctTotalValue)
-                                                           detail:nil
-                                                             cell:PSStaticTextCell
-                                                             edit:nil];
+        PSSpecifier *total = [PSSpecifier preferenceSpecifierNamed:@"合计" target:self
+                                                               set:NULL get:@selector(bctTotalValue)
+                                                            detail:nil cell:PSStaticTextCell edit:nil];
         [total setProperty:@"合计" forKey:@"title"];
         [total setProperty:@"BCT_TOTAL" forKey:@"identifier"];
 
@@ -127,15 +112,15 @@ static void BCTWriteDebug(NSString *text) {
     return self.bctSpecs;
 }
 
-- (NSString *)bctOnValue    { return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds")); }
-- (NSString *)bctOffValue   { return BCTFormatHMS(BCTSecondsForKey(@"screenOffSeconds")); }
+- (NSString *)bctOnValue  { return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds")); }
+- (NSString *)bctOffValue { return BCTFormatHMS(BCTSecondsForKey(@"screenOffSeconds")); }
 - (NSString *)bctTotalValue {
     return BCTFormatHMS(BCTSecondsForKey(@"screenOnSeconds") + BCTSecondsForKey(@"screenOffSeconds"));
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"电池周期";
+    self.title = @"电池内嵌";
     BCTWriteDebug(@"SECOND PAGE viewDidLoad loaded");
 }
 
@@ -144,8 +129,7 @@ static void BCTWriteDebug(NSString *text) {
     BCTWriteDebug(@"SECOND PAGE viewWillAppear");
     if (!self.bctTimer) {
         __weak typeof(self) weakSelf = self;
-        self.bctTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
-                                                       repeats:YES
+        self.bctTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
                                                          block:^(NSTimer *t) {
             __strong typeof(weakSelf) self = weakSelf;
             if (!self) return;
@@ -165,117 +149,145 @@ static void BCTWriteDebug(NSString *text) {
 
 @end
 
-// ---------------- action 实现 ----------------
-static void BCTOpenCycle(id self, SEL _cmd, id spec) {
-    BCTWriteDebug(@"ACTION bctOpenCycle fired");
-    @try {
-        BCTCycleListController *vc = [[BCTCycleListController alloc] init];
-        PSListController *ctrl = (PSListController *)self;
-        [ctrl pushController:vc];
-        BCTWriteDebug(@"ACTION push done");
-    } @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"ACTION ERROR: %@", e]);
-    }
-}
+// ---------------- 运行时 hook（电池页类已加载后安装） ----------------
+static IMP BCTOrigSpecifiers = NULL;
+static IMP BCTOrigDidSelect  = NULL;
+static BOOL BCTHooksInstalled = NO;
 
-// 给指定类动态添加 action 方法（此时类已加载）
-static BOOL BCTEnsureActionMethod(Class cls) {
-    if (!cls) return NO;
-    SEL sel = NSSelectorFromString(BCT_ACTION);
-    if ([cls instancesRespondToSelector:sel]) return YES;
-    BOOL ok = class_addMethod(cls, sel, (IMP)BCTOpenCycle, "v@:@");
-    BCTWriteDebug([NSString stringWithFormat:@"ADD ACTION to %@ -> %@",
-                   NSStringFromClass(cls), ok ? @"YES" : @"NO"]);
-    return ok;
-}
+// 替换 -specifiers：在返回数组里直接插行（数据源级，顺序天然一致）
+static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
+    NSArray *orig = BCTOrigSpecifiers
+        ? ((NSArray *(*)(id, SEL))BCTOrigSpecifiers)(self, _cmd) : nil;
+    if (![orig isKindOfClass:[NSArray class]]) return orig;
 
-// ---------------- 电池页行插入 ----------------
-static const char kBCTLoggedKey = 0;
-static const char kBCTActionKey = 0;
+    NSMutableArray *arr = [orig mutableCopy];
 
-static PSSpecifier *BCTMakeRow(id target) {
-    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:@"电池周期"
-                                                     target:target
-                                                        set:NULL
-                                                        get:NULL
-                                                     detail:nil
-                                                       cell:PSLinkCell
-                                                       edit:nil];
-    [row setProperty:@"电池周期" forKey:@"title"];
-    [row setProperty:BCT_ROW_ID forKey:@"identifier"];
-    [row setTarget:target];
-    [row setProperty:BCT_ACTION forKey:@"action"];
-    return row;
-}
-
-static void BCTTryInjectBatteryPage(PSListController *ctrl) {
-    if (![ctrl isKindOfClass:[PSListController class]]) return;
-    if ([ctrl isKindOfClass:[BCTCycleListController class]]) return;
-
-    NSString *cls = NSStringFromClass([ctrl class]);
-    NSArray *specs = [ctrl specifiers];
-    if (![specs isKindOfClass:[NSArray class]]) specs = @[];
-
-    if (!objc_getAssociatedObject(ctrl, &kBCTLoggedKey)) {
-        objc_setAssociatedObject(ctrl, &kBCTLoggedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        BCTWriteDebug([NSString stringWithFormat:@"==== PANE %@ (%lu specs) ====",
-                       cls, (unsigned long)specs.count]);
-    }
-
-    // 只处理电池页控制器
-    if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
-
-    // 类此时已加载，动态注入 action 方法（只加一次）
-    if (!objc_getAssociatedObject(ctrl, &kBCTActionKey)) {
-        BCTEnsureActionMethod([ctrl class]);
-        objc_setAssociatedObject(ctrl, &kBCTActionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    // 已含我们的行则不重复插
-    for (PSSpecifier *s in specs) {
+    // 去重：已有我们的行就不再插
+    for (PSSpecifier *s in arr) {
         if ([s isKindOfClass:[PSSpecifier class]] &&
             [[s identifier] isEqualToString:BCT_ROW_ID]) {
-            return;
+            return arr;
         }
     }
 
-    NSInteger insertAt = -1;
-    for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        PSSpecifier *s = specs[i];
-        if (![s isKindOfClass:[PSSpecifier class]]) continue;
-        if ([[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
-            insertAt = i + 1;
+    // 精确定位「电池健康」的下一行
+    NSInteger at = -1;
+    for (NSInteger i = 0; i < (NSInteger)arr.count; i++) {
+        PSSpecifier *s = arr[i];
+        if ([s isKindOfClass:[PSSpecifier class]] &&
+            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
+            at = i + 1;
             break;
         }
     }
-    if (insertAt < 0 || insertAt > (NSInteger)specs.count) return;
-
-    // 用 insertContiguousSpecifiers 重建映射（v14 已验证能修好点击错位）
-    PSSpecifier *row = BCTMakeRow(ctrl);
-    [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
-    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
-        [ctrl prepareSpecifiersMetadata];
+    if (at >= 0 && at <= (NSInteger)arr.count) {
+        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:BCT_ROW_TITLE
+                                                         target:self set:NULL get:NULL
+                                                         detail:nil cell:PSLinkCell edit:nil];
+        [row setProperty:BCT_ROW_TITLE forKey:@"title"];
+        [row setProperty:BCT_ROW_ID forKey:@"identifier"];
+        [arr insertObject:row atIndex:at];
+        BCTWriteDebug([NSString stringWithFormat:@"NEW SPECIFIERS inserted at %ld", (long)at]);
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld + metadata",
-                   cls, (long)insertAt]);
+    return arr;
+}
+
+// 替换点击：按 cell 文字判断，命中就手动 push 并拦截系统默认处理
+static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
+    NSString *txt = @"";
+    @try {
+        UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+        txt = cell.textLabel.text ?: @"";
+    } @catch (NSException *e) { txt = @""; }
+
+    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT text=%@ sec=%ld row=%ld",
+                   txt, (long)ip.section, (long)ip.row]);
+
+    if ([txt isEqualToString:BCT_ROW_TITLE]) {
+        BCTWriteDebug(@"DIDSELECT matched -> push");
+        @try {
+            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+            UINavigationController *nav = [(UIViewController *)self navigationController];
+            if (nav) {
+                [nav pushViewController:vc animated:YES];
+            } else {
+                [(PSListController *)self pushController:vc];
+            }
+            BCTWriteDebug(@"PUSH done");
+        } @catch (NSException *e) {
+            BCTWriteDebug([NSString stringWithFormat:@"PUSH ERROR: %@", e]);
+        }
+        // 拦截：不再调用原实现，避免系统按错位的 specifier 打开「电池健康」
+        return;
+    }
+
+    if (BCTOrigDidSelect) {
+        ((void (*)(id, SEL, id, id))BCTOrigDidSelect)(self, _cmd, tv, ip);
+    }
+}
+
+// 只在 cls 自身实现该方法时替换；若继承自父类则给 cls 单独 addMethod，
+// 避免 method_setImplementation 改到父类 PSListController 影响所有设置页。
+static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const char *types) {
+    BOOL own = NO;
+    unsigned int count = 0;
+    Method *list = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; i++) {
+        if (sel_isEqual(method_getName(list[i]), sel)) { own = YES; break; }
+    }
+    free(list);
+
+    if (own) {
+        Method m = class_getInstanceMethod(cls, sel);
+        *origOut = method_getImplementation(m);
+        method_setImplementation(m, newIMP);
+    } else {
+        Method pm = class_getInstanceMethod(class_getSuperclass(cls), sel);
+        *origOut = pm ? method_getImplementation(pm) : NULL;
+        class_addMethod(cls, sel, newIMP, types);
+    }
+}
+
+static void BCTInstallDynamicHooks(Class cls) {
+    if (BCTHooksInstalled || !cls) return;
+
+    BCTReplaceMethod(cls, @selector(specifiers), (IMP)BCTNewSpecifiers,
+                     &BCTOrigSpecifiers, "@@:");
+    BCTWriteDebug(@"HOOK -specifiers installed");
+
+    BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
+                     (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
+    BCTWriteDebug(@"HOOK -didSelect installed");
+
+    BCTHooksInstalled = (BCTOrigSpecifiers != NULL && BCTOrigDidSelect != NULL);
+    BCTWriteDebug([NSString stringWithFormat:@"DYNAMIC HOOKS %@",
+                   BCTHooksInstalled ? @"READY" : @"PARTIAL"]);
+}
+
+static void BCTTryHookBatteryPage(PSListController *ctrl) {
+    NSString *cls = NSStringFromClass([ctrl class]);
+    // 只要电池页控制器（排除电池健康子页），且类此时已加载
+    if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
+    if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
+    BCTInstallDynamicHooks([ctrl class]);
 }
 
 %hook PSListController
 
 - (void)viewDidLoad {
     %orig;
-    @try { BCTTryInjectBatteryPage(self); }
+    @try { BCTTryHookBatteryPage(self); }
     @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(didLoad) in %@: %@",
+        BCTWriteDebug([NSString stringWithFormat:@"HOOK ERROR(didLoad) %@: %@",
                        NSStringFromClass([self class]), e]);
     }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    @try { BCTTryInjectBatteryPage(self); }
+    @try { BCTTryHookBatteryPage(self); }
     @catch (NSException *e) {
-        BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(willAppear) in %@: %@",
+        BCTWriteDebug([NSString stringWithFormat:@"HOOK ERROR(willAppear) %@: %@",
                        NSStringFromClass([self class]), e]);
     }
 }
@@ -285,7 +297,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v11 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v12 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }

@@ -1,4 +1,4 @@
-name: build-battery-cycle
+name: build-battery-embedded
 
 on:
   push:
@@ -37,20 +37,16 @@ jobs:
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 还原设置面板
+      - name: 清空原版布局文件（独立插件不携带计时/面板/PreferenceLoader 入口）
         run: |
           set -e
-          mkdir -p layout/Library/PreferenceBundles
-          base64 -D -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz" 2>/dev/null || \
-            base64 --decode -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz"
-          tar xzf "$RUNNER_TEMP/bct-panel.tgz" -C layout/Library/PreferenceBundles/
-
-      - name: 改面板文案 + ldid 重签
-        run: |
-          set -e
-          PANEL="layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/BatteryCycleTimeSettings"
-          python3 patch_panel.py "$PANEL"
-          ldid -S "$PANEL"
+          rm -rf layout/Library/PreferenceBundles
+          rm -rf layout/Library/PreferenceLoader
+          mkdir -p layout
+          # 独立 filter：只注入 Preferences
+          cat > BatteryCycleSettings.plist <<'PLIST'
+          { Filter = { Bundles = ( "com.apple.Preferences" ); }; }
+          PLIST
 
       - name: 生成 Preferences.framework stub
         run: |
@@ -65,12 +61,7 @@ jobs:
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
             -framework Foundation
 
-      - name: 移除旧的 PreferenceLoader 独立入口
-        run: |
-          set -e
-          rm -f layout/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist
-
-      - name: 写入 postinst（重签设置 dylib + 删除旧入口 + 重启设置）
+      - name: 写入 postinst（只重签自身 dylib + 重启设置，不删任何原版文件）
         run: |
           set -e
           mkdir -p layout/DEBIAN
@@ -86,7 +77,6 @@ jobs:
           if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
               "$LDID" -S "$TARGET" >/dev/null 2>&1
           fi
-          rm -f "$PREFIX/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist"
           killall -9 Preferences >/dev/null 2>&1
           exit 0
           POSTINST
@@ -108,27 +98,27 @@ jobs:
           deb=$(ls -t packages/*.deb | head -1)
           echo "产物: $deb"
           dpkg-deb -I "$deb"
-          dpkg-deb -c "$deb" | head -40
+          dpkg-deb -c "$deb"
 
-      - name: 校验（双切片 / filter / 无 roothidepatch / 无旧入口）
+      - name: 校验（单 dylib 双切片 / filter / 无原版文件 / 无冲突标记）
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
           deb=$(ls -t packages/*.deb | head -1)
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          for dylib in $(find "$RUNNER_TEMP/chk" -name "BatteryCycleTime.dylib" -o -name "BatteryCycleSettings.dylib"); do
-            "$LIPO" -info "$dylib" | grep -qw arm64
-            "$LIPO" -info "$dylib" | grep -qw arm64e
-          done
+          SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
+          test -f "$SD"
+          "$LIPO" -info "$SD" | grep -qw arm64
+          "$LIPO" -info "$SD" | grep -qw arm64e
           grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist"
+          # 独立插件不得携带原版的计时/面板/入口
+          if find "$RUNNER_TEMP/chk" \( -name "BatteryCycleTime.dylib" -o -name "*Settings.bundle" -o -path "*PreferenceLoader*" \) | grep -q .; then
+            echo "FATAL: 独立插件不应包含原版计时/面板/入口"; exit 1
+          fi
           if find "$RUNNER_TEMP/chk" -name "*.roothidepatch" | grep -q .; then
             echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1
           fi
-          if [ -f "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist" ]; then
-            echo "FATAL: 旧独立入口未移除"; exit 1
-          fi
-          SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
           otool -L "$SD" | grep -q ".jbroot"
           echo "校验通过"
 
@@ -151,6 +141,6 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: battery-cycle-roothide
+          name: battery-embedded-roothide
           path: BatteryCycle/packages/*.deb
           if-no-files-found: error
