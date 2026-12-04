@@ -1,4 +1,4 @@
-// BatteryCycleEmbeddedSettings.xm v23 — 独立插件「电池内嵌」
+// BatteryCycleEmbeddedSettings.xm v24 — 独立插件「电池内嵌」
 //
 // 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「电池内嵌」，
 // 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
@@ -37,6 +37,15 @@
 // v23 修复（BCTSettingsDebug-11.log：INJECT V22 at 4 后FORCE RELOAD，仍不显示）：
 //   BCTForceReloadOnce 调用的 reloadSpecifiers 会从原始 -specifiers 重建数组，把刚插入的行清掉。
 //   现移除强制 reload；改为每次进入页面按当前 specifiers 实时判重，缺行就补插，不设永久标记。
+//
+// v24 修复（BCTSettingsDebug-12.log：行能显示但灰色不可点，第一遍不显示、多开几次才显示）：
+//   a) PSLinkCell 缺少 enabled=YES / detail 会被当作禁用链接行渲染成灰色且不可点；
+//      现补 enabled=YES、detail=BCTCycleListController（告诉系统这是可 push 的链接行）。
+//   b) 第一遍不显示是因为系统随后 reloadSpecifiers 从原始 plist 重建数组，把插入行清掉；
+//      现 hook 电池页的 -reloadSpecifiers，在系统重建后延迟补插；
+//      并在 -viewDidAppear: 也注入一次，保证首次进入即显示。
+//   c) 若原版插件已注册同名 action，强制把该 selector 的实现覆盖为我们的实现，
+//      确保点击兜底可用。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -220,7 +229,16 @@ static void BCTEmbeddedOpen(id self, SEL _cmd, id spec) {
 static void BCTEnsureActionMethod(Class cls) {
     if (!cls) return;
     SEL sel = NSSelectorFromString(BCT_ACTION);
-    if ([cls instancesRespondToSelector:sel]) return;
+    if ([cls instancesRespondToSelector:sel]) {
+        // 原版插件可能已注册同名 action；强制覆盖为我们的实现，保证兜底可 push
+        Method m = class_getInstanceMethod(cls, sel);
+        if (m) {
+            method_setImplementation(m, (IMP)BCTEmbeddedOpen);
+            BCTWriteDebug([NSString stringWithFormat:@"SET ACTION %@ -> OVERRIDE",
+                           NSStringFromClass(cls)]);
+        }
+        return;
+    }
     BOOL ok = class_addMethod(cls, sel, (IMP)BCTEmbeddedOpen, "v@:@");
     BCTWriteDebug([NSString stringWithFormat:@"ADD ACTION %@ -> %@",
                    NSStringFromClass(cls), ok ? @"YES" : @"NO"]);
@@ -341,11 +359,36 @@ static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const
 
 static Class BCTHookedClass = Nil;
 
+// 前置声明：reload 后需要重新调用注入
+static void BCTTryInjectBatteryPage(PSListController *ctrl);
+
+// v24：系统 reloadSpecifiers 会从原始 plist 重建数组，把插入的「电池内嵌」行清掉。
+//      在原实现完成后延迟补插，解决「第一遍不显示」。
+static IMP BCTOrigReloadSpecifiers = NULL;
+static void BCTNewReloadSpecifiers(id self, SEL _cmd) {
+    if (BCTOrigReloadSpecifiers) {
+        ((void (*)(id, SEL))BCTOrigReloadSpecifiers)(self, _cmd);
+    }
+    NSString *cls = NSStringFromClass([self class]);
+    if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
+    if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
+    __weak id weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        id c = weakSelf;
+        if (c) BCTTryInjectBatteryPage((PSListController *)c);
+    });
+}
+
 static void BCTInstallDynamicHooks(Class cls) {
     if (!cls) return;
 
     if (!BCTHooksInstalled) {
         BCTEnsureActionMethod(cls);
+
+        BCTReplaceMethod(cls, @selector(reloadSpecifiers),
+                         (IMP)BCTNewReloadSpecifiers, &BCTOrigReloadSpecifiers, "v@:");
+        BCTWriteDebug(@"HOOK -reloadSpecifiers installed");
 
         BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
                          (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
@@ -406,13 +449,16 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     [row setProperty:BCT_ROW_ID forKey:@"identifier"];
     [row setTarget:ctrl];
     [row setProperty:BCT_ACTION forKey:@"action"];
+    // v24：PSLinkCell 必须显式 enabled，并给出 detail 类名，否则渲染成灰色禁用行且不可点
+    [row setProperty:@YES forKey:@"enabled"];
+    [row setProperty:@"BCTCycleListController" forKey:@"detail"];
 
     if (![ctrl respondsToSelector:@selector(insertContiguousSpecifiers:atIndex:animated:)]) return;
     [ctrl insertContiguousSpecifiers:@[row] atIndex:at animated:NO];
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V23 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V24 at %ld", (long)at]);
 }
 
 %hook PSListController
@@ -435,12 +481,21 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     }
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    @try { BCTTryInjectBatteryPage(self); }
+    @catch (NSException *e) {
+        BCTWriteDebug([NSString stringWithFormat:@"HOOK ERROR(didAppear) %@: %@",
+                       NSStringFromClass([self class]), e]);
+    }
+}
+
 %end
 
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v23 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v24 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
