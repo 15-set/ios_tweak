@@ -1,15 +1,18 @@
-// BatteryCycleSettings.xm v7 (v13)
+// BatteryCycleSettings.xm v9 (v15)
 // 入口：设置 → 电池 → 电池健康(BATTERY_HEALTH) 下一行，纯文字「电池周期」。
-// 二级页：不再靠 PSLinkCell 的 detail Class 自动 push（电池页里失效，一闪即退），
-//         改为 hook tableView:didSelectRowAtIndexPath: 识别我们的行后手动 pushController:，
-//         这正是 HotspotPro 采用的机制。
-// 二级页 specifiers 用已验证可显示的 -specifiers 重写方式。
+// 关键修复：BatteryUIController 覆盖了 tableView:didSelectRowAtIndexPath: 且不调 super，
+//           只 hook PSListController 拦不到点击 —— 本次额外直接 hook BatteryUIController 本身。
+// 二级页：hook 点击后手动 pushController:，用已验证可显示的 -specifiers 重写方式。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
 #include <unistd.h>
+
+// iOS 15 电池页真实控制器（日志确认 BatteryUIController）
+@interface BatteryUIController : PSListController
+@end
 
 // Preferences 私有方法，头文件未公开，手动声明以便编译
 @interface PSListController (BCTPrivate)
@@ -223,24 +226,50 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                                                        edit:nil];
     [row setProperty:@"电池周期" forKey:@"title"];
     [row setProperty:BCT_ROW_ID forKey:@"identifier"];
+    // 双保险：detail 指向本 dylib 内的二级页类，不设 bundle（类已在进程内），
+    // 让系统自动 push 也能生效；若被我们的 didSelect hook 拦下则不重复 push。
+    [row setProperty:@"BCTCycleListController" forKey:@"detail"];
+    [row setProperty:@YES forKey:@"isController"];
 
     [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
-    // 关键：重建 specifier <-> indexPath 映射。缺这步时表格映射仍是旧的，
-    // 点击新插入的行会被当成 BATTERY_HEALTH，push 到电池健康页后一闪退回。
+    BOOL didMeta = NO;
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl performSelector:@selector(prepareSpecifiersMetadata)];
+        didMeta = YES;
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld + metadata",
-                   cls, (long)insertAt]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld metadata=%@",
+                   cls, (long)insertAt, didMeta ? @"YES" : @"NO"]);
+}
+
+// ---------------- 点击处理（供父类与电池页共用） ----------------
+// 返回 YES 表示已处理（我们自己的行），调用方应直接 return 不再 %orig。
+static BOOL BCTHandleDidSelect(PSListController *ctrl, UITableView *tv, NSIndexPath *ip) {
+    PSSpecifier *spec = nil;
+    @try { spec = [ctrl specifierAtIndexPath:ip]; } @catch (NSException *e) { spec = nil; }
+    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT row=%ld id=%@ cls=%@",
+                   (long)[ip row], [spec identifier] ?: @"-", NSStringFromClass([ctrl class])]);
+    if (spec && [[spec identifier] isEqualToString:BCT_ROW_ID]) {
+        BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT BCT row in %@ -> manual push",
+                       NSStringFromClass([ctrl class])]);
+        @try {
+            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+            [ctrl pushController:vc];
+            [tv deselectRowAtIndexPath:ip animated:YES];
+            BCTWriteDebug(@"MANUAL PUSH done");
+        } @catch (NSException *e) {
+            BCTWriteDebug([NSString stringWithFormat:@"MANUAL PUSH ERROR: %@", e]);
+        }
+        return YES;
+    }
+    return NO;
 }
 
 %hook PSListController
 
 - (void)viewDidLoad {
     %orig;
-    @try {
-        BCTTryInjectBatteryPage(self);
-    } @catch (NSException *e) {
+    @try { BCTTryInjectBatteryPage(self); }
+    @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(didLoad) in %@: %@",
                        NSStringFromClass([self class]), e]);
     }
@@ -248,37 +277,25 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    @try {
-        BCTTryInjectBatteryPage(self);
-    } @catch (NSException *e) {
+    @try { BCTTryInjectBatteryPage(self); }
+    @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR(willAppear) in %@: %@",
                        NSStringFromClass([self class]), e]);
     }
 }
 
-// 关键：拦截点击，手动 push 二级页（HotspotPro 机制）
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *spec = nil;
-    @try {
-        spec = [self specifierAtIndexPath:indexPath];
-    } @catch (NSException *e) {
-        spec = nil;
-    }
-    BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT row=%ld id=%@ cls=%@",
-                   (long)[indexPath row], [spec identifier] ?: @"-",
-                   NSStringFromClass([self class])]);
-    if (spec && [[spec identifier] isEqualToString:BCT_ROW_ID]) {
-        BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT BCT row in %@ -> manual push",
-                       NSStringFromClass([self class])]);
-        @try {
-            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
-            [self pushController:vc];
-            BCTWriteDebug(@"MANUAL PUSH done");
-        } @catch (NSException *e) {
-            BCTWriteDebug([NSString stringWithFormat:@"MANUAL PUSH ERROR: %@", e]);
-        }
-        return; // 不再走系统的 detail push，避免二次 push / 一闪即退
-    }
+    if (BCTHandleDidSelect(self, tableView, indexPath)) return;
+    %orig;
+}
+
+%end
+
+// 关键：BatteryUIController 自己覆盖了 didSelect 且不调 super，必须直接 hook 它
+%hook BatteryUIController
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (BCTHandleDidSelect(self, tableView, indexPath)) return;
     %orig;
 }
 
@@ -287,7 +304,7 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v8 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v9 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
