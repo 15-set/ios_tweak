@@ -100,6 +100,26 @@ Name: 电池周期
 Author: Ntonia, King
 Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
 
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.5.0
+Maintainer: Huayuarc, King
+Installed-Size: 204
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-v28.deb
+Size: 16056
+MD5sum: ec094dc5dbc5425655424e8269ae037f
+SHA1: 7fd5e3a9c6b35a8688bb135de629a13d9afb071e
+SHA256: 6f567c2217a24b729a7a40bc4c7615e54f54b99ed9f5f72e11ba5d393f577e71
+SHA512: fee777592298a3e335a29ef793c76cebb01633a62cba08b29572ededd93a261daa85f1cf32640f5967a08d72b7328510e0d4861c134a4c9309b2ae7b4341ae60
+Section: Tweaks
+Description: 手机亮屏 - 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口。
+ 点开显示本轮亮屏/熄屏/合计，读数来自主插件「电池周期」写入的统计数据，本插件只读不计时。
+ 与「电池周期」是两个独立插件，可同时安装，互不覆盖、互不删除。
+Name: 手机亮屏
+Author: Ntonia, King
+
 Package: byg.iosios.net.smartbatteryios15
 Architecture: iphoneos-arm64
 Version: 1.6
