@@ -23,11 +23,12 @@ BatteryCycleTime_PRIVATE_FRAMEWORKS =
 BatteryCycleSettings_FILES = SettingsHook.xm
 BatteryCycleSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
 BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
-BatteryCycleSettings_PRIVATE_FRAMEWORKS = Preferences
-# CI 用 Xcode SDK（非 $THEOS/sdks），Theos 不会自动加 Xcode 的私有框架搜索路径；
-# 显式指向 Xcode SDK 的 PrivateFrameworks，否则 ld 报 "framework 'Preferences' not found"。
-PREF_FW_DIR := $(shell xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)/System/Library/PrivateFrameworks
-BatteryCycleSettings_LDFLAGS += -F$(PREF_FW_DIR)
+# 不要 -framework Preferences：
+# Xcode 的 iOS SDK 不含 System/Library/PrivateFrameworks（只有公共框架），
+# -F 指向它必然 "search path not found / framework not found"。
+# 这里也不需要链接该框架：PSListController / PSSpecifier 的头文件由 Theos 提供，
+# 注入目标 com.apple.Preferences 运行时已加载 Preferences.framework，
+# ObjC 类在运行时按类名解析，不产生链接期 undefined symbol。
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
