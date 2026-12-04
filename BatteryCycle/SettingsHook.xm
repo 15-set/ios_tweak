@@ -17,6 +17,7 @@
 
 @interface PSListController (BCTPrivate)
 - (void)pushController:(id)controller;
+- (void)prepareSpecifiersMetadata;
 @end
 
 #define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
@@ -169,7 +170,8 @@ static void BCTOpenCycle(id self, SEL _cmd, id spec) {
     BCTWriteDebug(@"ACTION bctOpenCycle fired");
     @try {
         BCTCycleListController *vc = [[BCTCycleListController alloc] init];
-        [self performSelector:@selector(pushController:) withObject:vc];
+        PSListController *ctrl = (PSListController *)self;
+        [ctrl pushController:vc];
         BCTWriteDebug(@"ACTION push done");
     } @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"ACTION ERROR: %@", e]);
@@ -251,8 +253,8 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     // 用 insertContiguousSpecifiers 重建映射（v14 已验证能修好点击错位）
     PSSpecifier *row = BCTMakeRow(ctrl);
     [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
-    if ([ctrl respondsToSelector:NSSelectorFromString(@"prepareSpecifiersMetadata")]) {
-        [ctrl performSelector:NSSelectorFromString(@"prepareSpecifiersMetadata")];
+    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
+        [ctrl prepareSpecifiersMetadata];
     }
     BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld + metadata",
                    cls, (long)insertAt]);
