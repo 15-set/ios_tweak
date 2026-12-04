@@ -65,7 +65,12 @@ jobs:
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
             -framework Foundation
 
-      - name: 写入 postinst（只重签设置 dylib + 重启设置）
+      - name: 移除旧的 PreferenceLoader 独立入口
+        run: |
+          set -e
+          rm -f layout/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist
+
+      - name: 写入 postinst（重签设置 dylib + 删除旧入口 + 重启设置）
         run: |
           set -e
           mkdir -p layout/DEBIAN
@@ -81,6 +86,7 @@ jobs:
           if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
               "$LDID" -S "$TARGET" >/dev/null 2>&1
           fi
+          rm -f "$PREFIX/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist"
           killall -9 Preferences >/dev/null 2>&1
           exit 0
           POSTINST
@@ -104,7 +110,7 @@ jobs:
           dpkg-deb -I "$deb"
           dpkg-deb -c "$deb" | head -40
 
-      - name: 校验（双切片 / filter / 无 roothidepatch）
+      - name: 校验（双切片 / filter / 无 roothidepatch / 无旧入口）
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
@@ -118,6 +124,9 @@ jobs:
           grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist"
           if find "$RUNNER_TEMP/chk" -name "*.roothidepatch" | grep -q .; then
             echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1
+          fi
+          if [ -f "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/BatteryCycleTimeSettings.plist" ]; then
+            echo "FATAL: 旧独立入口未移除"; exit 1
           fi
           SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
           otool -L "$SD" | grep -q ".jbroot"
