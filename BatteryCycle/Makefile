@@ -26,9 +26,10 @@ BatteryCycleSettings_FRAMEWORKS = UIKit Foundation
 # 不要 -framework Preferences：
 # Xcode 的 iOS SDK 不含 System/Library/PrivateFrameworks（只有公共框架），
 # -F 指向它必然 "search path not found / framework not found"。
-# 这里也不需要链接该框架：PSListController / PSSpecifier 的头文件由 Theos 提供，
-# 注入目标 com.apple.Preferences 运行时已加载 Preferences.framework，
-# ObjC 类在运行时按类名解析，不产生链接期 undefined symbol。
+# 头文件由 Theos 提供；PSListController/PSSpecifier 的类符号留给运行时解析——
+# 注入目标 com.apple.Preferences 本身已加载 Preferences.framework，
+# dyld 会在运行时把这些 ObjC 类符号绑定到目标进程里的实现。
+BatteryCycleSettings_LDFLAGS += -Wl,-undefined,dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
