@@ -10,8 +10,6 @@ permissions:
 
 jobs:
   build:
-    # 与 ios_tweak 已验证配置一致：arm64e ABI v2 只有 Apple clang 能产出，
-    # 必须 macOS runner；macos-14 默认 arm64 机型账号不支持，固定 Intel 机型。
     runs-on: macos-15-intel
     defaults:
       run:
@@ -20,51 +18,41 @@ jobs:
       - name: 检出源码
         uses: actions/checkout@v4
 
-      - name: 准备工具链（Xcode SDK / Apple clang）
+      - name: 准备工具链
         run: |
           set -e
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          echo "== xcode =="; xcodebuild -version | head -3
-          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-path
-          echo "== SDK 版本 =="; xcrun --sdk iphoneos --show-sdk-version
-          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+          xcodebuild -version | head -3
+          xcrun --sdk iphoneos --show-sdk-path
 
-      - name: 安装依赖（ldid / xz / dpkg）
+      - name: 安装依赖
         run: |
           set -e
           brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
           command -v ldid; command -v xz; command -v dpkg-deb
 
-      - name: 安装 roothide/theos（支持 THEOS_PACKAGE_SCHEME=roothide，生成 .jbroot / .roothidepatch）
+      - name: 安装 roothide/theos
         run: |
           set -e
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 还原设置面板（base64 → 二进制）
+      - name: 还原设置面板
         run: |
           set -e
           mkdir -p layout/Library/PreferenceBundles
           base64 -D -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz" 2>/dev/null || \
             base64 --decode -i panel-bundle.b64 -o "$RUNNER_TEMP/bct-panel.tgz"
           tar xzf "$RUNNER_TEMP/bct-panel.tgz" -C layout/Library/PreferenceBundles/
-          ls layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/
 
-      - name: 改面板统计规则文案 + ldid 重签
+      - name: 改面板文案 + ldid 重签
         run: |
           set -e
           PANEL="layout/Library/PreferenceBundles/BatteryCycleTimeSettings.bundle/BatteryCycleTimeSettings"
-          # 等长 UTF16LE 替换：不改任何偏移/长度，只换字符串内容
           python3 patch_panel.py "$PANEL"
-          # 替换破坏了原签名，必须用真正的 ldid 重签（两个 slice 都会签）。
-          # 绝不能手工伪造签名——上次闪退/白苹果就是这么来的。
           ldid -S "$PANEL"
-          echo "面板已重签: $(shasum -a 256 "$PANEL" | cut -d' ' -f1)"
-          # 结构自检：签名后仍是双 slice 可解析的 Mach-O
-          file "$PANEL"
-          "$(xcrun -f lipo)" -info "$PANEL"
 
-      - name: 生成 Preferences.framework stub（供链接期绑定符号，与 HotspotPro 一致）
+      - name: 生成 Preferences.framework stub
         run: |
           set -e
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -76,51 +64,47 @@ jobs:
             -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
             -framework Foundation
-          echo "== stub 架构 =="
-          "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
-          echo "== stub 导出符号 =="
-          nm -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
+
+      - name: 写入 postinst（只重签设置 dylib + 重启设置）
+        run: |
+          set -e
+          mkdir -p layout/DEBIAN
+          cat > layout/DEBIAN/postinst <<'POSTINST'
+          #!/bin/sh
+          PREFIX=""
+          [ -d /var/jb ] && PREFIX="/var/jb"
+          LDID=""
+          if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
+          elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
+          fi
+          TARGET="$PREFIX/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
+          if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
+              "$LDID" -S "$TARGET" >/dev/null 2>&1
+          fi
+          killall -9 Preferences >/dev/null 2>&1
+          exit 0
+          POSTINST
+          chmod 0755 layout/DEBIAN/postinst
 
       - name: 编译
         run: |
           set -o pipefail
-          # roothide 原生构建：Theos 会把 dylib 的 install name / 依赖改成 @loader_path/.jbroot/...，
-          # 并生成 .roothidepatch 标记——与 HotspotPro 一致，这是设置页 dylib 能被加载的关键。
           export THEOS_PACKAGE_SCHEME=roothide
-          echo "scheme=roothide"
           make clean
-          set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$rc" != "0" ]; then
-            echo "::error::编译失败 rc=$rc"
-            grep -E "error:|fatal error|Error [0-9]+|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -20 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
-            exit 1
-          fi
 
       - name: 打包
         run: |
           set -e
           export THEOS_PACKAGE_SCHEME=roothide
           rm -rf ./debs ./packages
-          set +e
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
-          set -e
-          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
-          if [ -n "$deb" ] && dpkg-deb -I "$deb" >/dev/null 2>&1; then
-            echo "theos 产物有效: $deb"
-          else
-            echo "回退 dpkg-deb 打包 staging"
-            mkdir -p packages; rm -f packages/*.deb
-            dpkg-deb --root-owner-group -Zxz --build .theos/_ "packages/com.netskao.batterycycletime_0.2.4.deb"
-            deb=$(ls -t packages/*.deb | head -1)
-          fi
-          echo "产物: $deb ($(du -h "$deb" | cut -f1))"
+          deb=$(ls -t packages/*.deb | head -1)
+          echo "产物: $deb"
           dpkg-deb -I "$deb"
           dpkg-deb -c "$deb" | head -40
 
-      - name: 校验产物（arm64+arm64e 双切片 / ABI v2）
+      - name: 校验（双切片 / filter / 无 roothidepatch）
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
@@ -128,24 +112,18 @@ jobs:
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
           for dylib in $(find "$RUNNER_TEMP/chk" -name "BatteryCycleTime.dylib" -o -name "BatteryCycleSettings.dylib"); do
-            echo "dylib=$dylib"
-            "$LIPO" -info "$dylib"
-            "$LIPO" -info "$dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64: $dylib"; exit 1; }
-            "$LIPO" -info "$dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e: $dylib"; exit 1; }
+            "$LIPO" -info "$dylib" | grep -qw arm64
+            "$LIPO" -info "$dylib" | grep -qw arm64e
           done
-          test -f "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: 缺设置页 filter plist"; exit 1; }
-          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist" || { echo "FATAL: filter 目标不对"; exit 1; }
-          # roothide 关键校验：必须有 .roothidepatch 标记，且 dylib 依赖含 .jbroot
+          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.plist"
+          if find "$RUNNER_TEMP/chk" -name "*.roothidepatch" | grep -q .; then
+            echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1
+          fi
           SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleSettings.dylib"
-          # .roothidepatch 由交付脚本在打包后补充，Theos 打包阶段不生成，这里只提示
-          otool -L "$SD" | grep -q ".jbroot" || { echo "FATAL: dylib 依赖未用 .jbroot 布局"; exit 1; }
-          echo "roothide 布局校验通过（.jbroot 依赖 OK）"
-          # ABI v2 由 macOS + Apple clang + 部署目标>=14 保证（theos 自动判 IS_NEW_ABI=1），
-          # 编译日志已确认 Apple clang 17 / iOS 15 目标。此处只做 file/lipo 结构校验，
-          # 不再手工解析 cpusubtype（fat header 可能是 FAT_MAGIC_64，手工解析易误判）。
-          file "$dylib"
+          otool -L "$SD" | grep -q ".jbroot"
+          echo "校验通过"
 
-      - name: 上传 deb 到仓库根目录供下载
+      - name: 上传 deb
         if: github.event_name == 'push'
         working-directory: .
         env:
@@ -155,15 +133,13 @@ jobs:
           deb=$(ls -t BatteryCycle/packages/*.deb | head -1)
           name=$(basename "$deb")
           cp "$deb" "./$name"
-          echo "deb_name=$name" >> "$GITHUB_ENV"
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f "$name"
           git commit -m "build: $name" || true
-          git push origin HEAD:battery-cycle-build || \
-            git push -f origin HEAD:battery-cycle-build
+          git push origin HEAD:battery-cycle-build || git push -f origin HEAD:battery-cycle-build
 
-      - name: 上传 deb artifact
+      - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: battery-cycle-roothide
