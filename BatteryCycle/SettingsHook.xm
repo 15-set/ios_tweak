@@ -1,8 +1,9 @@
-// BatteryCycleSettings.xm v6 (v12)
+// BatteryCycleSettings.xm v7 (v13)
 // 入口：设置 → 电池 → 电池健康(BATTERY_HEALTH) 下一行，纯文字「电池周期」。
-// 二级页：回到 v3 已验证可 push 的方式（重写 -specifiers），
-//         去掉 v5 在 viewDidLoad 里 insertContiguousSpecifiers 导致的 push 退回。
-// 不加载旧 PreferenceBundle；删除旧的 PreferenceLoader 独立入口。
+// 二级页：不再靠 PSLinkCell 的 detail Class 自动 push（电池页里失效，一闪即退），
+//         改为 hook tableView:didSelectRowAtIndexPath: 识别我们的行后手动 pushController:，
+//         这正是 HotspotPro 采用的机制。
+// 二级页 specifiers 用已验证可显示的 -specifiers 重写方式。
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
@@ -10,7 +11,14 @@
 #import <objc/runtime.h>
 #include <unistd.h>
 
+// Preferences 私有方法，头文件未公开，手动声明以便编译
+@interface PSListController (BCTPrivate)
+- (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
+- (void)pushController:(id)controller;
+@end
+
 #define BCT_STATE @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
+#define BCT_ROW_ID @"BCT_EMBEDDED_BATTERY_CYCLE"
 
 static NSString *BCTFormatHMS(double sec) {
     if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
@@ -86,7 +94,6 @@ static NSString *BCTSpecInfo(PSSpecifier *s) {
 
 @implementation BCTCycleListController
 
-// v3 已验证可 push 的方式：重写 -specifiers，lazy 构建并缓存。
 - (NSArray *)specifiers {
     if (!self.bctSpecs) {
         PSSpecifier *on = [PSSpecifier preferenceSpecifierNamed:@"亮屏"
@@ -133,16 +140,12 @@ static NSString *BCTSpecInfo(PSSpecifier *s) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"电池周期";
-    // 让表格用我们重写后的 specifiers 初始化元数据（HotspotPro 也走这一步）。
-    if ([self respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
-        [self performSelector:@selector(prepareSpecifiersMetadata)];
-    }
-    BCTWriteDebug([NSString stringWithFormat:@"SECOND PAGE viewDidLoad loaded specs=%lu",
-                   (unsigned long)[[self specifiers] count]]);
+    BCTWriteDebug(@"SECOND PAGE viewDidLoad loaded");
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    BCTWriteDebug(@"SECOND PAGE viewWillAppear");
     if (!self.bctTimer) {
         __weak typeof(self) weakSelf = self;
         self.bctTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
@@ -173,7 +176,6 @@ static const char kBCTLoggedKey = 0;
 
 static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     if (![ctrl isKindOfClass:[PSListController class]]) return;
-    // 二级页自身不再注入，避免干扰它的 specifiers
     if ([ctrl isKindOfClass:[BCTCycleListController class]]) return;
 
     NSString *cls = NSStringFromClass([ctrl class]);
@@ -194,7 +196,6 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
 
     if (objc_getAssociatedObject(ctrl, &kBCTInjectedKey)) return;
 
-    // 只认电池页的 BATTERY_HEALTH；根页 BATTERY_USAGE 和已有“电池周期”都不会命中。
     NSInteger insertAt = -1;
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
         PSSpecifier *s = specs[i];
@@ -216,11 +217,11 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                                                      target:ctrl
                                                         set:NULL
                                                         get:NULL
-                                                     detail:[BCTCycleListController class]
+                                                     detail:nil
                                                        cell:PSLinkCell
                                                        edit:nil];
     [row setProperty:@"电池周期" forKey:@"title"];
-    [row setProperty:@"BCT_EMBEDDED_BATTERY_CYCLE" forKey:@"identifier"];
+    [row setProperty:BCT_ROW_ID forKey:@"identifier"];
 
     [ctrl insertContiguousSpecifiers:@[row] atIndex:insertAt animated:NO];
     BCTWriteDebug([NSString stringWithFormat:@"INJECTED into %@ at index %ld",
@@ -249,12 +250,35 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     }
 }
 
+// 关键：拦截点击，手动 push 二级页（HotspotPro 机制）
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = nil;
+    @try {
+        spec = [self specifierAtIndexPath:indexPath];
+    } @catch (NSException *e) {
+        spec = nil;
+    }
+    if (spec && [[spec identifier] isEqualToString:BCT_ROW_ID]) {
+        BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT BCT row in %@ -> manual push",
+                       NSStringFromClass([self class])]);
+        @try {
+            BCTCycleListController *vc = [[BCTCycleListController alloc] init];
+            [self pushController:vc];
+            BCTWriteDebug(@"MANUAL PUSH done");
+        } @catch (NSException *e) {
+            BCTWriteDebug([NSString stringWithFormat:@"MANUAL PUSH ERROR: %@", e]);
+        }
+        return; // 不再走系统的 detail push，避免二次 push / 一闪即退
+    }
+    %orig;
+}
+
 %end
 
 %ctor {
     %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v6 loaded pid=%d bundle=%@",
+        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTSettings v7 loaded pid=%d bundle=%@",
                        getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
     }
 }
