@@ -112,12 +112,13 @@ jobs:
           # v0.9.0 核心：MSHookMessageEx 保存 orig IMP + applicationState 判别
           grep -q "MSHookMessageEx" "$SD"
           grep -q "applicationState" "$SD"
-          grep -q "UIApplicationStateActive" "$SD"
+          # 注意：只能 grep 编译后确实留在二进制里的字符串（日志字面量/selector）。
+          # UIApplicationStateActive 是枚举常量（编译成 0）、dispatch_after 是链接符号，均不在字符串表。
+          grep -q "state=" "$SD"
           # v0.9.0 核心：裸 prefs: 丢弃（SKIP_BARE）+ 冷启动延迟放行（DELAY hold/fire）
           grep -q "SKIP_BARE" "$SD"
           grep -q "DELAY hold" "$SD"
           grep -q "DELAY fire" "$SD"
-          grep -q "dispatch_after" "$SD"
           # v0.9.0 核心：%23 后缀剥离 + 前台零延迟放行
           grep -q "REWRITE" "$SD"
           grep -q "PASSTHRU" "$SD"
