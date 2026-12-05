@@ -1,9 +1,10 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 1.6.0
+Version: 1.7.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
+ v1.7.0 修复「跳转一频繁就不行」。QPSRCompat-22.log 决定性地显示：成败分界不是冷启动，而是有没有延迟——窗口内（t<1.5s）的 prefs:root=Tweaks%23-85 走 DELAY hold→fire 全部成功；同类真实目标落在窗口外（t=3.628/4.515/7.381/36.570）走 PASSTHRU 零延迟，全被打回一级菜单。进程存活超过 1.5s 后每次外部跳转都零延迟放行，Revamp 面板重组/状态恢复随即覆盖目标页。本版改按 URL 指纹判定真实外部跳转：小写 prefs: + body（大写 Prefs: 内部重放不带此特征，22.log 全部 DROP 样本均为大写），窗口外也做 0.45s 短延迟放行（DELAY real hold/fire），独立序号保证连续跳转只放最后一次，前台点击会作废未 fire 的旧 real hold。v1.6.0 的启动参数取证已证伪（22.log 全部 delegateHooks=0/0、零 LAUNCH option）。保留 v1.2 深层 path、v1.1 存储页、DROP auto-replay、裸 prefs: AUTO_OPEN、零干扰基线。
  v1.6.0 改从本进程启动参数取外部跳转意图。21.log 显示 v1.5.0 已在 SpringBoard 装上
  18 个 URL hook（URLHOOK 7+7），却仍零 SB INTENT：快捷跳转并非经 SpringBoard 的
  UIKit/LaunchServices 方法发起。本版 hook UIApplication -setDelegate: 拿到真实

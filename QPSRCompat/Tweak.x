@@ -1,4 +1,22 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.6.0 · 从启动参数取外部跳转意图）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.7.0 · 真实跳转全程短延迟）
+//
+// ===== QPSRCompat-22.log 的决定性证据（v1.7.0）=====
+//   成功样本全部是「带 %23 数字标记的真实目标」在冷启窗口内 hold→fire：
+//     pid=81776 prefs:root=Tweaks%23-85 (t=0.066) → DELAY hold/fire → 成功
+//     pid=81779 BATTERY_USAGE%23-85 (t=0.064)    → DELAY hold/fire → 成功
+//   失败样本全部是「同类真实目标」落在窗口外 → 走分支3 PASSTHRU 零延迟：
+//     PASSTHRU t=3.628/4.515/7.381/36.570 state=2 prefs:root=Tweaks / BATTERY_USAGE
+//   这些 URL 同样由 %23 剥离而来（REWRITE2 已执行），区别只在 elapsed>1.5s。
+//   结论：真正决定成败的是「有没有延迟」，不是「是不是冷启动」。进程一旦存活超过
+//   1.5 秒，后续每次外部跳转都被零延迟放行，Revamp 面板重组/状态恢复随即把它打回
+//   一级菜单 —— 这就是「跳转一频繁就不行」。
+//   v1.6.0 的启动参数取证已证伪：22.log 全部进程 delegateHooks=0/0，零 LAUNCH option，
+//   setDelegate: 在 %ctor 时 UIApplication delegate 已设好且该类未实现该 hook 命中路径。
+//   v1.7.0：改为按 URL 指纹判定真实跳转 —— 小写 `prefs:` + `%23` 数字标记（QuickPrefs
+//   独有，大写 Prefs: 内部重放不带）一律「短延迟放行」：窗口内等到窗口末尾（沿用原逻辑）；
+//   窗口外固定短延迟 0.45s。用独立的 QPRealSeq 序号保证连续跳转只放最后一次，杜绝
+//   「点完又自己跳回旧页」。保留 v1.2 %23 剥离 / v1.1 存储 KEEP / DROP auto-replay /
+//   裸 prefs: AUTO_OPEN / 前台零延迟等全部已验证行为。
 //
 // ===== QPSRCompat-21.log 的结论 =====
 //   `URLHOOK UIApplication 7 / LSApplicationWorkspace 7`、`intentHooks=18`，但依旧没有
@@ -104,6 +122,7 @@ static BOOL QPIsPrefs = NO;
 static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
 static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条 / 用于取消旧 hold
+static unsigned long QPRealSeq = 0;      // v1.7 窗口外真实跳转序号：连续跳转只放最后一次
 static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 可能是手动打开设置
 static BOOL QPStartupFired = NO;         // 本次冷启动窗口是否已经真正 fire 过目标（兜底去重）
 
@@ -197,6 +216,18 @@ static BOOL QPIsBarePrefsURL(NSURL *url) {
 
 // 删除 URL 里每个 %23 及其【紧随的数字标记】（数字可带前导 '-'）。
 // 只删到第一个非数字字符为止，遇到 '/' 或 '&' 立即停止，保留后续 path 层级。
+// v1.7：真实外部跳转指纹 —— 小写 `prefs:` scheme 且带 body。
+// QuickPrefs 拼出的跳转一律是小写 prefs:root=...；系统/设置内部重放是大写 Prefs:root=...。
+// 22.log 全部成功样本是小写+带 %23 标记，全部 DROP 样本是大写 Prefs:，大小写即分界线。
+static BOOL QPIsRealExternalJump(NSURL *url) {
+    if (!url) return NO;
+    NSString *scheme = [url scheme] ?: @"";
+    // 必须是小写 prefs: / preferences:（大小写敏感，排除大写 Prefs: 内部重放）
+    if (![scheme isEqualToString:@"prefs"] && ![scheme isEqualToString:@"preferences"]) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    return abs.length > ([scheme length] + 1);   // scheme: 之后还有 body
+}
+
 static NSURL *QPStripHashSuffix(NSURL *url) {
     NSString *abs = [url absoluteString];
     if (!abs) return nil;
@@ -671,11 +702,53 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 return;
             }
 
+            // 2b. v1.7：窗口外的「真实外部跳转」（小写 prefs: + body）也要短延迟。
+            //     进程存活 >1.5s 时，Revamp 面板重组 / 状态恢复仍会用一级菜单覆盖目标页，
+            //     零延迟放行必然失败（22.log 的 t=3.628/4.515/7.381/36.570 全部如此）。
+            //     用独立 QPRealSeq 保证连续跳转只放最后一次；大写 Prefs: 内部重放不走这里。
+            if (!inStartup && QPIsRealExternalJump(url)) {
+                // 先作废可能残留的冷启动 hold
+                if (QPStartupSeq > 0) {
+                    QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
+                    QPStartupSeq++;
+                }
+                unsigned long mySeq = ++QPRealSeq;
+                NSURL *held = [use copy];
+                id heldCompletion = [completion copy];
+                BOOL heldAnim = animated, heldSearch = fromSearch;
+                double wait = 0.45;
+                QPLog([NSString stringWithFormat:@"DELAY real hold seq=%lu t=%.3f %@",
+                       mySeq, elapsed, [held absoluteString] ?: @"-"]);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    @autoreleasepool {
+                        if (mySeq != QPRealSeq) {
+                            QPLog([NSString stringWithFormat:@"DELAY real superseded seq=%lu %@",
+                                   mySeq, [held absoluteString] ?: @"-"]);
+                            return;
+                        }
+                        QPLog([NSString stringWithFormat:@"DELAY real fire seq=%lu %@",
+                               mySeq, [held absoluteString] ?: @"-"]);
+                        if (QPOrigProcessURL) {
+                            ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
+                                self, _cmd, held, heldAnim, heldSearch, heldCompletion);
+                        }
+                    }
+                });
+                return;
+            }
+
             // 3. 前台 / 进程稳定 → 立即放行，零延迟
             //    有未 fire 的 hold 时递增 seq 让它 superseded，杜绝「点完后又自己跳」
             if (QPStartupSeq > 0) {
                 QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
                 QPStartupSeq++;
+            }
+            // v1.7：前台点击同样作废窗口外尚未 fire 的真实跳转 hold，
+            //       否则 0.45s 后旧目标会把用户刚点的页面顶掉。
+            if (QPRealSeq > 0) {
+                QPLog([NSString stringWithFormat:@"CANCEL stale real seq=%lu", QPRealSeq]);
+                QPRealSeq++;
             }
             QPLog([NSString stringWithFormat:@"PASSTHRU t=%.3f state=%@ %@", elapsed, stateStr, [use absoluteString] ?: @"-"]);
         }
@@ -691,6 +764,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
     @autoreleasepool {
         QPProcStart = CFAbsoluteTimeGetCurrent();
         QPStartupSeq = 0;
+        QPRealSeq = 0;
         QPAutoOpen = NO;
         QPStartupFired = NO;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
@@ -716,7 +790,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.6.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.7.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -768,7 +842,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.5.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.7.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

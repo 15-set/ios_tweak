@@ -43,6 +43,21 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.7.0）：修复「跳转一频繁就不行」。QPSRCompat-22.log 的决定性证据：成败分界
+> 不是「是不是冷启动」，而是**有没有延迟** —— 冷启窗口内（t<1.5s）的
+> `prefs:root=Tweaks%23-85` 走 `DELAY hold → fire` 全部成功；同类真实目标落在窗口外
+> （t=3.628 / 4.515 / 7.381 / 36.570）走 `PASSTHRU` 零延迟，全被打回一级菜单。进程一旦
+> 存活超过 1.5 秒，后续每次外部跳转都零延迟放行，Revamp 面板重组 / 状态恢复随即用一级
+> 菜单覆盖目标页。v1.6.0 的启动参数取证也已证伪（22.log 全部 `delegateHooks=0/0`、零
+> `LAUNCH option`）。
+>
+> 本版改为按 **URL 指纹**判定真实外部跳转：**小写 `prefs:` + body**（大写 `Prefs:` 是
+> 系统内部重放，22.log 全部 DROP 样本均为大写）。这类跳转无论进程存活多久，都做短延迟
+> 放行：窗口内沿用原逻辑等到窗口末尾；窗口外固定 0.45s（日志 `DELAY real hold/fire`）。
+> 独立的 `QPRealSeq` 序号保证连续跳转只放最后一次（`DELAY real superseded`），前台点击
+> 会 `CANCEL stale real` 作废尚未 fire 的旧目标，杜绝「点完后又被旧跳转顶回」。v1.2 深层
+> path、v1.1 存储页、DROP auto-replay、裸 prefs: AUTO_OPEN、零干扰基线全部保留。
+>
 > 变更（v1.6.0）：改从**设置进程自己的启动参数**取外部跳转意图。QPSRCompat-21.log 里
 > `URLHOOK UIApplication 7 / LSApplicationWorkspace 7`、`intentHooks=18`，却仍无一条
 > `SB INTENT` —— SpringBoard 侧这些 URL 方法一个都没被调用，继续加 hook 没有意义。

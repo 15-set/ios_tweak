@@ -148,6 +148,11 @@ jobs:
           grep -q "LAUNCH option" "$SD"
           grep -q "ADOPT launch intent" "$SD"
           grep -q "delegateHooks" "$SD"
+          # v1.7.0：窗口外真实外部跳转（小写 prefs:）短延迟放行 + 连续跳转序号控制
+          grep -q "DELAY real hold" "$SD"
+          grep -q "DELAY real fire" "$SD"
+          grep -q "DELAY real superseded" "$SD"
+          grep -q "CANCEL stale real" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
