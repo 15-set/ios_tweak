@@ -1,4 +1,19 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.2.0 · 大写 Tweaks 目标页放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.3.0 · 权威目标优先，修复乱跳）
+//
+// ===== QPSRCompat-28.log 的回归（v2.3.0）=====
+//   v2.2 放行大写 Tweaks 后引入新回归：大写页被当成与小写 %23 同级的「真实目标」参与
+//   「最后一条胜出」，1ms 后到达的 Revamp 恢复页会把真正的目标 supersede 掉：
+//     pid=85843：小写 %23 存储 TARGET lock(seq=1) → 1ms 后大写 Prefs:root=Tweaks 也
+//                TARGET lock(seq=2) → fire seq=2(Tweaks) → 点存储却跳到 Tweaks，存储作废。
+//     pid=85840：小写 %23 Tweaks → 大写 Prefs:root=Tweaks seq=2 覆盖（同页无害，机制相同）。
+//   根因：大写 Prefs:root=<pane> 既是「杀后台点快捷指令的真实目标」，也是「Revamp 状态恢复的
+//   上一页」，两者 URL 完全同形，v2.2 让它们平级竞争，后到者胜出。
+//   v2.3 修复：区分权威目标与兜底目标——
+//     · 权威目标 = 小写 %23 标记 或 KEEP 的 path/大写页（本次真实跳转指纹），先到即锁定；
+//     · 大写页降级为兜底目标：只有窗口内还没有任何权威目标时才算目标，一旦有权威目标在先，
+//       后到的大写页一律 SKIP replay，绝不参与「最后一条胜出」。
+//   推演验证：点存储/电池→不被大写 Tweaks 覆盖；杀后台点 Tweaks/电池→仍正常落到目标页。
+//   日志字面量 TARGET lock upper fallback 供构建校验确认兜底分支存在。
 //
 // ===== QPSRCompat-27.log 的回归（v2.2.0）=====
 //   杀后台后点快捷指令跳「Tweaks 插件页」仍卡一级菜单：
@@ -762,6 +777,8 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
 
             // 2. 冷启动窗口 + 非前台
             if (inStartup && appState != UIApplicationStateActive) {
+                // v2.3：本条是否在 AUTO_OPEN 分支里刚被 KEEP 为目标（供下方放行它本身）
+                BOOL keptNow = NO;
                 if (QPAutoOpen) {
                     // 裸 prefs: 后的 URL：带 path 的是明确子页目标，放行；
                     // 无 path 的顶层页：有外部意图标记才是真实跳转，否则是自动重放，丢弃。
@@ -784,6 +801,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                                        elapsed, absStr]);
                             }
                             QPWindowHasRealTarget = YES;
+                            keptNow = YES;   // v2.3：本条大写目标刚被 KEEP，下方不得当恢复页 SKIP
                         } else {
                             QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
                             QPLogStack(@"ambiguous-no-path");
@@ -794,6 +812,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     } else {
                         QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
                         if (QPHasFreshIntent()) QPConsumeIntent();
+                        keptNow = YES;   // v2.3：path 目标同样是权威目标，本条不得当恢复页 SKIP
                     }
                 }
                 // v1.9.0：恢复页噪音统一拦截。真实目标的唯一指纹是「小写 prefs: + %23 数字标记」。
@@ -804,9 +823,24 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 //       无真实目标时仍照原逻辑 hold/fire（保留手动打开设置后的恢复行为）。
                 // v2.1：大写系统目标页（Prefs:root=BATTERY_USAGE 等）也算真实目标，
                 // 不能落入下面的 SKIP replay 分支把自己丢掉。
-                if (QPIsQuickPrefsTarget(url) || QPIsUpperSystemTarget(url)) {
+                // v2.3.0：区分「权威真实目标」与「大写兜底目标」，修复 28.log 点存储跳 Tweaks：
+                //   · 权威目标 = 小写 prefs: + %23 标记，或刚才 KEEP 的 path/大写页（keptNow）。
+                //   · 大写 Prefs:root=<pane>（电池/Tweaks）降级为兜底：只有窗口内尚未锁定任何
+                //     真实目标时才算目标；一旦权威目标在先，后到的大写页就是 Revamp 恢复噪音，
+                //     必须 SKIP，绝不参与「最后一条胜出」。
+                //   28.log pid=85843：小写 %23 存储先 lock(seq=1)，1ms 后大写 Prefs:root=Tweaks
+                //   也 lock(seq=2) 并 fire → 跳到 Tweaks，存储被 superseded。本修复让后者走 SKIP。
+                BOOL isQuick = QPIsQuickPrefsTarget(url);
+                BOOL isUpper = QPIsUpperSystemTarget(url) && !isQuick;
+                if (isQuick) {
+                    // 权威目标：小写 %23 标记
                     QPWindowHasRealTarget = YES;
                     QPLog([NSString stringWithFormat:@"TARGET lock t=%.3f %@ (has %%23 marker)",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                } else if (keptNow || (isUpper && !QPWindowHasRealTarget)) {
+                    // 权威 KEEP（path/大写页）或兜底大写页：窗口内尚无真实目标时的跳转目标
+                    QPWindowHasRealTarget = YES;
+                    QPLog([NSString stringWithFormat:@"TARGET lock upper fallback t=%.3f %@",
                            elapsed, [url absoluteString] ?: @"-"]);
                 } else if (QPWindowHasRealTarget) {
                     QPLog([NSString stringWithFormat:@"SKIP replay t=%.3f %@ (real target kept)",
@@ -936,7 +970,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.2.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.3.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -988,7 +1022,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.2.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.3.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

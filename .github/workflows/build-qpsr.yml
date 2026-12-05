@@ -167,6 +167,9 @@ jobs:
           # v2.2.0：大写 Prefs:root=Tweaks 放行（修复杀后台点 Tweaks 卡一级菜单）
           #         专属日志字面量，编译后留在字符串表，grep 确认分支存在
           grep -q "KEEP upper Tweaks target" "$SD"
+          # v2.3.0：权威目标优先，大写页降级为兜底（TARGET lock upper fallback），
+          #         防止后到的 Revamp 恢复页 supersede 掉真正的存储/电池目标
+          grep -q "TARGET lock upper fallback" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
