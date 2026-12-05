@@ -1,4 +1,10 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.0 · 放行电池主页 + 修面板闪退）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.1 · 放行电池主页 + 自定义开关修闪退）
+//
+// ===== v2.8.1：偏好面板不再使用 PSSwitchCell =====
+//   35.log：点「启用兼容与诊断」仍会让 Preferences 闪退；iOS 15 + SettingsRevamp 下
+//   PSSwitchCell / PSListController 的 cell 绑定与 didSelect 路径不稳定。Root.plist 改为
+//   PSStaticTextCell，QPSRCompatListController 自己挂 UISwitch 并直接读写
+//   com.netskao.qpsrcompat / Enabled。跳转逻辑（电池主页放行、%23 权威目标）完全不变。
 //
 // ===== v2.8.0：放行「电池主页」快捷指令（大写无 %23 的 Prefs:root=BATTERY_USAGE）=====
 //   用户明确「我进的就是电池主页，这也进不了吗？」——34.log 裸 prefs: → 大写电池页被
@@ -1142,7 +1148,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.1 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1194,7 +1200,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.1 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

@@ -43,6 +43,11 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.1）：修复插件设置页点「启用兼容与诊断」闪退。iOS 15 + SettingsRevamp 下
+> `PSSwitchCell` 的 cell 绑定/选择路径会抛 `__NSMallocBlock__ objectAtIndex:`。Root.plist 改用
+> `PSStaticTextCell` 占位，面板控制器自己挂 `UISwitch` 并读写
+> `com.netskao.qpsrcompat / Enabled`；跳转逻辑（电池主页放行、`%23` 权威目标、防粘页）不变。
+>
 > 变更（v2.1.0）：修复「点电池什么也不跳 / 杀后台删设置后卡一级菜单」。
 > QPSRCompat-26.log pid=84331/84336/84341：电池快捷指令发的是【大写系统页】
 > `Prefs:root=BATTERY_USAGE`（无 `%23`、无 path），冷启窗口内经 `prefs:` → `AUTO_OPEN`
@@ -325,7 +330,7 @@ specifier identifier，而其符号被 strip、hook 到系统类，静态逆向�
 
 ## 功能与开关
 
-- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与日志」开关（默认开启）。
+- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与诊断」开关（默认开启）。
   - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
   - 关闭后日志停止；跳转行为本来就是原样放行，不受开关影响。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。

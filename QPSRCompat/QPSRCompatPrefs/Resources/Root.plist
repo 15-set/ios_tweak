@@ -16,15 +16,11 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>defaults</key>
-			<string>com.netskao.qpsrcompat</string>
+			<string>PSStaticTextCell</string>
 			<key>key</key>
 			<string>Enabled</string>
 			<key>label</key>
 			<string>启用兼容与诊断</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>

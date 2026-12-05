@@ -1,12 +1,28 @@
 //
 //  QPSRCompatListController.m
-//  偏好面板：渲染 Resources/Root.plist 里的开关。
-//  开关由 PSSwitchCell 通过 defaults(com.netskao.qpsrcompat)/key(Enabled) 读写，
-//  和 Tweak.x 里的 QPEnabled() 使用同一个域，无需额外同步。
+//  偏好面板：v2.8.1 起不再使用 PSSwitchCell。
+//
+//  iOS 15 + SettingsRevamp 环境下，PSSwitchCell / PSListController 的
+//  didSelectRowAtIndexPath: 内部会把 block 当数组访问，抛
+//  -[__NSMallocBlock__ objectAtIndex:]: unrecognized selector，
+//  面板随后点任意位置都闪退。v2.7.1 跳过 super 只解决了「使用说明」分组点击，
+//  开关本身的 cell 构造/绑定仍然走系统 PSSwitchCell 路径，35.log 仍有闪退。
+//
+//  v2.8.1 改为：Root.plist 里用 PSStaticTextCell 占位，控制器自己在 cell 上挂
+//  UISwitch，自己读写 com.netskao.qpsrcompat / Enabled。这样不经过
+//  PSSwitchCell，也不调用 didSelect super，开关外观和原设置项一致。
 //
 
 #import <Preferences/PSListController.h>
 #import <UIKit/UIKit.h>
+
+#if __has_feature(objc_arc)
+#define QP_AUTORELEASE(x) (x)
+#else
+#define QP_AUTORELEASE(x) [(x) autorelease]
+#endif
+
+static NSInteger const QPCustomSwitchTag = 918273;
 
 // Preferences 进程侧的轻量日志（带 PREFS 前缀，与 SpringBoard 侧日志区分）
 static void QPPrefsLog(NSString *text) {
@@ -28,6 +44,32 @@ static void QPPrefsLog(NSString *text) {
     }
 }
 
+static BOOL QPPrefsEnabled(void) {
+    BOOL on = YES;
+    CFBooleanRef value = (CFBooleanRef)CFPreferencesCopyAppValue(
+        CFSTR("Enabled"), CFSTR("com.netskao.qpsrcompat"));
+    if (value) {
+        on = CFBooleanGetValue(value);
+        CFRelease(value);
+    }
+    return on;
+}
+
+static void QPPrefsWriteFallback(BOOL on) {
+    NSArray *paths = @[
+        @"/var/jb/var/mobile/Library/Preferences/com.netskao.qpsrcompat.plist",
+        @"/var/mobile/Library/Preferences/com.netskao.qpsrcompat.plist"
+    ];
+    for (NSString *p in paths) {
+        @try {
+            NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:p];
+            if (!dict) dict = [NSMutableDictionary dictionary];
+            [dict setObject:[NSNumber numberWithBool:on] forKey:@"Enabled"];
+            [dict writeToFile:p atomically:YES];
+        } @catch (NSException *e) { }
+    }
+}
+
 @interface QPSRCompatListController : PSListController
 @end
 
@@ -41,19 +83,57 @@ static void QPPrefsLog(NSString *text) {
     return _specifiers;
 }
 
-// v2.7.1 修复「点面板任意位置闪退」：
-// 本面板只有一个开关（PSSwitchCell 由 UISwitch 自身处理 valueChanged，不依赖 didSelect）
-// 和一段纯文字说明，没有任何需要导航/执行 action 的 cell。
-// iOS 15 的 PSListController 默认 didSelectRowAtIndexPath: 会对没有 action 的
-// PSGroupCell / 纯文字 cell 错误地把内部 block 当数组访问，抛
-//   -[__NSMallocBlock__ objectAtIndex:]: unrecognized selector
-// （34.log pid=88446 section=0 row=0 命中）。该异常在 UIKit 深层抛出，
-// 旧版 @try/@catch 虽抓到但页面状态已损坏，随后点开关/返回/任意处都闪退。
-// 既然本面板无需父类导航，一律不调用 super，只取消高亮，从根上避开这个系统 bug。
+// 自定义开关：super 只负责生成普通 cell，UISwitch 由本控制器完全接管，
+// 不触发 PSSwitchCell 的任何 valueChanged/specifier 绑定逻辑。
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    if ([[[cell textLabel] text] isEqualToString:@"启用兼容与诊断"]) {
+        UISwitch *sw = (UISwitch *)[cell viewWithTag:QPCustomSwitchTag];
+        if (!sw) {
+            sw = QP_AUTORELEASE([[UISwitch alloc] initWithFrame:CGRectZero]);
+            [sw setTag:QPCustomSwitchTag];
+            [sw addTarget:self
+                   action:@selector(qpCustomSwitchChanged:)
+         forControlEvents:UIControlEventValueChanged];
+            [cell setAccessoryView:sw];
+            QPPrefsLog(@"custom switch attached");
+        }
+        [sw setOn:QPPrefsEnabled() animated:NO];
+        [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
+    } else if ([[cell accessoryView] tag] == QPCustomSwitchTag) {
+        // cell 复用时别把开关带到说明/日志分组上
+        [cell setAccessoryView:nil];
+    }
+    return cell;
+}
+
+- (void)qpCustomSwitchChanged:(UISwitch *)sender {
+    BOOL on = [sender isOn];
+    CFPreferencesSetAppValue(CFSTR("Enabled"),
+                             on ? kCFBooleanTrue : kCFBooleanFalse,
+                             CFSTR("com.netskao.qpsrcompat"));
+    Boolean synced = CFPreferencesAppSynchronize(CFSTR("com.netskao.qpsrcompat"));
+    QPPrefsWriteFallback(on);
+    QPPrefsLog([NSString stringWithFormat:@"custom toggle -> %@ (sync=%d)",
+                on ? @"ON" : @"OFF", (int)synced]);
+}
+
+// 本面板没有需要导航/执行 action 的 cell，永远不调用 super，
+// 从根上避开 iOS 15 PSListController 的 didSelect 异常。
+// 点开关所在行时由本控制器翻转 UISwitch，行为与点开关一致。
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:NO];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    if ([[[cell textLabel] text] isEqualToString:@"启用兼容与诊断"]) {
+        UISwitch *sw = (UISwitch *)[cell viewWithTag:QPCustomSwitchTag];
+        if (sw) {
+            [sw setOn:![sw isOn] animated:YES];
+            [sw sendActionsForControlEvents:UIControlEventValueChanged];
+            return;
+        }
+    }
     QPPrefsLog([NSString stringWithFormat:@"didSelect section=%ld row=%ld (skip super, no action cell)",
                 (long)indexPath.section, (long)indexPath.row]);
-    [tableView deselectRowAtIndexPath:indexPath animated:NO];
 }
 
 @end
