@@ -43,6 +43,12 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.3）：37.log 中 v2.8.2 面板已加载并渲染开关行（`specifiers loaded` / `toggle row rendered`），
+> 但点击后连 `didSelect` 第一行日志都没写出就换新 PID —— 崩溃在 iOS 15 + SettingsRevamp 下的
+> cell 选中/取消选中事件分发（内部把 block 当数组访问），根本进不到点击处理。本版关闭所有 cell
+> 交互、不实现 `didSelect`，开关移到导航栏右上角按钮（`已开启 / 已关闭`），走完全不同的事件通道；
+> 跳转逻辑不变。设置页提示改为「点右上角按钮切换」。
+>
 > 变更（v2.8.2）：36.log 证明 v2.8.1 的自定义 `UISwitch` 虽已挂载（`PREFS custom switch attached`），
 > 但点它时连 `custom toggle` 日志都没写出，Preferences 直接换新 PID —— 崩溃发生在 `UISwitch`
 > 触控事件分发内部，不是偏好写入。本版连 `UISwitch` 也不用：静态文字行显示

@@ -1,4 +1,12 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.2 · 放行电池主页 + 纯行点击切换）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.3 · 放行电池主页 + 导航栏开关）
+//
+// ===== v2.8.3：偏好面板禁用 cell 选中，开关改到导航栏（修 37.log 点开关闪退）=====
+//   37.log v2.8.2：面板 specifiers loaded / toggle row rendered 都写出，说明面板已加载并渲染；
+//   但点击开关后连 didSelect 第一行都没写就换 PID —— 崩溃在 UIKit 的 cell 选中/取消选中
+//   事件分发阶段（iOS 15 + SettingsRevamp 下 deselect 内部把 block 当数组访问）。
+//   在 didSelect 里改逻辑无法躲开（根本进不到）。根治：cell userInteractionEnabled=NO、
+//   不实现 didSelect；开关放 UINavigationItem.rightBarButtonItem，走导航栏事件通道。
+//   跳转逻辑（电池主页放行、%23 权威目标、防粘页、0.35s fire）完全不变。
 //
 // ===== v2.8.2：偏好面板去掉 UISwitch，纯行点击切换 =====
 //   36.log：v2.8.1 已写 PREFS custom switch attached，但点开关没有任何 custom toggle，
@@ -1155,7 +1163,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.2 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.3 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1207,7 +1215,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.2 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.3 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

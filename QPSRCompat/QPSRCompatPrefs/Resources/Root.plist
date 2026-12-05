@@ -20,7 +20,7 @@
 			<key>key</key>
 			<string>Enabled</string>
 			<key>label</key>
-			<string>启用兼容与诊断</string>
+			<string>启用兼容与诊断（点右上角按钮切换）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

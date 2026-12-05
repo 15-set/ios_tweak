@@ -1,15 +1,16 @@
 //
 //  QPSRCompatListController.m
-//  偏好面板：v2.8.2 起完全不使用任何开关控件，纯靠行点击切换。
+//  偏好面板：v2.8.3 起彻底禁用 cell 选中，开关改到导航栏按钮。
 //
 //  演进：
-//  - v2.7.1：didSelect 不调 super，修说明文字点击异常。
-//  - v2.8.1：PSSwitchCell 换 PSStaticTextCell + 自建 UISwitch。
-//  - v2.8.2：36.log 证明 UISwitch 触屏事件本身就会让 Preferences 崩
-//    （PREFS custom switch attached 有写，但 custom toggle 永远不写），
-//    说明崩溃发生在 UISwitch 事件分发内部，未进入我们的 action。
-//    现在连 UISwitch 都不用：只保留一行静态文字，显示当前状态，
-//    点这一行由本控制器的 didSelect 直接读写偏好，全程不调 super。
+//  - v2.7.1：didSelect 不调 super（说明文字点击异常）。
+//  - v2.8.1：PSSwitchCell 换 PSStaticTextCell + 自建 UISwitch（UISwitch 触屏仍崩）。
+//  - v2.8.2：去掉 UISwitch，纯文字行 didSelect 翻转（37.log 证明仍崩）。
+//  - v2.8.3：37.log 显示 v2.8.2 面板加载并渲染了 toggle row，但点击后连 didSelect
+//    第一行日志都没写出就换 PID —— 崩溃在 UIKit 的 cell 选中事件分发阶段
+//    （iOS 15 + SettingsRevamp 下 deselectRowAtIndexPath 内部访问 block 当数组）。
+//    根治：面板禁止任何 cell 选中（cell.userInteractionEnabled=NO + 不实现 didSelect），
+//    开关移到 UINavigationItem.rightBarButtonItem，走导航栏事件通道，完全不碰 tableView 选中。
 //
 
 #import <Preferences/PSListController.h>
@@ -50,8 +51,8 @@ static BOOL QPPrefsEnabled(void) {
 
 static NSString *QPToggleTitle(void) {
     return QPPrefsEnabled()
-        ? @"启用兼容与诊断（已开启，点此关闭）"
-        : @"启用兼容与诊断（已关闭，点此开启）";
+        ? @"启用兼容与诊断（已开启，点右上角开关切换）"
+        : @"启用兼容与诊断（已关闭，点右上角开关切换）";
 }
 
 static void QPPrefsSetEnabled(BOOL on) {
@@ -72,8 +73,7 @@ static void QPPrefsSetEnabled(BOOL on) {
             [dict writeToFile:p atomically:YES];
         } @catch (NSException *e) { }
     }
-
-    QPPrefsLog([NSString stringWithFormat:@"custom toggle row -> %@ (sync=%d)",
+    QPPrefsLog([NSString stringWithFormat:@"nav toggle -> %@ (sync=%d)",
                 on ? @"ON" : @"OFF", (int)synced]);
 }
 
@@ -90,33 +90,53 @@ static void QPPrefsSetEnabled(BOOL on) {
     return _specifiers;
 }
 
-// 只生成普通静态文字 cell，不挂任何 UIControl / accessoryView。
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 导航栏开关：走 UIBarButtonItem 事件通道，与 tableView cell 选中完全无关。
+    BOOL on = QPPrefsEnabled();
+    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithTitle:(on ? @"已开启" : @"已关闭")
+                                                             style:UIBarButtonItemStylePlain
+                                                            target:self
+                                                            action:@selector(qpToggleFromNav)];
+    self.navigationItem.rightBarButtonItem = item;
+    QPPrefsLog([NSString stringWithFormat:@"nav switch shown: %@", on ? @"ON" : @"OFF"]);
+}
+
+- (void)qpToggleFromNav {
+    BOOL on = !QPPrefsEnabled();
+    QPPrefsSetEnabled(on);
+    self.navigationItem.rightBarButtonItem.title = (on ? @"已开启" : @"已关闭");
+    // 只改可见 cell 的文字，绝不调用 reloadData（避免任何 cell 配置/选中路径）。
+    for (UITableViewCell *cell in [self.tableView visibleCells]) {
+        NSString *title = [[cell textLabel] text] ?: @"";
+        if ([title hasPrefix:QPTogglePrefix]) {
+            [[cell textLabel] setText:QPToggleTitle()];
+        }
+    }
+}
+
+// 关键：把每个 cell 的交互彻底关掉，点击不进入 tableView 的选中/取消选中路径
+// （iOS 15 + SettingsRevamp 下 deselect/选中内部会把 block 当数组访问而崩溃）。
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    [cell setUserInteractionEnabled:NO];
+    [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
+}
+
+// 只生成普通静态文字 cell；同样关闭交互。
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    [cell setUserInteractionEnabled:NO];
+    [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
     NSString *title = [[cell textLabel] text] ?: @"";
     if ([title hasPrefix:QPTogglePrefix]) {
         [[cell textLabel] setText:QPToggleTitle()];
         [cell setAccessoryView:nil];
-        [cell setSelectionStyle:UITableViewCellSelectionStyleDefault];
-        QPPrefsLog(@"toggle row rendered");
+        QPPrefsLog(@"toggle row rendered (non-interactive)");
     }
     return cell;
 }
 
-// 本面板没有需要父类导航的 cell，永远不调用 super。
-// 点开关那一行时，由本控制器直接翻转偏好并刷新文字。
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:NO];
-    QPPrefsLog([NSString stringWithFormat:@"didSelect section=%ld row=%ld (skip super, no UIControl)",
-                (long)indexPath.section, (long)indexPath.row]);
-
-    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-    NSString *title = [[cell textLabel] text] ?: @"";
-    if ([title hasPrefix:QPTogglePrefix]) {
-        BOOL on = !QPPrefsEnabled();
-        QPPrefsSetEnabled(on);
-        [[cell textLabel] setText:QPToggleTitle()];
-    }
-}
+// 不实现 didSelect：cell 已是 userInteractionEnabled=NO，不会走到这里。
+// 即便系统因分组 Cell 意外回调，本控制器也无 didSelect，避免 block-as-array 异常。
 
 @end

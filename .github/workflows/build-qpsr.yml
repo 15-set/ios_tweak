@@ -178,7 +178,7 @@ jobs:
           grep -q "DROP upper no-hash replay" "$SD"
           # v2.7.0：冷启 fire 延迟缩短，日志带 wait= 数值；校验新格式串与版本号都进二进制
           grep -q "DELAY hold seq=%lu t=%.3f wait=%.2f" "$SD"
-          grep -q "CTOR QPSRCompat v2.8.2" "$SD"
+          grep -q "CTOR QPSRCompat v2.8.3" "$SD"
           # v2.8.0：电池主页放行日志字面量（无权威目标时 KEEP、单独出现时 TARGET lock）
           grep -q "KEEP battery homepage" "$SD"
           grep -q "TARGET lock battery homepage" "$SD"
@@ -189,20 +189,19 @@ jobs:
           "$LIPO" -info "$PB" | grep -qw arm64e
           RPL=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | head -1)
           test -n "$RPL"
-          # v2.7.1：面板 didSelect 不再调 super（修点击闪退），校验新日志字面量进面板二进制
-          strings "$PB" | grep -q "skip super, no UIControl"
-          if strings "$PB" | grep -q "didSelect super OK"; then
-            echo "FATAL: 面板仍在调用 super didSelect（点击会闪退）"; exit 1
-          fi
-          # v2.8.2：不用任何控件，纯行点击切换；面板不得再引用 UISwitch
-          strings "$PB" | grep -q "toggle row rendered"
-          strings "$PB" | grep -q "custom toggle row ->"
+          # v2.8.3：禁止 cell 选中，开关走导航栏按钮；不得再实现 didSelect / 用 UISwitch
+          strings "$PB" | grep -q "nav switch shown:"
+          strings "$PB" | grep -q "nav toggle ->"
+          strings "$PB" | grep -q "toggle row rendered (non-interactive)"
           if strings "$PB" | grep -q "UISwitch"; then
-            echo "FATAL: 面板仍在用 UISwitch（36.log 证明触控会闪退）"; exit 1
+            echo "FATAL: 面板仍在用 UISwitch（触控会闪退）"; exit 1
+          fi
+          if strings "$PB" | grep -q "didSelect section="; then
+            echo "FATAL: 面板仍实现 didSelect（37.log 证明选中路径会闪退）"; exit 1
           fi
           test "$(/usr/libexec/PlistBuddy -c "Print :items:1:cell" "$RPL")" = "PSStaticTextCell"
           test "$(/usr/libexec/PlistBuddy -c "Print :items:1:key" "$RPL")" = "Enabled"
-          test "$(/usr/libexec/PlistBuddy -c "Print :items:1:label" "$RPL")" = "启用兼容与诊断"
+          test "$(/usr/libexec/PlistBuddy -c "Print :items:1:label" "$RPL")" = "启用兼容与诊断（点右上角按钮切换）"
           if /usr/libexec/PlistBuddy -c "Print :items:1" "$RPL" | grep -q "PSSwitchCell"; then
             echo "FATAL: Root.plist 仍在用 PSSwitchCell（点击会闪退）"; exit 1
           fi
