@@ -1,6 +1,6 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 2.8.6
+Version: 2.8.7
 
 Architecture: iphoneos-arm64e
 Description: 修复 QuickPrefs 与 SettingsRevamp 跳转冲突，快捷指令可精确跳到目标页面。默认常开，无需设置，安装无需注销。

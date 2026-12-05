@@ -43,6 +43,16 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.7）：41.log 两个决定性证据 —— ①整份日志 `SB INTENT` 出现 **0 次**、
+> `AUTO_OPEN intent=NO launch=NO`：SpringBoard 侧外部意图捕获全程失效，插件只能靠 URL 形态判目标；
+> ②真实快捷指令目标一律带 `%23`（`BATTERY_USAGE%23-85` / `General%23-85&path=STORAGE_MGMT%23-85`），
+> 恢复页一律不带。**点A跳B**：pid=91177 裸 `prefs:` 后紧跟无 `%23` 的
+> `prefs:root=General&path=STORAGE_MGMT`（状态恢复上一页），旧 `KEEP path target` 无条件放行 →
+> fire 存储，点电池却跳存储。本版改为 `DROP path replay`（无 `%23` 且无 fresh intent 一律丢弃），
+> 耐心等真正 `%23` 目标。**跳两次**：pid=91003/91058 窗口内 `DELAY fire` 后同一目标 3~7 秒被
+> 再次投递又 `REALTIME fire`，本版 8s 内同目标去重（`SKIP duplicate realtime`）。电池主页大写页
+> 兜底不在 AUTO_OPEN 分支，未受影响。面板保持移除。
+>
 > 变更（v2.8.6）：40.log 中 v2.8.5 纯只读面板（无开关/无按钮/不写偏好/无 `didSelect`）加载后，
 > 左滑返回退出时 Preferences 仍换 PID，且连 `EXCEPTION caught` 都没有 —— 说明崩溃在自定义
 > `PSListController` 面板的退出/销毁路径，改面板代码无解。按用户选择：**彻底移除偏好面板 bundle
