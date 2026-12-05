@@ -32,6 +32,11 @@ Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常
 
 > 变更（v0.2.0）：跳转不再自动注销，改为弹出确认框由用户确认。
 >
+> 变更（v0.2.2）：修复偏好面板点击说明文字闪退。iOS 15 上 `PSStaticTextCell`
+> 点击时 `PSListController` 默认 `didSelect` 会对无 action 的 specifier 抛异常 → 设置闪退。
+> 说明文字改为 `PSGroupCell` 的 `footerText`（不可点），控制器同时捕获 didSelect 异常兜底。
+> 面板侧日志也写入 `QPSRCompat.log`，带 `PREFS` 前缀。
+>
 > 变更（v0.2.1）：
 > - **去掉安装后自动 respring**：`postinst` 不再 `killall -9 SpringBoard`，
 >   Makefile 也不设 `INSTALL_TARGET_PROCESSES`。装完不会自动注销，是否注销由你决定
