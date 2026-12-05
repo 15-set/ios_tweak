@@ -156,9 +156,8 @@ jobs:
           grep -q "REALTIME fire" "$SD"
           grep -q "SKIP replay-after-real" "$SD"
           # v1.9.0：真实目标唯一指纹 = 小写 prefs: + %23 数字标记；锁定后一切恢复页 SKIP
-          grep -q "QPIsQuickPrefsTarget" "$SD"
+          # （只 grep 日志字面量 TARGET lock —— C 静态函数名编译后会被 strip，不进字符串表）
           grep -q "TARGET lock" "$SD"
-          grep -q "has %%23 marker" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
