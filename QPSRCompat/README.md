@@ -43,6 +43,14 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.7.0）：修复「手动打开设置延时后自己跳 Tweaks」+「杀后台后跳任何目标都先去 Tweaks」。
+> QPSRCompat-11.log 证实 v0.6.0 的假设错误：QuickPrefs 每次冷启动会自动重放一条
+> `prefs:root=Tweaks%23数字`（554/560/566/578 行），它【永远是窗口内第一条】；用户真正点击的
+> 目标在后面（562/568 行的 General），却被 v0.6.0 当噪音 DROP。结果既自动跳 Tweaks，
+> 又让用户点的目标跳不到。本版改为：冷启动窗口内第 1 条无条件 DROP（自动重放）、
+> 第 2 条视为用户真实点击并延迟到 Revamp 就绪后 fire、第 3 条及以后 DROP；稳定期立即放行。
+> 日志新增 `DROP ... (auto #1)` / `DROP ... (tap #N)` / `hold ... (tap #2)`。零干扰基线不变。
+>
 > 变更（v0.6.0）：修复「杀后台后第一次跳转落到系统页（设置首页/电池页），要点第二次才正常」。
 > QPSRCompat-10.log 证实：v0.5.0 虽已延迟放行，但 QuickPrefs 冷启动会一次性重放一批历史 URL
 > （Tweaks → General/STORAGE_MGMT → BATTERY_USAGE，日志 503/505/507），三个被延迟到同一时刻

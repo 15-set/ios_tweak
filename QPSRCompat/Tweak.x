@@ -1,33 +1,32 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.6.0 · 冷启动去重放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.7.0 · 丢弃冷启动自动重放首条）
 //
-// ===== 真机日志定位（QPSRCompat-10.log v0.5.0 段 499-534 行）=====
-//   v0.5.0 的延迟放行消除了闪退，但杀后台后第一次跳转仍落到系统页（设置首页/电池页），
-//   第二次点才正常。看日志：
-//     503 REWRITE Tweaks%23704 -> Tweaks      startup=0.07   ← 用户真正点的 Tweaks（第一个）
-//     504 DELAY 0.07s hold prefs:root=Tweaks
-//     505 ROUTE General&path=STORAGE_MGMT     startup=0.07   ← 冷启动重放噪音
-//     506 DELAY 0.07s hold General
-//     507 ROUTE Prefs:root=BATTERY_USAGE      startup=2.71   ← 冷启动重放噪音
-//     508 DELAY 2.71s hold BATTERY_USAGE
-//     509/510/511 DELAY fire 三条【几乎同时】放行 → 系统连续处理三次跳转，
-//          最后一条 BATTERY_USAGE 覆盖前面 → 落到电池页（用户看到的"系统级页面"）。
-//     512 ROUTE Prefs:root=Tweaks startup=5.26 → 第二次单点、单 URL、立即放行 → 正常。
-//     523+ 全部 ROUTE 立即放行 → 不杀后台就一直正常。
-//   => 3 秒时 Revamp 已就绪（否则系统跳不到电池页），问题不是时机，而是【重放的多个 URL
-//      被一起放行、互相覆盖】。QuickPrefs 冷启动会一次性重放一批历史 URL，第一个才是用户真正点的。
+// ===== 真机日志定位（QPSRCompat-11.log v0.6.0 段 552-580 行）=====
+//   v0.6.0 假设「冷启动窗口内第一条 URL 是用户真正点的」，被真机推翻：
+//     553 CTOR v0.6.0 pid=72166
+//     554 REWRITE Tweaks%23-85 -> Tweaks  startup=0.08  ← QuickPrefs 冷启动【自动重放】首条
+//     555 DELAY 0.08s hold Tweaks
+//     556 DELAY fire Tweaks                            ← v0.6.0 误把它当用户点击放行 → 自动跳 Tweaks
+//     560 REWRITE Tweaks%23695 -> Tweaks  startup=0.06  ← 又是自动重放首条
+//     562 ROUTE General&path=STORAGE_MGMT → DROP        ← 用户真正点的目标反而被丢
+//     564 DELAY fire Tweaks                            ← 于是「跳什么都先去 Tweaks」
+//     578 REWRITE Tweaks%23-85 → hold → 580 fire       ← 手动点开设置也延时后自己跳 Tweaks
+//   => 每次 Preferences 进程冷启动，QuickPrefs 都会自动重放一条 prefs:root=Tweaks%23数字
+//      （带旧 ID 后缀），它【永远是窗口内第一条】；用户真正点击的目标在它之后到达。
 //
-// ===== v0.6.0 修复 =====
-//   冷启动窗口内【只放行第一个 prefs: URL】（延迟到窗口末尾 fire，等 Revamp 就绪），
-//   其余重放噪音 URL 全部丢弃（DROP，不 fire、不 %orig），避免互相覆盖。
-//   窗口结束、进程稳定后：所有 URL 立即 %orig 放行（与不装补丁一致）。
-//   这样杀后台后第一遍就能直接跳到用户点的目标页，不再落到设置首页/电池页。
+// ===== v0.7.0 修复 =====
+//   冷启动窗口（进程启动后 3 秒）内按到达顺序处理：
+//     #1  → 无条件 DROP（QuickPrefs 自动重放的 Tweaks%23N，不是用户点击）
+//     #2  → 视为用户真实点击，延迟到窗口末尾 fire（等 Revamp 注入 specifier 完成）
+//     #3+ → DROP（其余重放噪音，避免多 URL 同时放行互相覆盖）
+//   稳定期（elapsed >= 窗口）：所有 URL 立即调用原始实现放行，零延迟、零干扰。
+//   这样：手动打开设置不会再自己跳 Tweaks；杀后台后点任意目标都能跳到该目标。
 //
-//   继承 v0.5.0：%23 失效后缀全量剥离（root + path）；启动期延迟用 MSHookMessageEx
+//   继承 v0.5.0/v0.6.0：%23 失效后缀全量剥离（root + path）；启动期延迟用 MSHookMessageEx
 //   保存 orig IMP 实现；零干扰基线（不杀进程、不弹窗、不 hook viewDidAppear、不闪退）。
 //
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）；关闭则连延迟、日志、重写都不做。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
-//   前缀：CTOR / ROUTE / REWRITE / DELAY(hold) / DELAY fire / DROP。
+//   前缀：CTOR / ROUTE / REWRITE / DELAY(hold) / DELAY fire / DROP(auto #1) / DROP(tap #N)。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -40,12 +39,12 @@
 #define QP_SB_BUNDLE     @"com.apple.springboard"
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
-#define QP_STARTUP_WINDOW 3.0   // 进程启动后这段时间内到达的 prefs: URL 参与冷启动去重
+#define QP_STARTUP_WINDOW 3.0   // 进程启动后这段时间内到达的 prefs: URL 参与冷启动判别
 
 static BOOL QPIsPrefs = NO;
 static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
-static BOOL QPStartupConsumed = NO;  // 冷启动窗口内是否已消费（放行）了第一个 URL
+static int QPStartupCount = 0;   // 冷启动窗口内已到达的 prefs: URL 计数：#1 自动重放，#2 用户点击
 
 @interface PSURLManager : NSObject
 + (instancetype)sharedManager;
@@ -161,20 +160,27 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                        abs, [url scheme] ?: @"-", [url host] ?: @"-", elapsed]);
             }
 
-            // 冷启动窗口：只放行第一个 URL（用户真正点的），其余重放噪音丢弃，
-            // 避免多个 URL 延迟后同时 fire 互相覆盖（跳到设置首页/电池页）。
+            // 冷启动窗口：#1 是 QuickPrefs 自动重放的 Tweaks%23N（非用户点击），丢弃；
+            // #2 才是用户真实点击，延迟到窗口末尾放行；#3+ 是重放噪音，全部丢弃。
+            // 这样既不会「手动开设置就自己跳 Tweaks」，也能让用户点的目标在冷启动后正确落地。
             if (elapsed >= 0 && elapsed < QP_STARTUP_WINDOW) {
-                if (QPStartupConsumed) {
-                    QPLog([NSString stringWithFormat:@"DROP %@ (startup noise, elapsed=%.2f)",
+                QPStartupCount++;
+                if (QPStartupCount == 1) {
+                    QPLog([NSString stringWithFormat:@"DROP %@ (auto #1, elapsed=%.2f)",
                            [use absoluteString] ?: @"-", elapsed]);
-                    return;  // 不 fire、不 %orig，吞掉重放噪音
+                    return;  // QuickPrefs 自动重放首条，吞掉
                 }
-                QPStartupConsumed = YES;
+                if (QPStartupCount > 2) {
+                    QPLog([NSString stringWithFormat:@"DROP %@ (tap #%d extra, elapsed=%.2f)",
+                           [use absoluteString] ?: @"-", QPStartupCount, elapsed]);
+                    return;  // 其余重放噪音，吞掉
+                }
+                // #2：用户真实点击 → 延迟到 Revamp 就绪后 fire
                 NSURL *held = [use copy];
                 id heldCompletion = [completion copy];
                 double wait = QP_STARTUP_WINDOW - elapsed;
                 if (wait < 0.25) wait = 0.25;
-                QPLog([NSString stringWithFormat:@"DELAY %.2fs hold %@", elapsed, [held absoluteString] ?: @"-"]);
+                QPLog([NSString stringWithFormat:@"DELAY %.2fs hold %@ (tap #2)", elapsed, [held absoluteString] ?: @"-"]);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     @autoreleasepool {
@@ -199,7 +205,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
 %ctor {
     @autoreleasepool {
         QPProcStart = CFAbsoluteTimeGetCurrent();
-        QPStartupConsumed = NO;
+        QPStartupCount = 0;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
         if (QPIsPrefs) {
@@ -210,10 +216,10 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.6.0 dedup pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.7.0 dedup2 pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.6.0 pid=%d bundle=%@ role=SB",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.7.0 pid=%d bundle=%@ role=SB",
                    getpid(), bid]);
         }
     }
