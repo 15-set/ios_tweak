@@ -1,4 +1,13 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.5 · 放行电池主页 + 默认常开）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.6 · 去掉设置面板入口）
+//
+// ===== v2.8.6：彻底移除偏好面板 bundle / PreferenceLoader 入口（修 40.log 退出闪退）=====
+//   40.log：v2.8.5 纯只读面板（无开关/无按钮/不写偏好/无 didSelect）加载后，
+//   左滑返回退出时 Preferences 仍换 PID，且连 EXCEPTION 都抓不到 —— iOS 15 +
+//   SettingsRevamp 下自定义 PSListController 面板的退出/销毁路径本身就是雷区，
+//   改面板代码无解。本版按用户选择：不再编译/打包 QPSRCompatPrefs 面板与入口 plist，
+//   设置里不再显示本插件页，从根上消除「打开插件→左滑退出」闪退。
+//   使用说明移到 control 的 Description（Sileo 简介）。跳转逻辑（双进程注入、
+//   PSURLManager processURL hook、%23 权威目标、电池主页放行、防粘页、0.35s fire）完全不变。
 //
 // ===== v2.8.5：面板改纯只读，插件默认常开（按用户选择彻底去掉开关）=====
 //   39.log：v2.8.4 点开关已不崩（连点三次 nav toggle done 都写出、状态正确保存），
@@ -1157,7 +1166,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.5 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.6 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1209,7 +1218,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.5 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.6 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

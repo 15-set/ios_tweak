@@ -14,8 +14,9 @@ QPSRCompat_CFLAGS = -fobjc-arc -Wall -Wno-unused-function
 
 include $(THEOS)/makefiles/common.mk
 
-# 偏好面板作为子工程一起编译成真实 bundle dylib（入口能被识别的前提）
-SUBPROJECTS += QPSRCompatPrefs
+# v2.8.6：不再编译偏好面板 bundle —— 设置页里不再有本插件入口。
+# iOS 15 + SettingsRevamp 下自定义 PSListController 面板在退出/销毁路径会崩，
+# 且纯只读也无解；跳转兼容逻辑全在 Tweak 侧，无需面板。
+# QPSRCompat.plist 仍注入 Preferences（PSURLManager processURL 跳转 hook 必须保留）。
 
 include $(THEOS_MAKE_PATH)/tweak.mk
-include $(THEOS_MAKE_PATH)/aggregate.mk

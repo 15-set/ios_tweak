@@ -49,14 +49,11 @@ jobs:
           if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
           elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
           fi
-          # 重签本包的两个 dylib（tweak + 偏好面板）
-          for T in \
-            "$PREFIX/Library/MobileSubstrate/DynamicLibraries/QPSRCompat.dylib" \
-            "$PREFIX/Library/PreferenceBundles/QPSRCompatPrefs.bundle/QPSRCompatPrefs"; do
-            if [ -n "$LDID" ] && [ -f "$T" ]; then
-                "$LDID" -S "$T" >/dev/null 2>&1
-            fi
-          done
+          # v2.8.6：只重签 tweak dylib（面板已移除）
+          T="$PREFIX/Library/MobileSubstrate/DynamicLibraries/QPSRCompat.dylib"
+          if [ -n "$LDID" ] && [ -f "$T" ]; then
+              "$LDID" -S "$T" >/dev/null 2>&1
+          fi
           exit 0
           POSTINST
           chmod 0755 layout/DEBIAN/postinst
@@ -178,53 +175,23 @@ jobs:
           grep -q "DROP upper no-hash replay" "$SD"
           # v2.7.0：冷启 fire 延迟缩短，日志带 wait= 数值；校验新格式串与版本号都进二进制
           grep -q "DELAY hold seq=%lu t=%.3f wait=%.2f" "$SD"
-          grep -q "CTOR QPSRCompat v2.8.5" "$SD"
+          grep -q "CTOR QPSRCompat v2.8.6" "$SD"
           # v2.8.0：电池主页放行日志字面量（无权威目标时 KEEP、单独出现时 TARGET lock）
           grep -q "KEEP battery homepage" "$SD"
           grep -q "TARGET lock battery homepage" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
-          # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
-          PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
-          test -n "$PB"
-          "$LIPO" -info "$PB" | grep -qw arm64e
-          RPL=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | head -1)
-          test -n "$RPL"
-          # v2.8.5：面板纯只读（无开关/无按钮/不写偏好/无 didSelect），插件默认常开
-          strings "$PB" | grep -q "specifiers loaded (read-only)"
-          # 注意：CFPreferencesSetAppValue / CFPreferencesAppSynchronize 是链接导入符号（strings 必现），
-          # 不能用它们判断源码是否调用，改查本面板自身的写入/交互日志字面量。
-          for bad in UISwitch "didSelect section=" "nav toggle" "nav switch" "nav switch shown" "toggle row rendered" "custom toggle"; do
-            if strings "$PB" | grep -q "$bad"; then
-              echo "FATAL: 面板仍含交互标记 $bad（会触发设置闪退）"; exit 1
-            fi
-          done
-          # Root.plist 不得再有开关行：用 items:1:key 是否存在判断（无开关则该键不存在）
-          # 注意：打包后 Root.plist 是二进制 plist，PlistBuddy 读不存在的键会返回非 0，
-          # 这里用 `|| true` 兜底，避免在 bash -e 下误触发退出。
-          if /usr/libexec/PlistBuddy -c "Print :items:1:key" "$RPL" 2>/dev/null | grep -q "Enabled"; then
-            echo "FATAL: Root.plist 仍有开关行（会触发点击闪退）"; exit 1
+          # ===== v2.8.6：彻底移除偏好面板 —— 包内不得有任何面板 bundle / 入口 / 图标 =====
+          # 40.log 证明自定义 PSListController 面板退出路径本身会崩，纯只读也无解。
+          if find "$ROOT" -type f -path "*QPSRCompatPrefs.bundle*" | grep -q .; then
+            echo "FATAL: v2.8.6 不应再打包偏好面板 bundle"; exit 1
           fi
-          if /usr/libexec/PlistBuddy -c "Print" "$RPL" 2>/dev/null | grep -q "PSSwitchCell"; then
-            echo "FATAL: Root.plist 仍在用 PSSwitchCell"; exit 1
+          if find "$ROOT" -type f -path "*PreferenceLoader*" | grep -q .; then
+            echo "FATAL: v2.8.6 不应再打包 PreferenceLoader 入口"; exit 1
           fi
-          # v2.7.0：插件设置页必须带使用说明（目标选具体子页），防止误删回退到版本史文案
-          #         打包后 Root.plist 是二进制格式，用 PlistBuddy 读 footerText 字段值
-          /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "具体子页面"
-          /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "不要选 Tweaks 插件总列表页"
-          /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "默认常开"
-          find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
-          # Info.plist 的 NSPrincipalClass 必须指向面板类
-          INFO=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Info.plist" | head -1)
-          /usr/libexec/PlistBuddy -c "Print :NSPrincipalClass" "$INFO" | grep -q "QPSRCompatListController"
-          # 图标就位（icon / @2x / @3x）
-          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon.png" | grep -q .
-          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@2x.png" | grep -q .
-          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@3x.png" | grep -q .
-          # 入口 plist 需引用图标 + detail + isController（bundle 已有可执行文件，不会再报错）
-          ENTRY=$(find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | head -1)
-          /usr/libexec/PlistBuddy -c "Print :entry:icon" "$ENTRY" | grep -q "icon.png"
-          /usr/libexec/PlistBuddy -c "Print :entry:detail" "$ENTRY" | grep -q "QPSRCompatListController"
-          /usr/libexec/PlistBuddy -c "Print :entry:isController" "$ENTRY" | grep -q "true"
+          # 使用说明从面板 footerText 移到 control Description（Sileo 简介）
+          grep -q "不要选 Tweaks 插件总列表页" control
+          grep -q "默认常开" control
+          grep -q "停用本插件请直接卸载" control
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$ROOT" -path "*DEBIAN/postinst" | head -1)
           if grep -q "killall.*SpringBoard" "$PI"; then

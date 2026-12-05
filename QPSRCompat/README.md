@@ -43,6 +43,13 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.6）：40.log 中 v2.8.5 纯只读面板（无开关/无按钮/不写偏好/无 `didSelect`）加载后，
+> 左滑返回退出时 Preferences 仍换 PID，且连 `EXCEPTION caught` 都没有 —— 说明崩溃在自定义
+> `PSListController` 面板的退出/销毁路径，改面板代码无解。按用户选择：**彻底移除偏好面板 bundle
+> 与 PreferenceLoader 入口**，设置里不再显示本插件页，从根上消除「打开插件→左滑退出」闪退。
+> 使用说明移到 control 的 Description（Sileo 简介）。跳转逻辑（双进程注入、PSURLManager hook、
+> `%23` 权威目标、电池主页放行、防粘页、0.35s fire）完全不变。
+>
 > 变更（v2.8.5）：39.log 中 v2.8.4 点开关已不崩（连点三次 `nav toggle done` 都写出、状态正确保存），
 > 但退出设置时 Preferences 仍换 PID —— iOS 15 + SettingsRevamp 下只要 Preferences 发生偏好写入/交互，
 > 最终仍会在退出/重载路径触发 block-as-array 崩溃。按用户选择：偏好面板改为**纯只读说明页**
@@ -350,11 +357,13 @@ specifier identifier，而其符号被 strip、hook 到系统类，静态逆向�
 1. **v0.3.0（本版）**：零干扰运行 + `DUMP` 日志取证，拿到收纳后的真实 identifier 列表；
 2. **下一版**：据日志把 QuickPrefs 的旧 ID 映射到 Revamp 的新 ID，在路由层精确代理。
 
-## 功能与开关
+## 功能与使用
 
-- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与诊断（已开启/已关闭）」一行，点该行切换（默认开启）。
-  - 状态存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
-  - 关闭后日志停止；跳转行为本来就是原样放行，不受开关影响。
+- **v2.8.6 起不再有设置面板 / 开关**：插件默认常开，安装即生效，无需任何设置；
+  要停用请直接卸载插件。之前 iOS 15 + SettingsRevamp 下自定义面板在退出/销毁路径会闪退，
+  故移除面板入口，从根上消除该问题。使用说明见 Sileo 简介（control Description）。
+- 快捷指令目标请选**具体子页面**（某个设置项或插件的具体选项），不要选 Tweaks 插件总列表页，
+  否则冷启动会把它当「上次停留页」恢复，导致卡一级菜单或跳错页；选具体子页即可稳定直达。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
   关键字：
   - `CTOR QPSRCompat v0.3.1` — 补丁加载；
@@ -364,19 +373,16 @@ specifier identifier，而其符号被 strip、hook 到系统类，静态逆向�
   `Tweaks#572` / `Tweaks#-85` 这类 —— ID 体系被换掉，故用旧 ID 定位失败、卡在设置一级页。
   这是下一版「精确路由代理」的依据；v0.3.1 不再写 DUMP（该 hook 正是面板闪退根因）。
 
-## 图标
+## 图标（历史）
 
-偏好面板图标位于 `QPSRCompatPrefs.bundle/icon.png`（含 @2x / @3x），图案为白色双向箭头 ⇄，
-表示「跳转 / 切换」。由 `tools/make_icon.py` 生成，可重新生成：
+v2.8.6 起已移除偏好面板与入口，不再需要图标。`QPSRCompatPrefs/` 子工程与 `tools/make_icon.py`
+保留在源码里仅供历史参考，不参与编译（`Makefile` 已去掉 `SUBPROJECTS`）。
 
-```sh
-python3 tools/make_icon.py layout/Library/PreferenceBundles/QPSRCompatPrefs.bundle
-```
-
-偏好入口 plist 用 `icon` 键引用图标，并配置 `isController=true` + `detail=QPSRCompatListController`。
-**前提**是 bundle 必须编译出真实可执行文件 `QPSRCompatPrefs`（Info.plist 的 `NSPrincipalClass`
-指向面板类）。只有 plist、没有可执行文件的 bundle 在 iOS 15 会报「未能载入软件包 / 未能找到其
-可执行文件的位置」，且入口不显示——这是 v0.2.1 修复的问题。
+历史背景：面板图标原位于 `QPSRCompatPrefs.bundle/icon.png`（含 @2x / @3x），图案为白色双向
+箭头 ⇄，表示「跳转 / 切换」，由 `tools/make_icon.py` 生成。偏好入口 plist 需配置
+`isController=true` + `detail=QPSRCompatListController`，且 bundle 必须编译出真实可执行文件
+（Info.plist 的 `NSPrincipalClass` 指向面板类）才显示——这套机制在 iOS 15 + SettingsRevamp 下
+退出时会崩，v2.8.6 已整体移除。
 
 ## 风险备注
 
@@ -386,14 +392,9 @@ python3 tools/make_icon.py layout/Library/PreferenceBundles/QPSRCompatPrefs.bund
 ## 工程文件
 
 - `Tweak.x` — 核心 hook（SpringBoard + Preferences 双进程）
-- `Makefile` — arm64e / rootless / roothide scheme + 面板子工程
-- `control` — 包元数据与依赖
+- `Makefile` — arm64e / rootless / roothide scheme（v2.8.6 起无面板子工程）
+- `control` — 包元数据与依赖；Description 含使用说明（Sileo 简介）
 - `QPSRCompat.plist` — filter，同时注入 `com.apple.springboard` 与 `com.apple.Preferences`
-- `layout/Library/PreferenceLoader/Preferences/QPSRCompatPrefs.plist` — 设置入口（icon + detail）
-- `QPSRCompatPrefs/` — 偏好面板子工程（编译真实 bundle dylib）
-  - `QPSRCompatListController.m` — 面板控制器（PSListController 子类）
-  - `Resources/Info.plist` — `CFBundleExecutable` + `NSPrincipalClass`
-  - `Resources/Root.plist` — 开关配置
-  - `Resources/icon*.png` — 跳转图标
-- `tools/make_icon.py` — 图标生成脚本
+- `QPSRCompatPrefs/` — 【历史，v2.8.6 起不参与编译】旧偏好面板子工程源码，仅留档
+- `tools/make_icon.py` — 【历史】图标生成脚本
 - `build-qpsr.yml` — GitHub Actions 编译脚本
