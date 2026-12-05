@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v2.0.0 修复快捷跳转乱跳：目标页跳到后，小写无 %23 的状态恢复页在 4 秒后被误当新跳转顶掉。本版统一用 %23 指纹判定真实目标，跳转后 6 秒内拦截恢复页，大写 Prefs: 手动点击照常放行。开关可关闭日志。</string>
+			<string>v2.1.0 修复点电池没反应/卡一级菜单：电池快捷指令发大写系统页 Prefs:root=BATTERY_USAGE（无 %23），v1.9 起被当恢复页丢弃。本版放行大写系统目标页，仅 root=Tweaks 的自动重放噪音继续丢弃。保留防乱跳、深层 path 与存储页修复。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

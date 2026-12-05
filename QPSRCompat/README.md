@@ -43,6 +43,16 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.1.0）：修复「点电池什么也不跳 / 杀后台删设置后卡一级菜单」。
+> QPSRCompat-26.log pid=84331/84336/84341：电池快捷指令发的是【大写系统页】
+> `Prefs:root=BATTERY_USAGE`（无 `%23`、无 path），冷启窗口内经 `prefs:` → `AUTO_OPEN`
+> 后被 v1.9 起的「%23 唯一指纹」判据当自动重放 `DROP auto-replay`，页面卡在一级菜单。
+> 大写 `Prefs:root=Tweaks` 是手动开设置的自动重放噪音（必须继续 DROP），两者同为大写的
+> 无 `%23`/无 path 页，只能按 root 值区分。本版新增 `QPIsUpperSystemTarget`：大写
+> `Prefs:root=<具体系统 pane>` 视为真实目标放行（`KEEP upper system target` + `TARGET lock`
+> + 延迟 fire），只有 `root=Tweaks` 继续 DROP；已锁定真实目标后噪音 DROP 不再作废它的 hold。
+> v2.0 防乱跳、v1.2 深层 path、v1.1 存储页与零干扰基线全部保留。
+>
 > 变更（v2.0.0）：修复「有时候乱跳」。QPSRCompat-25.log pid=82575：
 > `prefs:root=Tweaks%23-85` 窗口内 fire（正确落到 Tweaks），4 秒后小写无 `%23` 的
 > `prefs:root=General&path=STORAGE_MGMT`（iOS 状态恢复页）被窗口外宽松判据

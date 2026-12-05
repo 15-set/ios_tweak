@@ -161,6 +161,9 @@ jobs:
           # v2.0.0：窗口内 fire 也写时间戳 + 6s 抑制无 %23 恢复页，沿用日志字面量
           #         SKIP replay-after-real（QP_REPLAY_SUPPRESS 是宏，编译成常量不进字符串表）
           grep -q "SKIP replay-after-real" "$SD"
+          # v2.1.0：大写系统目标页（Prefs:root=BATTERY_USAGE 等）放行，修复点电池没反应
+          # （QPIsUpperSystemTarget 是 C 静态函数名编译后会被 strip，只 grep 日志字面量）
+          grep -q "KEEP upper system target" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
