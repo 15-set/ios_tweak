@@ -92,13 +92,19 @@ jobs:
           PL=$(find "$ROOT" -name "QPSRCompat.plist" | head -1)
           test -n "$PL"
           grep -q "com.apple.springboard" "$PL"
-          # 必须同时注入 Preferences：设置内发起的跳转在该进程，漏了就不弹窗
+          # 必须注入 Preferences：specifier 诊断与路由日志都在该进程
           grep -q "com.apple.Preferences" "$PL"
-          # 必须 hook PSURLManager 的 processURL:...（设置内跳转必经，QuickPrefs 绕不过 _openURL:）
+          # 必须 hook PSURLManager 的 processURL:... 记录路由
           grep -q "processURL:animated:fromSearch:withCompletion:" "$SD"
-          # 必须有 reopen 放行标记逻辑，避免冷启动 URL 被再次拦截形成 kill/reopen 死循环
-          grep -q "QPSRCompat.skip" "$SD"
-          grep -q "SKIP(reopen)" "$SD"
+          # 必须有 PSListController specifier 诊断（DUMP），且不得再有 kill/reopen 循环逻辑
+          grep -q "viewDidAppear" "$SD"
+          grep -q "DUMP ctrl=" "$SD"
+          if grep -q "QPSRCompat.skip" "$SD"; then
+            echo "FATAL: v0.3.0 不应再有 reopen skip 逻辑"; exit 1
+          fi
+          if grep -q "killall" "$SD"; then
+            echo "FATAL: v0.3.0 不应再有 kill 逻辑"; exit 1
+          fi
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
