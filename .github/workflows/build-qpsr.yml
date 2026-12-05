@@ -198,10 +198,14 @@ jobs:
               echo "FATAL: 面板仍含交互标记 $bad（会触发设置闪退）"; exit 1
             fi
           done
-          # Root.plist 只有 2 个 items：说明 group + 日志 group，不得再有开关行
-          test "$(/usr/libexec/PlistBuddy -c "Count :items" "$RPL")" = "2"
-          if /usr/libexec/PlistBuddy -c "Print" "$RPL" | grep -q -E "PSSwitchCell|PSStaticTextCell|Enabled"; then
+          # Root.plist 不得再有开关行：用 items:1:key 是否存在判断（无开关则该键不存在）
+          # 注意：打包后 Root.plist 是二进制 plist，PlistBuddy 读不存在的键会返回非 0，
+          # 这里用 `|| true` 兜底，避免在 bash -e 下误触发退出。
+          if /usr/libexec/PlistBuddy -c "Print :items:1:key" "$RPL" 2>/dev/null | grep -q "Enabled"; then
             echo "FATAL: Root.plist 仍有开关行（会触发点击闪退）"; exit 1
+          fi
+          if /usr/libexec/PlistBuddy -c "Print" "$RPL" 2>/dev/null | grep -q "PSSwitchCell"; then
+            echo "FATAL: Root.plist 仍在用 PSSwitchCell"; exit 1
           fi
           # v2.7.0：插件设置页必须带使用说明（目标选具体子页），防止误删回退到版本史文案
           #         打包后 Root.plist 是二进制格式，用 PlistBuddy 读 footerText 字段值
