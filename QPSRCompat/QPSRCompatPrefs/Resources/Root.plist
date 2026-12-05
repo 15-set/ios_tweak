@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v0.3.0 零干扰诊断版：不再注销/重启设置，跳转全部原样放行，绝不闪退。同时记录设置页被收纳重组后的真实项目标识，用于下一步精确修复跳转。开关可关闭诊断日志。</string>
+			<string>v0.3.1 零干扰稳定版：不再注销/重启设置，跳转全部原样放行。已移除会造成本页面闪退的诊断 hook，仅保留只读跳转日志。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

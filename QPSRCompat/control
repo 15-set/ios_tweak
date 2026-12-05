@@ -1,16 +1,15 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.3.0
+Version: 0.3.1
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
- 经真机日志证实「注销重启设置」方案无效且会导致反复强杀闪退，v0.3.0 已彻底
- 移除 kill/reopen/弹窗/拦截，改为零干扰运行：所有 prefs: URL 原样放行，两个
- 插件行为与未安装本补丁时一致，绝不闪退、不循环重启。
- 同时开启诊断： hook PSListController，把 SettingsRevamp 重组后的真实
- specifier identifier 列表写入日志，为下一步精确的路由代理修复提供取证数据。
- 日志：/var/mobile/Library/Caches/QPSRCompat.log（DUMP / ROUTE / CTOR 前缀）。
- 可在偏好设置中关闭诊断日志。
+ 经真机日志证实「注销重启设置」方案无效且会导致反复强杀闪退，本补丁改为零干扰运行：
+ 所有 prefs: URL 原样放行，两个插件行为与未安装时一致，绝不闪退、不循环重启。
+ v0.3.1 修复：移除 v0.3.0 用于取证的全局 specifier DUMP hook，它会在点开本补丁
+ 偏好面板时导致「设置」闪退。取证已完成，本版只保留纯只读的 ROUTE 日志，面板可正常打开。
+ 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / ROUTE 前缀）。
+ 可在偏好设置中关闭日志。
  注意：私有 URL 属私有 API，苹果调整路由后可能失效。
 Maintainer: King
 Author: King

@@ -43,6 +43,12 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.3.1）：修复「点开本插件偏好面板闪退」。v0.3.0 为取证新增的全局
+> `PSListController -viewDidAppear:` hook 会在偏好面板显示时调用 `[ctrl specifiers]`，
+> 与 PreferenceLoader 加载 bundle 的流程冲突，导致点开「QPSR 跳转兼容」页面时 Preferences
+> 直接闪退（日志里连面板的 `PREFS specifiers loaded` 都来不及写出）。取证目标已达成，
+> v0.3.1 移除该全局 hook，只保留纯只读的 `ROUTE` 日志，面板恢复正常、不再闪退。
+>
 > 变更（v0.3.0）：方案 A 实测否决。彻底移除 kill/reopen/弹窗/拦截/Darwin 通知/skip 标记，
 > 改为零干扰：`prefs:` URL 一律 `%orig` 原样放行，两个插件行为与没装补丁一致，绝不闪退、不循环。
 > 新增 `DUMP` 诊断：hook `PSListController -viewDidAppear:`，页面显示后记录 Revamp 重组后的
@@ -98,16 +104,17 @@ specifier identifier，而其符号被 strip、hook 到系统类，静态逆向�
 
 ## 功能与开关
 
-- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与诊断」开关（默认开启）。
+- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与日志」开关（默认开启）。
   - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
-  - 关闭后诊断日志也停止；跳转行为本来就是原样放行，不受开关影响。
+  - 关闭后日志停止；跳转行为本来就是原样放行，不受开关影响。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
   关键字：
-  - `CTOR QPSRCompat v0.3.0` — 补丁加载；
-  - `ROUTE <url>` — 每次 `prefs:` 路由（原样放行）；
-  - `DUMP ctrl=... title=... count=...` + 逐行 `id=... | name=...` — Revamp 重组后的 specifier 列表。
-- **取证方法**：装好 respring 后，打开「设置」→ 进到「通用」「电池」以及 QuickPrefs 收纳的那些页面，
-  然后把 `QPSRCompat.log` 发回。重点看 `DUMP` 里 `Tweaks`、电池、`BATTERY_USAGE` 这些页的 `id=` 值。
+  - `CTOR QPSRCompat v0.3.1` — 补丁加载；
+  - `ROUTE <url>` — 每次 `prefs:` 路由（原样放行）。
+- **取证结论（v0.3.0 DUMP 已完成）**：Revamp 收纳后，Tweaks 页的 specifier identifier 变成了
+  插件显示名（如 `电池周期` / `QPSR 跳转兼容` / `QuickPrefs`），而 QuickPrefs 保存的旧 ID 是
+  `Tweaks#572` / `Tweaks#-85` 这类 —— ID 体系被换掉，故用旧 ID 定位失败、卡在设置一级页。
+  这是下一版「精确路由代理」的依据；v0.3.1 不再写 DUMP（该 hook 正是面板闪退根因）。
 
 ## 图标
 
