@@ -37,7 +37,7 @@ jobs:
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 写入 postinst（重签自身 dylib + 重启 SpringBoard，不碰任何原版文件）
+      - name: 写入 postinst（仅重签自身 dylib，不强制注销）
         run: |
           set -e
           mkdir -p layout/DEBIAN
@@ -49,11 +49,14 @@ jobs:
           if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
           elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
           fi
-          TARGET="$PREFIX/Library/MobileSubstrate/DynamicLibraries/QPSRCompat.dylib"
-          if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
-              "$LDID" -S "$TARGET" >/dev/null 2>&1
-          fi
-          killall -9 SpringBoard >/dev/null 2>&1
+          # 重签本包的两个 dylib（tweak + 偏好面板）
+          for T in \
+            "$PREFIX/Library/MobileSubstrate/DynamicLibraries/QPSRCompat.dylib" \
+            "$PREFIX/Library/PreferenceBundles/QPSRCompatPrefs.bundle/QPSRCompatPrefs"; do
+            if [ -n "$LDID" ] && [ -f "$T" ]; then
+                "$LDID" -S "$T" >/dev/null 2>&1
+            fi
+          done
           exit 0
           POSTINST
           chmod 0755 layout/DEBIAN/postinst
@@ -90,18 +93,28 @@ jobs:
           test -n "$PL"
           grep -q "com.apple.springboard" "$PL"
           "$LIPO" -info "$SD" | grep -qw arm64e
-          # 偏好面板文件齐全
+          # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
+          PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
+          test -n "$PB"
+          "$LIPO" -info "$PB" | grep -qw arm64e
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | grep -q .
           find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
+          # Info.plist 的 NSPrincipalClass 必须指向面板类
+          INFO=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Info.plist" | head -1)
+          /usr/libexec/PlistBuddy -c "Print :NSPrincipalClass" "$INFO" | grep -q "QPSRCompatListController"
           # 图标就位（icon / @2x / @3x）
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon.png" | grep -q .
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@2x.png" | grep -q .
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@3x.png" | grep -q .
-          # 偏好入口 plist 引用了图标，且不得设置 isController（纯 plist 面板无可执行文件）
+          # 入口 plist 需引用图标 + detail + isController（bundle 已有可执行文件，不会再报错）
           ENTRY=$(find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | head -1)
           /usr/libexec/PlistBuddy -c "Print :entry:icon" "$ENTRY" | grep -q "icon.png"
-          if /usr/libexec/PlistBuddy -c "Print :entry:isController" "$ENTRY" >/dev/null 2>&1; then
-            echo "FATAL: 纯 plist 面板不应设置 isController"; exit 1
+          /usr/libexec/PlistBuddy -c "Print :entry:detail" "$ENTRY" | grep -q "QPSRCompatListController"
+          /usr/libexec/PlistBuddy -c "Print :entry:isController" "$ENTRY" | grep -q "true"
+          # postinst 不得强制注销 SpringBoard
+          PI=$(find "$ROOT" -path "*DEBIAN/postinst" | head -1)
+          if grep -q "killall.*SpringBoard" "$PI"; then
+            echo "FATAL: postinst 不应强制注销"; exit 1
           fi
           # 不得带 roothide patch 标记
           if find "$ROOT" -name "*.roothidepatch" | grep -q .; then
