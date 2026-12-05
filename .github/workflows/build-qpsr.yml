@@ -158,6 +158,9 @@ jobs:
           # v1.9.0：真实目标唯一指纹 = 小写 prefs: + %23 数字标记；锁定后一切恢复页 SKIP
           # （只 grep 日志字面量 TARGET lock —— C 静态函数名编译后会被 strip，不进字符串表）
           grep -q "TARGET lock" "$SD"
+          # v2.0.0：窗口内 fire 也写时间戳 + 6s 抑制无 %23 恢复页，沿用日志字面量
+          #         SKIP replay-after-real（QP_REPLAY_SUPPRESS 是宏，编译成常量不进字符串表）
+          grep -q "SKIP replay-after-real" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

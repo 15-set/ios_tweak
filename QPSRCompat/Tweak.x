@@ -1,5 +1,16 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.9.0 · 唯一权威指纹一次收敛）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.0.0 · 抑制恢复页二次乱跳）
 //
+// ===== QPSRCompat-25.log 的乱跳机制（v2.0.0）=====
+//   pid=82575：prefs:root=Tweaks%23-85 窗口内 fire（跳 Tweaks，正确），
+//             1ms~4s 后 prefs:root=General&path=STORAGE_MGMT（小写、无 %23，状态恢复页）
+//             走窗口外宽松判据 QPIsRealExternalJump（小写+body 即可）被 REALTIME fire → 跳存储。
+//   这就是「跳完目标页又被顶到别的页」的乱跳。根因有三：
+//     ① 窗口外判据太松（小写+body 不算 %23 指纹）；② 抑制窗口仅 0.5s，够不到 4s；
+//     ③ 窗口内 DELAY fire 不更新 QPLastRealJump，抑制逻辑从未激活。
+//   v2.0：窗口外 REALTIME 与分支3抑制统一到 %23 指纹；窗口内 fire 也写时间戳；
+//         抑制窗口延长到 6s，只拦「小写 prefs: 无 %23」恢复页，大写 Prefs: 用户点击照常放行。
+//
+
 // ===== QPSRCompat-23.log 暴露的两个失效机制（v1.8.0）=====
 //   A. 窗口内：真实目标总被状态恢复页 supersede。
 //      pid=82059 prefs:root=BATTERY_USAGE%23-85 (hold seq=1) → Prefs:root=Tweaks (hold seq=2)
@@ -139,7 +150,8 @@ static IMP QPOrigProcessURL = NULL;
 static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条 / 用于取消旧 hold
 static unsigned long QPRealSeq = 0;      // v1.7 窗口外真实跳转序号：连续跳转只放最后一次
 static BOOL QPWindowHasRealTarget = NO;  // v1.8 冷启窗口内已捕获小写 prefs 真实目标
-static CFAbsoluteTime QPLastRealJump = 0;// v1.8 上次「窗口外真实跳转」同步放行的时间
+static CFAbsoluteTime QPLastRealJump = 0;// v2.0 上次真实跳转(窗口内 fire 或窗口外 REALTIME)放行的时间
+#define QP_REPLAY_SUPPRESS  6.0           // v2.0 真实跳转后抑制状态恢复页的秒数（覆盖 25.log 的 t=4.084）
 static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 可能是手动打开设置
 static BOOL QPStartupFired = NO;         // 本次冷启动窗口是否已经真正 fire 过目标（兜底去重）
 
@@ -745,6 +757,9 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                             return;
                         }
                         QPStartupFired = YES;
+                        // v2.0：窗口内 fire 后同样记录时间，供分支3/2b 抑制紧随的状态恢复页
+                        //       （25.log 82575：fire Tweaks 后 t=4.084 的存储恢复页必须被拦）。
+                        QPLastRealJump = CFAbsoluteTimeGetCurrent();
                         QPLog([NSString stringWithFormat:@"DELAY fire seq=%lu %@", mySeq, [held absoluteString] ?: @"-"]);
                         if (QPOrigProcessURL) {
                             ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
@@ -761,7 +776,11 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             //     即用户频繁杀后台时进程活不到 block 执行，主队列 delay 根本没机会跑。
             //     改为同步调用 orig，URL 立刻送出，不再依赖 runloop；紧随其后的大写
             //     状态恢复页由 QPLastRealJump 时间戳在分支3抑制，防止覆盖目标页。
-            if (!inStartup && QPIsRealExternalJump(url)) {
+            // v2.0：判据收紧为 QPIsQuickPrefsTarget —— 窗口外也必须是带 %23 数字标记的
+            //       真实 QuickPrefs 跳转才 REALTIME fire。25.log t=4.084 的无 %23
+            //       prefs:root=General&path=STORAGE_MGMT 是状态恢复页，旧版宽松判据
+            //       （小写+body 即可）把它当真实跳转 fire，造成「跳完 Tweaks 又跳存储」。
+            if (!inStartup && QPIsQuickPrefsTarget(url)) {
                 if (QPStartupSeq > 0) {
                     QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
                     QPStartupSeq++;
@@ -779,10 +798,14 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             }
 
             // 3. 前台 / 进程稳定 → 立即放行，零延迟
-            // v1.8：窗口外真实跳转刚放行后 0.5s 内的大写 Prefs: 是 iOS 状态恢复页，
-            //       直接跳过，避免把刚跳到的目标页顶回旧页（23.log 机制 B）。
-            if (!QPIsRealExternalJump(url) && QPLastRealJump > 0 &&
-                (CFAbsoluteTimeGetCurrent() - QPLastRealJump) < 0.5) {
+            // v2.0：真实跳转（窗口内 fire 或窗口外 REALTIME）后 6s 内的「小写 prefs: 无 %23」
+            //       是 iOS 状态恢复页（25.log 82575 t=4.084 的 prefs:root=General&path=STORAGE_MGMT），
+            //       直接跳过，杜绝「跳完目标页又被恢复页顶到别处」的乱跳。
+            //       只拦小写无 %23 —— 大写 Prefs: 是用户前台主动点击（1954/1960 的 PASSTHRU），
+            //       必须照常放行，否则用户点了没反应。窗口内恢复页已由分支2的 SKIP replay 处理。
+            if (QPIsRealExternalJump(url) && !QPIsQuickPrefsTarget(url) &&
+                QPLastRealJump > 0 &&
+                (CFAbsoluteTimeGetCurrent() - QPLastRealJump) < QP_REPLAY_SUPPRESS) {
                 QPLog([NSString stringWithFormat:@"SKIP replay-after-real t=%.3f %@",
                        elapsed, [url absoluteString] ?: @"-"]);
                 return;
@@ -840,7 +863,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.9.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.0.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -892,7 +915,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.9.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.0.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

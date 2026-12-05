@@ -43,6 +43,16 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.0.0）：修复「有时候乱跳」。QPSRCompat-25.log pid=82575：
+> `prefs:root=Tweaks%23-85` 窗口内 fire（正确落到 Tweaks），4 秒后小写无 `%23` 的
+> `prefs:root=General&path=STORAGE_MGMT`（iOS 状态恢复页）被窗口外宽松判据
+> `QPIsRealExternalJump`（小写+body 即算真实跳转）当成新跳转 `REALTIME fire`，
+> 把页面顶到存储 —— 这就是「跳完目标又跳到别的页」。三个根因：窗口外判据不含 `%23`
+> 指纹、抑制窗口仅 0.5s 够不到 4s、窗口内 fire 不更新 `QPLastRealJump` 使抑制从未激活。
+> 本版把窗口外 REALTIME 与分支3抑制统一到 `%23` 指纹（`QPIsQuickPrefsTarget`），
+> 窗口内 fire 也写时间戳，抑制窗口延长到 6s，且只拦「小写 prefs: 无 `%23`」恢复页，
+> 大写 `Prefs:` 用户前台点击照常 PASSTHRU。Sileo 详情同步精简为一行功能说明。
+>
 > 变更（v1.9.0）：一次收敛「有时失效」的最后一个漏点。QPSRCompat-24.log pid=82295 决定性证据：
 > 真实目标 `prefs:root=BATTERY_USAGE%23-85` 先 hold(seq=1)，1ms 后状态恢复的上一页
 > `prefs:root=General&path=STORAGE_MGMT`（小写、无 `%23`）也 hold(seq=2) 并成为最后一条，

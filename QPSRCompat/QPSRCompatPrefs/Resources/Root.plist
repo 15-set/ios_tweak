@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.9.0 一次收敛有时失效：真实目标只用 %23 数字标记判定（TARGET lock），窗口内锁定后一切恢复页（大写 Prefs: 与小写无 %23）都 SKIP replay，不再顶掉目标。保留 v1.8 窗口外同步放行、深层 path、存储页与零干扰。开关可关闭日志。</string>
+			<string>v2.0.0 修复快捷跳转乱跳：目标页跳到后，小写无 %23 的状态恢复页在 4 秒后被误当新跳转顶掉。本版统一用 %23 指纹判定真实目标，跳转后 6 秒内拦截恢复页，大写 Prefs: 手动点击照常放行。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

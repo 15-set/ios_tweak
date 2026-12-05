@@ -1,66 +1,9 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 1.9.0
+Version: 2.0.0
 
 Architecture: iphoneos-arm64e
-Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
- v1.9.0 一次收敛「有时失效」的最后一个漏点。QPSRCompat-24.log pid=82295 决定性证据：真实目标 prefs:root=BATTERY_USAGE%23-85 先 hold(seq=1)，1ms 后状态恢复上一页 prefs:root=General&path=STORAGE_MGMT（小写、无 %23）也 hold(seq=2) 并成为最后一条，fire 存储、把电池 supersede 掉。根因：v1.8 的「真实目标」判据只看大小写，小写无 %23 的恢复页被误当第二个真实目标。本版把真实目标判据统一为唯一权威指纹＝小写 prefs: + body 带 %23 数字标记（QPIsQuickPrefsTarget / TARGET lock）；一旦窗口内锁定真实目标，后续任何无标记 URL（大写 Prefs: 与小写无 %23 恢复页）一律 SKIP replay，不再参与最后一条胜出竞争，一次收敛。窗口外同步放行 REALTIME fire 已验证成功故保留不动，零回归。保留 v1.8 窗口外同步放行、v1.2 深层 path、v1.1 存储页、DROP auto-replay 与零干扰基线。
- v1.8.0 修复「还是有时候失效」。QPSRCompat-23.log 暴露两个机制：① 窗口内真实目标总被状态恢复页 supersede（prefs:root=BATTERY_USAGE%23-85 hold seq=1 后被 Prefs:root=Tweaks hold seq=2 顶掉，82059/82067/82068/82070 全部跳错页；恢复页恰等于目标时才看着成功）；② 窗口外 dispatch_after 0.45s 在频繁杀后台时不执行（4 次 DELAY real hold 仅 1 次 fire，失败三次后面紧跟新进程 CTOR）。本版：窗口内捕获小写真实目标后大写 Prefs: 恢复页 SKIP replay 不参与竞争；窗口外真实跳转改同步立即放行 REALTIME fire，URL 不依赖 runloop 立刻送出，紧随的大写恢复页用 0.5s 时间戳 SKIP replay-after-real 抑制。窗口内 delay 保留供 Revamp 注入。保留 v1.2 深层 path、v1.1 存储页、DROP auto-replay、零干扰基线。
- v1.7.0 修复「跳转一频繁就不行」。QPSRCompat-22.log 决定性地显示：成败分界不是冷启动，而是有没有延迟——窗口内（t<1.5s）的 prefs:root=Tweaks%23-85 走 DELAY hold→fire 全部成功；同类真实目标落在窗口外（t=3.628/4.515/7.381/36.570）走 PASSTHRU 零延迟，全被打回一级菜单。进程存活超过 1.5s 后每次外部跳转都零延迟放行，Revamp 面板重组/状态恢复随即覆盖目标页。本版改按 URL 指纹判定真实外部跳转：小写 prefs: + body（大写 Prefs: 内部重放不带此特征，22.log 全部 DROP 样本均为大写），窗口外也做 0.45s 短延迟放行（DELAY real hold/fire），独立序号保证连续跳转只放最后一次，前台点击会作废未 fire 的旧 real hold。v1.6.0 的启动参数取证已证伪（22.log 全部 delegateHooks=0/0、零 LAUNCH option）。保留 v1.2 深层 path、v1.1 存储页、DROP auto-replay、裸 prefs: AUTO_OPEN、零干扰基线。
- v1.6.0 改从本进程启动参数取外部跳转意图。21.log 显示 v1.5.0 已在 SpringBoard 装上
- 18 个 URL hook（URLHOOK 7+7），却仍零 SB INTENT：快捷跳转并非经 SpringBoard 的
- UIKit/LaunchServices 方法发起。本版 hook UIApplication -setDelegate: 拿到真实
- AppDelegate，再 hook application:didFinishLaunchingWithOptions: 与 application:openURL:options:，
- 从 launchOptions 的 UIApplicationLaunchOptionsURLKey / 窗口内 openURL 取启动 URL；
- 冷启裸 prefs: 之后若有带 body 的启动 URL，用它合成外部意图走 KEEP external / fallback。
- 手动点设置图标没有启动 URL，仍 DROP 内部重放，不会自动跳 Tweaks。同时修正 Preferences
- 侧 CTOR 版本字符串（21.log 误打 v1.4.0）。v1.5 的 SB hook 与取证、v1.3 的意图判定全保留。
- v1.5.0 按 20.log 的 URLMETHOD 清单全量 hook SpringBoard 侧 URL 发起口。
- URLMETHOD 显示真实 selector 是 openURL:withCompletionHandler:、openURL:withOptions:、
- openURL:withOptions:error:、openURL:configuration:completionHandler:、
- _sf_openURL:withOptions:completionHandler:、_openURL:originatingView:options:completionHandler:
- 等；v1.4.0 hook 的 openURL:options:error: 等并不存在，故依旧零 SB INTENT。
- STACK 同时证实无 path 的 Prefs:root=Tweaks 经 _CFXNotificationPost 在 Preferences
- 进程内部发出，属于状态恢复/自动重放；真实快捷跳转指纹是 prefs:root=Tweaks%23-85。
- 本版把上述 selector 全量 hook，并按类分别保存 orig IMP，确保外部 prefs: 意图一定
- 落进标记文件；无标记继续 DROP 内部重放，避免手动开设置自动跳。v1.4 的 URLMETHOD /
- STACK 取证与 v1.3 的意图判定、兜底跳转全部保留。
- v1.4.0 补齐外部跳转意图的捕获口。19.log 显示 v1.3.0 的 3 个公开 openURL hook 全部装上
- 但零 SB INTENT，说明 QuickPrefs 走的是私有 -_openURL: 及其下游 LaunchServices。本版在
- SpringBoard 增加 -_openURL:、-_openURL:options:、LSApplicationWorkspace
- -openURL:options:error: / -openURL:options:completionHandler: 的 hook，并把 UIApplication /
- LSApplicationWorkspace 上所有含 URL 的 selector 打到日志（URLMETHOD）；Preferences 侧对
- 裸 prefs: 后的无 path 目标打调用栈（STACK），以便精准定位真实发起者。v1.3.0 的意图标记
- 判定与兜底逻辑全部保留。
- v1.3.0 修复「冷启动只能跳一次、第二次只到一级设置菜单」。QPSRCompat-18.log 显示
- 失败进程以裸 prefs: 开头，其后只有无 path 的 Prefs:root=Tweaks；它与「手动打开设置
- 后 QuickPrefs 自动重放」序列完全相同，v1.1 的无 path 一刀切 DROP 会误伤真实跳转。
- 本版从 SpringBoard 侧 hook UIApplication/LSApplicationWorkspace 的 openURL:，把外部
- prefs: 跳转意图记入标记文件；Preferences 冷启时仅认「早于本进程启动 3s 内」的标记，
- 有标记则无 path 目标也 KEEP external 放行，标记存在但目标 URL 未送达时窗口末尾兜底
- fire。手动点设置图标不会产生标记，因此不会重演自动跳 Tweaks。保留 v1.2 深层 path
- 修复、v1.1 存储修复、1.5s 提速与零干扰基线。
- v1.2.0 修复深层 path 被 %23 剥离误删：QPSRCompat-17.log 出现深层 URL
- prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426，旧版从第一个 %23
- 一路删到结尾，把 path 削成 DismissAlert，丢失 /选择APP 层级导致插件页跳不到。
- 本版只删除 %23 后紧随的数字标记（可带负号），遇 / 与 & 即停，保留全部 path 层级。
- 其余逻辑不变。
- v1.1.0 修复 v1.0.0 对冷启动跳存储页的误伤：v1.0.0 用裸 prefs: 一刀切丢弃其后 URL，
- 结果把 prefs:root=General&path=STORAGE_MGMT（存储页跳转）也丢了。真机日志证实：
- 要丢的自动重放是无 path 的顶层页（Prefs:root=Tweaks），要放的冷启跳存储带 &path=。
- 本版收窄为：裸 prefs: 后跟随的 URL 仅当无 path 才丢弃；带 path 的子页目标一律放行
- （KEEP path target），走正常延迟放行。日志 DUMP 已证实 path=STORAGE_MGMT 可打开存储页。
- v1.0.0 在 v0.9.0 基于 applicationState 精确放行的基础上提速并修复「手动打开设置后自己跳」：
- ① 冷启动窗口由 3 秒缩短为 1.5 秒，Revamp 实测远早于此就绪，跳转体感快一半；
- ② 日志证实「手动打开设置 app」以裸 prefs: 开头（点击跳转进程均无此特征），
- 本版以此标记冷启动窗口内其后跟随的 URL 为系统自动重放，直接丢弃，不再延迟放行造成自动跳页；
- ③ 前台点击/再次裸 prefs: 到来时递增序号作废尚未 fire 的旧 hold，杜绝「点完后又自己跳一次」。
- 保留 v0.9.0 的 state 判别：冷启动 state!=Active 的点击目标延迟到窗口末尾、多条只放最后一条；
- 前台或进程稳定则零延迟放行；%23 失效后缀全量剥离（root + path）。
- 零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
- 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / TRACE / REWRITE / SKIP_BARE /
- AUTO_OPEN / DROP / DELAY / CANCEL / PASSTHRU 前缀），可在偏好设置中关闭。
- 注意：私有 URL 属私有 API，苹果调整路由后可能失效。
+Description: 修复 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突，让快捷指令能准确跳到 Tweaks、电池、存储等目标页面。安装无需注销。
 Maintainer: King
 Author: King
 Section: Tweaks
