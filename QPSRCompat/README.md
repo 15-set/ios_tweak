@@ -30,7 +30,16 @@
 Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常生效 → QuickPrefs 的目标页能正确进入。
 两个插件原有功能全部保留，互不覆盖、互不删除。
 
-> 变更（v0.2.0）：不再自动注销，改为弹出确认框由用户确认。
+> 变更（v0.2.0）：跳转不再自动注销，改为弹出确认框由用户确认。
+>
+> 变更（v0.2.1）：
+> - **去掉安装后自动 respring**：`postinst` 不再 `killall -9 SpringBoard`，
+>   Makefile 也不设 `INSTALL_TARGET_PROCESSES`。装完不会自动注销，是否注销由你决定
+>   （若要让 hook 立即生效，手动 respring 一次；或在 Sileo 里点注销）。
+> - **修复设置里找不到入口**：偏好面板改为编译真实 bundle dylib
+>   （`QPSRCompatPrefs/QPSRCompatListController.m`，`NSPrincipalClass=QPSRCompatListController`），
+>   入口 plist 恢复 `isController=true` + `detail`。之前纯 plist bundle 没有可执行文件，
+>   iOS 15 报「未能找到其可执行文件的位置」，入口直接不显示。
 
 ### 为什么注入 SpringBoard 而不是 Preferences
 
@@ -66,8 +75,10 @@ Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常
 python3 tools/make_icon.py layout/Library/PreferenceBundles/QPSRCompatPrefs.bundle
 ```
 
-偏好入口 plist 用 `icon` 键引用，且**不设置 `isController`**：本面板是纯 plist 面板（无可执行
-bundle），若设为 `true` 系统会去找 bundle 可执行文件导致「未能载入软件包 / 未能找到可执行文件」报错。
+偏好入口 plist 用 `icon` 键引用图标，并配置 `isController=true` + `detail=QPSRCompatListController`。
+**前提**是 bundle 必须编译出真实可执行文件 `QPSRCompatPrefs`（Info.plist 的 `NSPrincipalClass`
+指向面板类）。只有 plist、没有可执行文件的 bundle 在 iOS 15 会报「未能载入软件包 / 未能找到其
+可执行文件的位置」，且入口不显示——这是 v0.2.1 修复的问题。
 
 ## 风险备注
 
@@ -77,10 +88,14 @@ bundle），若设为 `true` 系统会去找 bundle 可执行文件导致「未�
 ## 工程文件
 
 - `Tweak.x` — 核心 hook（SpringBoard）
-- `Makefile` — arm64e / rootless / roothide scheme
+- `Makefile` — arm64e / rootless / roothide scheme + 面板子工程
 - `control` — 包元数据与依赖
 - `QPSRCompat.plist` — filter，只注入 `com.apple.springboard`
-- `layout/Library/PreferenceLoader/Preferences/QPSRCompatPrefs.plist` — 设置入口（含 icon）
-- `layout/Library/PreferenceBundles/QPSRCompatPrefs.bundle/` — 偏好面板（Root.plist / Info.plist / icon）
+- `layout/Library/PreferenceLoader/Preferences/QPSRCompatPrefs.plist` — 设置入口（icon + detail）
+- `QPSRCompatPrefs/` — 偏好面板子工程（编译真实 bundle dylib）
+  - `QPSRCompatListController.m` — 面板控制器（PSListController 子类）
+  - `Resources/Info.plist` — `CFBundleExecutable` + `NSPrincipalClass`
+  - `Resources/Root.plist` — 开关配置
+  - `Resources/icon*.png` — 跳转图标
 - `tools/make_icon.py` — 图标生成脚本
 - `build-qpsr.yml` — GitHub Actions 编译脚本
