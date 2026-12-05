@@ -1,16 +1,17 @@
 //
 //  QPSRCompatListController.m
-//  偏好面板：v2.8.3 起彻底禁用 cell 选中，开关改到导航栏按钮。
+//  偏好面板：v2.8.4 起导航栏按钮只写偏好、不更新任何 UI。
 //
 //  演进：
 //  - v2.7.1：didSelect 不调 super（说明文字点击异常）。
 //  - v2.8.1：PSSwitchCell 换 PSStaticTextCell + 自建 UISwitch（UISwitch 触屏仍崩）。
-//  - v2.8.2：去掉 UISwitch，纯文字行 didSelect 翻转（37.log 证明仍崩）。
-//  - v2.8.3：37.log 显示 v2.8.2 面板加载并渲染了 toggle row，但点击后连 didSelect
-//    第一行日志都没写出就换 PID —— 崩溃在 UIKit 的 cell 选中事件分发阶段
-//    （iOS 15 + SettingsRevamp 下 deselectRowAtIndexPath 内部访问 block 当数组）。
-//    根治：面板禁止任何 cell 选中（cell.userInteractionEnabled=NO + 不实现 didSelect），
-//    开关移到 UINavigationItem.rightBarButtonItem，走导航栏事件通道，完全不碰 tableView 选中。
+//  - v2.8.2：去掉 UISwitch，纯文字行 didSelect 翻转（选中路径仍崩）。
+//  - v2.8.3：cell 全关交互 + 不实现 didSelect；开关移到导航栏按钮（点按钮后仍崩）。
+//  - v2.8.4：38.log 证明 v2.8.3 写入已成功（nav toggle -> OFF sync=1，新进程 enabled=NO），
+//    崩溃发生在写入之后的 UI 更新（改 rightBarButtonItem.title / 改 cell 文字触发
+//    UIKit 重绘，iOS 15 + SettingsRevamp 下又踩 block-as-array）。
+//    根治：点击只写偏好 + 打日志，绝不更新任何 UI；按钮标题固定「切换开关」，
+//    状态在下次进入页面时由 cellForRow 读取显示。跳转逻辑完全不变。
 //
 
 #import <Preferences/PSListController.h>
@@ -51,8 +52,8 @@ static BOOL QPPrefsEnabled(void) {
 
 static NSString *QPToggleTitle(void) {
     return QPPrefsEnabled()
-        ? @"启用兼容与诊断（已开启，点右上角开关切换）"
-        : @"启用兼容与诊断（已关闭，点右上角开关切换）";
+        ? @"启用兼容与诊断（当前已开启，点右上角切换）"
+        : @"启用兼容与诊断（当前已关闭，点右上角切换）";
 }
 
 static void QPPrefsSetEnabled(BOOL on) {
@@ -92,27 +93,23 @@ static void QPPrefsSetEnabled(BOOL on) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // 导航栏开关：走 UIBarButtonItem 事件通道，与 tableView cell 选中完全无关。
-    BOOL on = QPPrefsEnabled();
-    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithTitle:(on ? @"已开启" : @"已关闭")
+    // 标题固定为「切换开关」，绝不根据状态改标题（改 title 会触发导航栏重绘而崩）。
+    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithTitle:@"切换开关"
                                                              style:UIBarButtonItemStylePlain
                                                             target:self
                                                             action:@selector(qpToggleFromNav)];
     self.navigationItem.rightBarButtonItem = item;
-    QPPrefsLog([NSString stringWithFormat:@"nav switch shown: %@", on ? @"ON" : @"OFF"]);
+    QPPrefsLog([NSString stringWithFormat:@"nav switch shown (static), state=%@",
+                QPPrefsEnabled() ? @"ON" : @"OFF"]);
 }
 
 - (void)qpToggleFromNav {
     BOOL on = !QPPrefsEnabled();
     QPPrefsSetEnabled(on);
-    self.navigationItem.rightBarButtonItem.title = (on ? @"已开启" : @"已关闭");
-    // 只改可见 cell 的文字，绝不调用 reloadData（避免任何 cell 配置/选中路径）。
-    for (UITableViewCell *cell in [self.tableView visibleCells]) {
-        NSString *title = [[cell textLabel] text] ?: @"";
-        if ([title hasPrefix:QPTogglePrefix]) {
-            [[cell textLabel] setText:QPToggleTitle()];
-        }
-    }
+    // 关键：写完后立刻返回，绝不改按钮标题、绝不改 cell 文字、绝不 reloadData。
+    // 38.log 证明写入成功，崩溃来自写入之后的 UI 更新。
+    QPPrefsLog([NSString stringWithFormat:@"nav toggle done, no UI touched -> %@",
+                on ? @"ON" : @"OFF"]);
 }
 
 // 关键：把每个 cell 的交互彻底关掉，点击不进入 tableView 的选中/取消选中路径
@@ -122,7 +119,7 @@ static void QPPrefsSetEnabled(BOOL on) {
     [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
 }
 
-// 只生成普通静态文字 cell；同样关闭交互。
+// 只生成普通静态文字 cell；同样关闭交互。状态只在渲染时读取，点击时不更新。
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
     [cell setUserInteractionEnabled:NO];

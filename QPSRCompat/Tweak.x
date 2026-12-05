@@ -1,4 +1,10 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.3 · 放行电池主页 + 导航栏开关）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.4 · 放行电池主页 + 按钮只写偏好）
+//
+// ===== v2.8.4：导航栏按钮点击后只写偏好、不更新任何 UI（修 38.log 闪退）=====
+//   38.log v2.8.3：`nav toggle -> OFF (sync=1)` 写出且新进程 enabled=NO，证明写入成功；
+//   崩溃发生在写入之后的 UI 更新（改按钮标题 / 改 cell 文字触发 UIKit 重绘，
+//   iOS 15 + SettingsRevamp 下 block-as-array）。本版点击只写偏好 + 打日志后立刻返回，
+//   按钮标题固定「切换开关」，状态在下次进入页面时读取显示。跳转逻辑完全不变。
 //
 // ===== v2.8.3：偏好面板禁用 cell 选中，开关改到导航栏（修 37.log 点开关闪退）=====
 //   37.log v2.8.2：面板 specifiers loaded / toggle row rendered 都写出，说明面板已加载并渲染；
@@ -1163,7 +1169,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.3 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.4 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1215,7 +1221,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.3 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.4 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

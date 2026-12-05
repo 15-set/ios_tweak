@@ -43,6 +43,11 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.4）：38.log 中 v2.8.3 的 `nav toggle -> OFF (sync=1)` 写出且新进程 `enabled=NO`，
+> 证明按钮点击与偏好写入都成功；崩溃发生在写入之后的 UI 更新（改按钮标题 / 改 cell 文字触发
+> UIKit 重绘，iOS 15 + SettingsRevamp 下 block-as-array）。本版点击只写偏好 + 打日志后立刻返回，
+> 按钮标题固定「切换开关」，状态在下次进入页面时读取显示；跳转逻辑不变。
+>
 > 变更（v2.8.3）：37.log 中 v2.8.2 面板已加载并渲染开关行（`specifiers loaded` / `toggle row rendered`），
 > 但点击后连 `didSelect` 第一行日志都没写出就换新 PID —— 崩溃在 iOS 15 + SettingsRevamp 下的
 > cell 选中/取消选中事件分发（内部把 block 当数组访问），根本进不到点击处理。本版关闭所有 cell
