@@ -1,6 +1,7 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.2.0
+Version: 0.2.1
+
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
  两者同时 hook 设置导航后，设置后台驻留时 QuickPrefs 跳转常卡在一级页。
