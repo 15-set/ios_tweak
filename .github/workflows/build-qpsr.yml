@@ -176,6 +176,9 @@ jobs:
           grep -q "DROP upper Tweaks replay" "$SD"
           # v2.6.0：无 %23 大写页统一拦（根治粘页闭环），专属日志 DROP upper no-hash replay
           grep -q "DROP upper no-hash replay" "$SD"
+          # v2.7.0：冷启 fire 延迟缩短，日志带 wait= 数值；校验新格式串与版本号都进二进制
+          grep -q "DELAY hold seq=%lu t=%.3f wait=%.2f" "$SD"
+          grep -q "CTOR QPSRCompat v2.7.0" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

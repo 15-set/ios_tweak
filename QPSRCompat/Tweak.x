@@ -1,4 +1,11 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.6.0 · 无 %23 大写页统一拦，根治粘页）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.7.0 · 缩短冷启跳转延迟）
+//
+// ===== v2.7.0：冷启 fire 延迟从 ~1.4s 缩到 0.35s =====
+//   用户反馈「冷启动跳转延时太长」。根因：旧逻辑 wait = QP_STARTUP_WINDOW(1.5) - elapsed，
+//   目标 t≈0.07 锁定后空等到窗口末尾才 fire。33.log 证明恢复噪音都在目标后 ≤1ms 注入完，
+//   且有 SKIP/DROP 主动拦，无需等满窗口。新增 QP_FIRE_DELAY 0.35 固定短缓冲，
+//   两处 fire（主 hold + fallback）都改用它；QP_STARTUP_WINDOW 1.5 不动（仍负责噪音判定）。
+//   跳转逻辑（权威 %23 目标、大写页拦截、粘页防护）一律不动，纯延迟优化。
 //
 // ===== QPSRCompat-31.log 的回归（v2.6.0）=====
 //   v2.5 拦掉「单独大写 Tweaks」后，粘页仍通过 pid=86966 的路径复现：
@@ -220,6 +227,11 @@
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
 #define QP_STARTUP_WINDOW 1.5
+// v2.7.0：fire 延迟与冷启判定窗口解耦。旧逻辑 wait = QP_STARTUP_WINDOW - elapsed，
+//        目标在 t≈0.07 锁定后要空等到 1.5s 窗口末尾才 fire（用户体感等待 ~1.4s）。
+//        33.log 证明恢复噪音都在目标后 ≤1ms 注入完，且有 SKIP/DROP 主动拦，
+//        无需等满窗口。固定 0.35s 短缓冲即可，只判定窗口不变（仍负责噪音识别）。
+#define QP_FIRE_DELAY    0.35
 #define QP_INTENT_PATH   @"/var/mobile/Library/Caches/QPSRCompat.intent"
 
 static BOOL QPIsPrefs = NO;
@@ -823,10 +835,9 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                             NSURL *clean = QPStripHashSuffix(intent) ?: intent;
                             if (clean) {
                                 unsigned long mySeq = ++QPStartupSeq;
-                                double wait = QP_STARTUP_WINDOW - elapsed;
-                                if (wait < 0.25) wait = 0.25;
-                                QPLog([NSString stringWithFormat:@"DELAY fallback hold seq=%lu %@",
-                                       mySeq, [clean absoluteString] ?: @"-"]);
+                                double wait = QP_FIRE_DELAY;   // v2.7：固定短缓冲
+                                QPLog([NSString stringWithFormat:@"DELAY fallback hold seq=%lu wait=%.2f %@",
+                                       mySeq, wait, [clean absoluteString] ?: @"-"]);
                                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
                                                dispatch_get_main_queue(), ^{
                                     @autoreleasepool {
@@ -982,9 +993,8 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 NSURL *held = [use copy];
                 id heldCompletion = [completion copy];
                 BOOL heldAnim = animated, heldSearch = fromSearch;
-                double wait = QP_STARTUP_WINDOW - elapsed;
-                if (wait < 0.25) wait = 0.25;
-                QPLog([NSString stringWithFormat:@"DELAY hold seq=%lu t=%.3f %@", mySeq, elapsed, [held absoluteString] ?: @"-"]);
+                double wait = QP_FIRE_DELAY;   // v2.7：固定短缓冲，不再空等 1.5s 窗口末尾
+                QPLog([NSString stringWithFormat:@"DELAY hold seq=%lu t=%.3f wait=%.2f %@", mySeq, elapsed, wait, [held absoluteString] ?: @"-"]);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     @autoreleasepool {
@@ -1099,7 +1109,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.6.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1151,7 +1161,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.6.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
