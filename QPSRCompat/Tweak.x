@@ -1,4 +1,10 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.7.0 · 缩短冷启跳转延迟）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.7.1 · 修偏好面板点击闪退）
+//
+// ===== v2.7.1：修偏好面板点任意处闪退（QPSRCompatListController didSelect）=====
+//   34.log pid=88446：点「使用说明」分组(section=0 row=0) → super didSelect 内部抛
+//   -[__NSMallocBlock__ objectAtIndex:]（iOS15 PSListController 对无 action 的分组/文字 cell
+//   误把 block 当数组）。异常在 UIKit 深层，旧 @try/@catch 抓到但页面已损坏，点开关/返回/任意处皆闪退。
+//   本面板无需父类导航，didSelect 一律不调 super，只 deselect，从根上避开。改动仅在偏好面板类。
 //
 // ===== v2.7.0：冷启 fire 延迟从 ~1.4s 缩到 0.35s =====
 //   用户反馈「冷启动跳转延时太长」。根因：旧逻辑 wait = QP_STARTUP_WINDOW(1.5) - elapsed，
@@ -1109,7 +1115,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.1 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1161,7 +1167,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.1 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

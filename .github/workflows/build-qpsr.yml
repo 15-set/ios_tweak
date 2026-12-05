@@ -178,12 +178,17 @@ jobs:
           grep -q "DROP upper no-hash replay" "$SD"
           # v2.7.0：冷启 fire 延迟缩短，日志带 wait= 数值；校验新格式串与版本号都进二进制
           grep -q "DELAY hold seq=%lu t=%.3f wait=%.2f" "$SD"
-          grep -q "CTOR QPSRCompat v2.7.0" "$SD"
+          grep -q "CTOR QPSRCompat v2.7.1" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
           test -n "$PB"
           "$LIPO" -info "$PB" | grep -qw arm64e
+          # v2.7.1：面板 didSelect 不再调 super（修点击闪退），校验新日志字面量进面板二进制
+          strings "$PB" | grep -q "skip super, no action cell"
+          if strings "$PB" | grep -q "didSelect super OK"; then
+            echo "FATAL: 面板仍在调用 super didSelect（点击会闪退）"; exit 1
+          fi
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | grep -q .
           # v2.7.0：插件设置页必须带使用说明（目标选具体子页），防止误删回退到版本史文案
           #         打包后 Root.plist 是二进制格式，用 PlistBuddy 读 footerText 字段值

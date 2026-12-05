@@ -41,20 +41,19 @@ static void QPPrefsLog(NSString *text) {
     return _specifiers;
 }
 
-// 修复 iOS 15 点击面板里纯文字/分组 cell 导致「设置」闪退：
-// PSListController 默认 didSelect 对没有 action 的 specifier 仍走导航/执行流程，
-// PSStaticTextCell / PSGroupCell 这类 cell 没有绑定 action 时会抛异常。
-// 这里保留父类正常行为（开关照常响应），但捕获异常并取消高亮，避免整页闪退。
+// v2.7.1 修复「点面板任意位置闪退」：
+// 本面板只有一个开关（PSSwitchCell 由 UISwitch 自身处理 valueChanged，不依赖 didSelect）
+// 和一段纯文字说明，没有任何需要导航/执行 action 的 cell。
+// iOS 15 的 PSListController 默认 didSelectRowAtIndexPath: 会对没有 action 的
+// PSGroupCell / 纯文字 cell 错误地把内部 block 当数组访问，抛
+//   -[__NSMallocBlock__ objectAtIndex:]: unrecognized selector
+// （34.log pid=88446 section=0 row=0 命中）。该异常在 UIKit 深层抛出，
+// 旧版 @try/@catch 虽抓到但页面状态已损坏，随后点开关/返回/任意处都闪退。
+// 既然本面板无需父类导航，一律不调用 super，只取消高亮，从根上避开这个系统 bug。
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    QPPrefsLog([NSString stringWithFormat:@"didSelect section=%ld row=%ld",
+    QPPrefsLog([NSString stringWithFormat:@"didSelect section=%ld row=%ld (skip super, no action cell)",
                 (long)indexPath.section, (long)indexPath.row]);
-    @try {
-        [super tableView:tableView didSelectRowAtIndexPath:indexPath];
-        QPPrefsLog(@"didSelect super OK");
-    } @catch (NSException *exception) {
-        QPPrefsLog([NSString stringWithFormat:@"didSelect EXCEPTION caught: %@", exception]);
-        [tableView deselectRowAtIndexPath:indexPath animated:NO];
-    }
+    [tableView deselectRowAtIndexPath:indexPath animated:NO];
 }
 
 @end
