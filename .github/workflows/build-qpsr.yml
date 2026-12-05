@@ -150,11 +150,15 @@ jobs:
           grep -q "delegateHooks" "$SD"
           # v1.7.0：连续跳转序号控制（CANCEL stale real 仍保留）
           grep -q "CANCEL stale real" "$SD"
-          # v1.8.0：窗口内大写恢复页跳过（SKIP replay）+ 窗口外真实跳转同步放行（REALTIME fire）
-          #         + 大写恢复页时间窗抑制（SKIP replay-after-real）
+          # v1.8.0：窗口内恢复页跳过（SKIP replay）+ 窗口外真实跳转同步放行（REALTIME fire）
+          #         + 恢复页时间窗抑制（SKIP replay-after-real）
           grep -q "SKIP replay t=" "$SD"
           grep -q "REALTIME fire" "$SD"
           grep -q "SKIP replay-after-real" "$SD"
+          # v1.9.0：真实目标唯一指纹 = 小写 prefs: + %23 数字标记；锁定后一切恢复页 SKIP
+          grep -q "QPIsQuickPrefsTarget" "$SD"
+          grep -q "TARGET lock" "$SD"
+          grep -q "has %%23 marker" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

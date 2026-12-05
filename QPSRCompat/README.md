@@ -43,6 +43,16 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.9.0）：一次收敛「有时失效」的最后一个漏点。QPSRCompat-24.log pid=82295 决定性证据：
+> 真实目标 `prefs:root=BATTERY_USAGE%23-85` 先 hold(seq=1)，1ms 后状态恢复的上一页
+> `prefs:root=General&path=STORAGE_MGMT`（小写、无 `%23`）也 hold(seq=2) 并成为最后一条，
+> fire 存储、把电池 supersede 掉。根因是 v1.8 的「真实目标」判据只看大小写，小写无 `%23`
+> 的恢复页被误当成第二个真实目标。本版把真实目标统一为唯一权威指纹＝小写 `prefs:` + body
+> 带 `%23` 数字标记（`QPIsQuickPrefsTarget` / 日志 `TARGET lock`）；窗口内一旦锁定真实目标，
+> 后续任何无标记 URL（大写 `Prefs:` 与小写无 `%23` 恢复页）一律 `SKIP replay`，不再参与
+> 「最后一条胜出」竞争。窗口外同步放行 `REALTIME fire` 已验证成功故保留不动，零回归。
+> v1.2 深层 path、v1.1 存储页、DROP auto-replay、零干扰基线全部保留。
+>
 > 变更（v1.8.0）：修复「还是有时候失效」。QPSRCompat-23.log 暴露两个机制：
 >
 > **① 窗口内真实目标被状态恢复页覆盖**：`prefs:root=BATTERY_USAGE%23-85` 先 hold(seq=1)，

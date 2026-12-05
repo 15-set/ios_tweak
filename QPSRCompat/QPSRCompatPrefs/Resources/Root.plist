@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.8.0 修复有时失效：窗口内真实目标优先于状态恢复大写页（SKIP replay）；窗口外真实跳转同步放行（REALTIME fire），不再依赖后台延迟。保留深层 path、存储页与零干扰。开关可关闭日志。</string>
+			<string>v1.9.0 一次收敛有时失效：真实目标只用 %23 数字标记判定（TARGET lock），窗口内锁定后一切恢复页（大写 Prefs: 与小写无 %23）都 SKIP replay，不再顶掉目标。保留 v1.8 窗口外同步放行、深层 path、存储页与零干扰。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

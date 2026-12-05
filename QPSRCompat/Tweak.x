@@ -1,4 +1,4 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.8.0 · 真实目标优先 + 同步放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.9.0 · 唯一权威指纹一次收敛）
 //
 // ===== QPSRCompat-23.log 暴露的两个失效机制（v1.8.0）=====
 //   A. 窗口内：真实目标总被状态恢复页 supersede。
@@ -243,6 +243,26 @@ static BOOL QPIsRealExternalJump(NSURL *url) {
     if (![scheme isEqualToString:@"prefs"] && ![scheme isEqualToString:@"preferences"]) return NO;
     NSString *abs = [url absoluteString] ?: @"";
     return abs.length > ([scheme length] + 1);   // scheme: 之后还有 body
+}
+
+// v1.9.0：QuickPrefs 真实跳转目标的【唯一权威指纹】。
+// 只有小写 prefs: + body 里带 %23 数字标记（QuickPrefs 拼 URL 时的 #N 后缀）才算本次目标。
+// 24.log pid=82295 决定性证据：真实目标 prefs:root=BATTERY_USAGE%23-85 先 hold(seq=1)，
+// 1ms 后状态恢复的上一页 prefs:root=General&path=STORAGE_MGMT（小写、无 %23）也 hold(seq=2)
+// 并成为「最后一条」，fire 存储、把电池 supersede 掉 → 跳错页。这就是反复「有时失效」的根因。
+// 判据从「大小写」收紧为「%23 数字标记」，一切无标记 URL（大写 Prefs: 恢复页、
+// 小写无 %23 的上一页）都不再参与竞争，一次收敛。
+static BOOL QPIsQuickPrefsTarget(NSURL *url) {
+    if (!QPIsRealExternalJump(url)) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    NSRange r = [abs rangeOfString:@"%23"];
+    if (r.location == NSNotFound) return NO;
+    NSUInteger i = r.location + 3;             // 跳过 "%23"
+    NSUInteger len = [abs length];
+    if (i < len && [abs characterAtIndex:i] == '-') i++;  // 可选负号（%23-85）
+    if (i >= len) return NO;
+    unichar c = [abs characterAtIndex:i];
+    return (c >= '0' && c <= '9');             // %23 后必须紧跟数字标记
 }
 
 static NSURL *QPStripHashSuffix(NSURL *url) {
@@ -693,18 +713,20 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                         if (QPHasFreshIntent()) QPConsumeIntent();
                     }
                 }
-                // v1.8：大写 Prefs: 是 iOS 状态恢复的「上一页」噪音，紧跟在真实目标之后
-                //       （23.log：prefs:root=BATTERY_USAGE%23-85 → Prefs:root=Tweaks）。
-                //       一旦窗口内已捕获小写真实目标，大写恢复页绝不能参与「最后一条胜出」
-                //       竞争，否则会把真实目标 supersede 掉、跳回旧页面 —— 这就是「有时失效」。
-                //       大写且无真实目标时仍照原逻辑 hold/fire（保留手动打开设置后恢复）。
-                if (!QPIsRealExternalJump(url) && QPWindowHasRealTarget) {
+                // v1.9.0：恢复页噪音统一拦截。真实目标的唯一指纹是「小写 prefs: + %23 数字标记」。
+                //       一旦窗口内锁定了真实目标，后续任何无标记 URL 都不能参与「最后一条胜出」：
+                //         · 大写 Prefs:root=XXX —— iOS 状态恢复上一页（23.log）
+                //         · 小写 prefs:root=XXX&path=... 无 %23 —— 状态恢复的带 path 上一页
+                //           （24.log pid=82295：存储页把 BATTERY_USAGE%23-85 目标 supersede 掉）
+                //       无真实目标时仍照原逻辑 hold/fire（保留手动打开设置后的恢复行为）。
+                if (QPIsQuickPrefsTarget(url)) {
+                    QPWindowHasRealTarget = YES;
+                    QPLog([NSString stringWithFormat:@"TARGET lock t=%.3f %@ (has %%23 marker)",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                } else if (QPWindowHasRealTarget) {
                     QPLog([NSString stringWithFormat:@"SKIP replay t=%.3f %@ (real target kept)",
                            elapsed, [url absoluteString] ?: @"-"]);
                     return;
-                }
-                if (QPIsRealExternalJump(url)) {
-                    QPWindowHasRealTarget = YES;
                 }
 
                 // 真正的点击跳转：Revamp 尚未注入完成，延迟到窗口末尾；多条只放最后一条
@@ -818,7 +840,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.8.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.9.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -870,7 +892,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.8.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.9.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
