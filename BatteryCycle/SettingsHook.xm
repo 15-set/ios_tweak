@@ -50,7 +50,6 @@
 #define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE_V20"
 #define BCT_ROW_TITLE  @"手机亮屏"
 #define BCT_ACTION     @"bctOpenEmbedded:"
-static char kBCTForceReloadedKey;
 
 static const NSTimeInterval kBCTSaveThrottle      = 30.0;
 static const NSTimeInterval kBCTStartupCatchUp    = 600.0;
