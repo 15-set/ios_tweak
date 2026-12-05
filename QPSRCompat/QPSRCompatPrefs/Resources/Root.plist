@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v0.3.1 零干扰稳定版：不再注销/重启设置，跳转全部原样放行。已移除会造成本页面闪退的诊断 hook，仅保留只读跳转日志。开关可关闭日志。</string>
+			<string>v0.4.0 零干扰修复版：不再注销/重启设置，不闪退。修正 QuickPrefs 带 # 的跳转 ID（Tweaks#572 等）被编码成 %23 后卡在设置一级页的问题，自动还原为可跳转的页面 ID。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

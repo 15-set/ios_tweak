@@ -43,6 +43,13 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.4.0）：修复「QuickPrefs 跳转卡在设置一级页」。真机日志对比证实：
+> `Prefs:root=Tweaks` 能进 Tweaks 页，而 `prefs:root=Tweaks%23-85` 卡在一级页 —— 唯一变量是
+> `%23`。QuickPrefs 配置 ID 形如 `Tweaks#572`，`#` 被 URLFragmentAllowedCharacterSet 编码成
+> `%23` 后拼进 `prefs:root`，iOS 把 `Tweaks%23572` 整个当页面 ID 查不到。本版在放行前删掉
+> root 值里 `%23` 及其后的失效后缀，URL 还原为 `prefs:root=Tweaks`（已验证可正确跳转），
+> 其他 `&path=` 参数与百分号编码原样保留。不杀进程/不弹窗/不闪退基线不变。日志新增 `REWRITE`。
+>
 > 变更（v0.3.1）：修复「点开本插件偏好面板闪退」。v0.3.0 为取证新增的全局
 > `PSListController -viewDidAppear:` hook 会在偏好面板显示时调用 `[ctrl specifiers]`，
 > 与 PreferenceLoader 加载 bundle 的流程冲突，导致点开「QPSR 跳转兼容」页面时 Preferences

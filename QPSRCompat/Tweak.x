@@ -1,29 +1,31 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.3.1 · 零干扰稳定版）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.4.0 · %23 后缀修复）
 //
-// 关键结论（多轮真机日志 + 二进制反汇编得出）：
-//   1. 方案 A（kill/重启 Preferences）无效且有害：重启后 Revamp 照样重新注入、重新
-//      收纳 specifier，冲突依旧；QuickPrefs 冷启动还会重放历史 URL 队列，被反复拦截
-//      → 反复 SIGKILL → 闪退。故彻底移除 kill/reopen/弹窗。
-//   2. "跳不进去"的根因不在重启/拦截：URL 原样放行后系统仍定位失败 → 问题在
-//      specifier 层，不是路由 URL 本身。
-//   3. v0.3.0 的 DUMP 取证已完成（见 QPSRCompat-7.log）：Revamp 收纳后，Tweaks 页的
-//      specifier identifier 变成了插件显示名（电池周期 / QPSR 跳转兼容 / QuickPrefs …），
-//      而 QuickPrefs 保存的旧 ID 是 Tweaks#572 / Tweaks#-85 这种 —— ID 体系被换掉了，
-//      所以用旧 ID 定位失败，卡在设置一级页。这是下一版精确路由代理的依据。
+// 真机日志定位到的精确根因（QPSRCompat-7/8.log）：
+//   * Prefs:root=Tweaks                    -> 成功进 Tweaks 页（DUMP TweakController）
+//   * Prefs:root=BATTERY_USAGE             -> 成功进电池页（DUMP BatteryUIController）
+//   * prefs:root=General&path=STORAGE_MGMT -> 成功进储存空间页
+//   * prefs:root=Tweaks%23-85              -> 卡在设置一级页（DUMP 仍是 PSUIPrefsListController）
+//   唯一变量是 `%23`。QuickPrefs 配置项填的 ID 形如 `Tweaks#572` / `Tweaks#-85`，它用
+//   URLFragmentAllowedCharacterSet 编码（# 不在集合内）→ `%23`，随后拼进 prefs:root=%@：
+//     prefs:root=Tweaks%23572
+//   iOS 路由时把整个 `Tweaks#572`（未解码）当成页面 ID 去查，自然找不到 → 停在设置一级页；
+//   而纯 `Prefs:root=Tweaks` 用 `Tweaks` 做 ID，能命中（日志已证实）。
 //
-// v0.3.1 修复（相对 v0.3.0）—— 本版唯一改动：
-//   v0.3.0 为取证新增的全局 `PSListController -viewDidAppear:` hook 会在本补丁自己的
-//   偏好面板显示时调用 `[ctrl specifiers]`，与 PreferenceLoader 加载 bundle 的流程冲突：
-//   点开「QPSR 跳转兼容」页面时 Preferences 直接闪退，日志里连面板的
-//   `PREFS specifiers loaded` 都来不及写出。取证已拿到，v0.3.1 移除该全局 hook。
+// v0.4.0 修复：在 PSURLManager processURL: 放行前，把 root 值里 `%23` 及其后面的失效后缀
+//   （直到 & 或结尾）整段去掉，使 URL 变成 prefs:root=Tweaks —— 与已验证成功的 URL 完全一致。
+//   不做「%23 -> #」的简单解码，因为 prefs: 是自定义 scheme，iOS 未必把 # 当 fragment 忽略；
+//   直接去掉后缀最稳。其他参数（&path=...）与百分号编码（空格、中文）原样保留。
 //
-// v0.3.1 做什么：
-//   * 零干扰（止血）：不杀进程、不弹窗、不拦截 URL、不改导航、不遍历任何 specifier。
-//   * 只保留 PSURLManager 的 ROUTE 日志：只读 URL 字符串后 %orig 原样放行，零副作用。
-//   * 偏好面板可正常打开，不再闪退。
+// 效果：带 # 的 item 现在能进到 Tweaks 页（不再卡一级页）。DUMP 显示 Revamp 收纳后
+//   TweakController 的 identifier 已变成插件显示名，故 `#572` 这类旧数字 ID 本来也定位不到
+//   具体插件；先进到 Tweaks 页是当前可达的最佳结果。
 //
-// 开关：com.netskao.qpsrcompat / Enabled（默认开）；关闭则不写日志。
-// 日志：/var/mobile/Library/Caches/QPSRCompat.log（另有 Media / /tmp / jb 副本）。
+// 零干扰基线（延续 v0.3.1，绝不回退）：
+//   * 不杀进程、不弹窗、不 hook viewDidAppear、不遍历 specifier —— 绝不闪退。
+//   * 只 hook PSURLManager 一个方法；不匹配时 %orig 原样放行，行为与没装补丁一致。
+//
+// 开关：com.netskao.qpsrcompat / Enabled（默认开）；关闭则连日志和重写都不做。
+// 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / ROUTE / REWRITE 前缀）。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -108,15 +110,41 @@ static BOOL QPIsPrefsURL(NSURL *url) {
     return [body length] > 0;
 }
 
-// ---------------- Hook：零干扰放行 + 纯只读路由日志 ----------------
+// 把 root 值里 `%23` 及其后的失效后缀（#572 / #-85 这类）整段删掉，
+// 直到下一个 `&`（保留 path 等其他参数）或字符串结尾。
+// prefs:root=Tweaks%23572        -> prefs:root=Tweaks
+// prefs:root=Tweaks%23-85&path=X -> prefs:root=Tweaks&path=X
+static NSURL *QPStripHashSuffix(NSURL *url) {
+    NSString *abs = [url absoluteString];
+    if (!abs) return nil;
+    NSRange r = [abs rangeOfString:@"%23"];
+    if (r.location == NSNotFound) return nil;
+    NSUInteger start = r.location;
+    NSUInteger end = start;
+    NSUInteger len = [abs length];
+    while (end < len && [abs characterAtIndex:end] != '&') end++;
+    NSString *fixed = [abs stringByReplacingCharactersInRange:NSMakeRange(start, end - start) withString:@""];
+    if ([fixed length] == 0) return nil;
+    NSURL *u = [NSURL URLWithString:fixed];
+    return u;
+}
+
+// ---------------- Hook ----------------
 %hook PSURLManager
 - (void)processURL:(NSURL *)url animated:(BOOL)animated fromSearch:(BOOL)fromSearch withCompletion:(id)completion {
+    NSURL *use = url;
     if (QPIsPrefs && QPEnabled() && QPIsPrefsURL(url)) {
         NSString *abs = [url absoluteString] ?: @"-";
-        QPLog([NSString stringWithFormat:@"ROUTE %@ | scheme=%@ host=%@",
-               abs, [url scheme] ?: @"-", [url host] ?: @"-"]);
+        NSURL *fixed = QPStripHashSuffix(url);
+        if (fixed) {
+            QPLog([NSString stringWithFormat:@"REWRITE %@ -> %@", abs, [fixed absoluteString] ?: @"-"]);
+            use = fixed;
+        } else {
+            QPLog([NSString stringWithFormat:@"ROUTE %@ | scheme=%@ host=%@",
+                   abs, [url scheme] ?: @"-", [url host] ?: @"-"]);
+        }
     }
-    %orig;  // 原样放行，两个插件行为与没装补丁一致
+    %orig(use, animated, fromSearch, completion);
 }
 %end
 
@@ -125,7 +153,7 @@ static BOOL QPIsPrefsURL(NSURL *url) {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
         %init;
-        QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.3.1 stable pid=%d bundle=%@ enabled=%@",
+        QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.4.0 fix pid=%d bundle=%@ enabled=%@",
                getpid(), bid, QPEnabled() ? @"YES" : @"NO"]);
     }
 }
