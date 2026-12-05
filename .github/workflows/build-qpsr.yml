@@ -190,7 +190,7 @@ jobs:
           RPL=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | head -1)
           test -n "$RPL"
           # v2.7.1：面板 didSelect 不再调 super（修点击闪退），校验新日志字面量进面板二进制
-          strings "$PB" | grep -q "skip super, no action cell"
+          strings "$PB" | grep -q "skip super, no UIControl"
           if strings "$PB" | grep -q "didSelect super OK"; then
             echo "FATAL: 面板仍在调用 super didSelect（点击会闪退）"; exit 1
           fi
