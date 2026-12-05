@@ -1,4 +1,15 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.4.0 · 拦大写电池恢复页，修粘页）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.5.0 · 拦单独大写 Tweaks，修粘页转移）
+//
+// ===== QPSRCompat-30.log 的回归（v2.5.0）=====
+//   v2.4 拦掉大写电池恢复页后，粘页对象转移到 Tweaks：
+//     pid=86740：冷启直接收到 Prefs:root=Tweaks（无 %23、无前置裸 prefs:）
+//       → TARGET lock upper fallback → fire Tweaks → Tweaks 成恢复页 → 闭环。
+//   其余点 Tweaks 的快捷指令全是小写 prefs:root=Tweaks%23-85（pid=86741/42/43/48），
+//   带 %23 走 isQuick 权威分支，全部跳对；日志 DROP upper battery replay 证明 v2.4 拦截生效。
+//   根因：大写 Tweaks 无标记，既可能是「裸 prefs:→插件页」真实目标（27.log，用户要求放行），
+//   也可能是「单独恢复页」噪音（30.log）。区分点：前者在 AUTO_OPEN 被 KEEP（keptNow=YES）。
+//   v2.5 修复：新增 QPIsUpperTweaksReplay 判据，在核心判定块 !keptNow 时 DROP 单独大写 Tweaks
+//   （日志 DROP upper Tweaks replay），不影响 keptNow=YES 的 27.log 场景，也不影响小写 %23 目标。
 //
 // ===== QPSRCompat-29.log 的回归（v2.4.0）=====
 //   现象：多次杀后台、反复跳转后，最后怎么都跳到电池页。
@@ -387,6 +398,20 @@ static BOOL QPIsUpperBatteryReplay(NSURL *url) {
         // 只允许 & 或字符串结尾，防止 root=BATTERY_USAGE2 之类误匹配
         if (c != '&') return NO;
     }
+    return YES;
+}
+
+// v2.5.0：单独出现的大写 Prefs:root=Tweaks（无 %23）是 Revamp 恢复的插件页，粘页元凶。
+// 决定性证据（30.log）：v2.4 拦掉大写电池页后，粘页转移到 Tweaks——
+//   pid=86740 冷启动直接收到 Prefs:root=Tweaks（无 %23、无前置裸 prefs:），
+//   走「兜底目标」→ fire Tweaks → Tweaks 又成恢复页，形成新闭环。
+//   其余点 Tweaks 的快捷指令一律小写 prefs:root=Tweaks%23-85（pid=86741/42/43/48），带 %23。
+// 与 27.log「裸 prefs: → 大写 Tweaks」的区别：那条在 AUTO_OPEN 分支被 KEEP（keptNow=YES），
+//   是用户要求的真实目标；本判据只在 !keptNow（无前置裸 prefs:）时由调用处拦截，两者不冲突。
+static BOOL QPIsUpperTweaksReplay(NSURL *url) {
+    if (!QPIsUpperTweaks(url)) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    if ([abs rangeOfString:@"%23"].location != NSNotFound) return NO;
     return YES;
 }
 
@@ -894,6 +919,16 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     QPLogStack(@"upper-battery-replay");
                     if (!QPWindowHasRealTarget) QPStartupSeq++;
                     return;
+                } else if (!keptNow && QPIsUpperTweaksReplay(url)) {
+                    // v2.5.0：单独出现的大写 Tweaks（无 %23、无前置裸 prefs:）是 Revamp 恢复页，
+                    // 走下面兜底会 fire 插件页并造成粘页，直接 DROP。
+                    // 27.log「裸 prefs: → 大写 Tweaks」已在 AUTO_OPEN 分支被 KEEP（keptNow=YES），
+                    // 不满足 !keptNow，照常放行，不推翻之前修好的杀后台点 Tweaks 场景。
+                    QPLog([NSString stringWithFormat:@"DROP upper Tweaks replay t=%.3f %@ (no-bare)",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                    QPLogStack(@"upper-tweaks-replay");
+                    if (!QPWindowHasRealTarget) QPStartupSeq++;
+                    return;
                 } else if (keptNow || (isUpper && !QPWindowHasRealTarget)) {
                     // 权威 KEEP（path/大写页）或兜底大写页：窗口内尚无真实目标时的跳转目标
                     QPWindowHasRealTarget = YES;
@@ -1027,7 +1062,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.4.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.5.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1079,7 +1114,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.4.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.5.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
