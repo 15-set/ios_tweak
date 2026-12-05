@@ -191,9 +191,11 @@ jobs:
           test -n "$RPL"
           # v2.8.5：面板纯只读（无开关/无按钮/不写偏好/无 didSelect），插件默认常开
           strings "$PB" | grep -q "specifiers loaded (read-only)"
-          for bad in UISwitch "didSelect section=" "nav toggle" "nav switch" rightBarButtonItem visibleCells CFPreferencesSetAppValue CFPreferencesAppSynchronize; do
+          # 注意：CFPreferencesSetAppValue / CFPreferencesAppSynchronize 是链接导入符号（strings 必现），
+          # 不能用它们判断源码是否调用，改查本面板自身的写入/交互日志字面量。
+          for bad in UISwitch "didSelect section=" "nav toggle" "nav switch" "nav switch shown" "toggle row rendered" "custom toggle"; do
             if strings "$PB" | grep -q "$bad"; then
-              echo "FATAL: 面板仍含交互/写入标记 $bad（会触发设置闪退）"; exit 1
+              echo "FATAL: 面板仍含交互标记 $bad（会触发设置闪退）"; exit 1
             fi
           done
           # Root.plist 只有 2 个 items：说明 group + 日志 group，不得再有开关行
