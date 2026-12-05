@@ -43,6 +43,17 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.8）：回退 v2.8.7 的 `DROP path replay`。42.log 证实一刀切丢弃带 path 页误伤了
+> 「点存储打开」：pid=91313 带 `%23` 目标正常打开；而 pid=91309/91314/91315 的 `%23` 目标
+> 冷启动时根本没送达 Preferences，只剩系统恢复的无标记存储页，被 v2.8.7 DROP 后进程直接没下文
+> （91314/91315 无后续、91309 拖到 6.273s 才 PASSTHRU）。根源是 SpringBoard 意图捕获失效
+> （`intentHooks=18` 但 `SB INTENT` 0 次），没有权威信号判断用户点电池还是存储，靠 `%23` 猜
+> 必然顾此失彼。查证 QuickPrefs 开源实现（github.com/yur1xpp/QuickPrefs）：它用
+> `[[UIApplication _openURL:]]` 打开 `prefs:root=...&path=...`，`%23` 只是系统百分号编码产物，
+> 并非可靠指纹。本版回到最小干预：带 path 页恢复原样放行（`KEEP path target`），让系统自己
+> 完成跳转，仅保留真正有效的 `SKIP duplicate realtime` 去重。代价是恢复 v2.8.6 偶发的
+> 「点电池跳存储」，但保证电池/存储/Tweaks 子页这些原本正常的目标都能打开。面板保持移除。
+>
 > 变更（v2.8.7）：41.log 两个决定性证据 —— ①整份日志 `SB INTENT` 出现 **0 次**、
 > `AUTO_OPEN intent=NO launch=NO`：SpringBoard 侧外部意图捕获全程失效，插件只能靠 URL 形态判目标；
 > ②真实快捷指令目标一律带 `%23`（`BATTERY_USAGE%23-85` / `General%23-85&path=STORAGE_MGMT%23-85`），

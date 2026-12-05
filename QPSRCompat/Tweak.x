@@ -1,4 +1,18 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.7 · 修点A跳B + 重复跳转）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.8 · 回退误伤，恢复到最小干预）
+//
+// ===== v2.8.8：回退 v2.8.7 的 DROP path replay（42.log 证实误伤存储）=====
+//   42.log：v2.8.7 为修 41.log「点电池跳存储」，把裸 prefs: 后无 %23 的带 path 页一律 DROP。
+//   但点存储时快捷指令的 %23 目标经常压根没送达 Preferences（冷启动被系统吞掉），
+//   只剩系统恢复的无标记存储页 —— 被 DROP 后就打不开：pid=91314/91315 直接没了下文，
+//   pid=91309 拖到 6.273s 才由窗口外 PASSTHRU 原样放行。用户原始状态（只装 QuickPrefs +
+//   SettingsRevamp、不装本插件）电池/存储本就能跳，只有 Tweaks 总页/下一级跳不了。
+//   根因：SpringBoard 侧意图捕获失效（intentHooks=18 但 SB INTENT 0 次），插件没有权威信号
+//   判断用户点的是电池还是存储，靠「有无 %23」猜必然顾此失彼 —— DROP 保电池就牺牲存储。
+//   本版回到最小干预：带 path 的页恢复原样放行（KEEP path target，v2.8.6 及以前的行为），
+//   让系统自己完成跳转；仅保留 v2.8.7 真正有效的 SKIP duplicate realtime 去重。
+//   代价：恢复 v2.8.6 的「点电池偶发跳存储」（41.log pid=91177），但保证常用目标都能打开。
+//   参考：QuickPrefs 开源实现（github.com/yur1xpp/QuickPrefs）用 [[UIApplication _openURL:]]
+//   打开 prefs:root=...&path=...，%23 来自系统对整串 URL 的百分号编码，非插件可依赖的稳定指纹。
 //
 // ===== v2.8.7：修「点电池跳到存储 / 同一目标跳两次」（41.log）=====
 //   41.log 决定性证据：整份日志 SB INTENT 出现 0 次、AUTO_OPEN intent=NO launch=NO —— SpringBoard
@@ -992,23 +1006,17 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                             return;
                         }
                     } else {
-                        // v2.8.7：修复「点 A 跳 B」。41.log pid=91177：裸 prefs: → AUTO_OPEN intent=NO
-                        // 后紧跟的 prefs:root=General&path=STORAGE_MGMT（小写、无 %23）是 iOS 状态恢复
-                        // 的上一页，不是本次目标；旧版无条件 KEEP → fire 存储 → 点电池却跳到存储。
-                        // 真实快捷指令目标唯一权威指纹仍是 %23（QPIsQuickPrefsTarget）；无标记一律 DROP，
-                        // 耐心等真正带 %23 的目标（如 pid=91202 的 General%23-85&path=STORAGE_MGMT%23-85）。
-                        // 唯一例外：确实抓到 SpringBoard 外部意图时（QPHasFreshIntent）才 KEEP。
-                        if (QPHasFreshIntent()) {
-                            QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
-                            QPConsumeIntent();
-                            keptNow = YES;
-                        } else {
-                            QPLog([NSString stringWithFormat:@"DROP path replay t=%.3f %@ (no %%23, no intent)",
-                                   elapsed, absStr]);
-                            QPLogStack(@"path-replay");
-                            if (!QPWindowHasRealTarget) QPStartupSeq++;
-                            return;
-                        }
+                        // v2.8.8：回退 v2.8.7 的 DROP。42.log 证实一刀切丢弃带 path 的页会误伤
+                        // 「点存储打不开」：pid=91313 带 %23 目标正常打开；pid=91309/91314/91315
+                        // 的 %23 目标根本没送达 Preferences，只有系统恢复的无标记存储页，v2.8.7
+                        // 把它 DROP 后进程直接没了下文（91309 拖到 6.273s 才 PASSTHRU）。
+                        // 用户装本插件前，电池/存储本就能正常跳（QuickPrefs 用私有 _openURL: 打开
+                        // prefs:root=...&path=...，系统原生即可处理），只有 Tweaks 总页/下一级跳不了。
+                        // 结论：对带 path 的页做最小干预——照原样当作目标放行，让系统完成跳转；
+                        // 只保留真正有效的 SKIP duplicate realtime 去重。
+                        QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
+                        if (QPHasFreshIntent()) QPConsumeIntent();
+                        keptNow = YES;
                     }
                 }
                 // v1.9.0：恢复页噪音统一拦截。真实目标的唯一指纹是「小写 prefs: + %23 数字标记」。
@@ -1207,7 +1215,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.7 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.8 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1259,7 +1267,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.7 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.8 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
