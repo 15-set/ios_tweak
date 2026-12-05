@@ -11,9 +11,10 @@
 //
 // 方案 A（本实现）：
 //   不触碰任何设置内部导航/路由的 push 逻辑。只在 SpringBoard 侧拦截 QuickPrefs
-//   发出的 `prefs:` 私有 URL：跳转前先关闭/杀掉 Preferences，短暂延时后，
-//   再用原始 -_openURL: 打开目标 URL，让 Preferences 冷启动、导航栈全新构建，
-//   从而规避两个插件修改后的导航栈冲突。
+//   发出的 `prefs:` 私有 URL：先弹出确认框由用户决定是否注销 Preferences，
+//   用户确认后才关闭 Preferences、短暂延时，再用原始 -_openURL: 打开目标 URL，
+//   让 Preferences 冷启动、导航栈全新构建，从而规避两个插件修改后的导航栈冲突。
+//   用户取消则直接放行原始跳转，不做任何进程操作。
 //
 // 注入点取舍（详见 README 说明）：
 //   * SpringBoard（本包采用）：跳转的发起方在这里，杀 Preferences 时不会误伤自身；
@@ -43,7 +44,7 @@ extern char **environ; // posix_spawn 需要
 // 开关保存的偏好域 / 键（与偏好设置 bundle 的 defaults/key 对应）
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
-// 杀进程后到重新打开 URL 之间的延时（秒）
+// 注销后到重新打开 URL 之间的延时（秒）
 #define QP_REOPEN_DELAY  0.45
 
 @interface UIApplication (QPSRPrivate)
@@ -167,6 +168,113 @@ static void QPKillPreferences(void) {
 static IMP QPOrigOpenURL = NULL;
 static BOOL QPInCompatOpen = NO;
 
+// 用原始 IMP 打开目标 URL（带递归保护）
+static void QPOpenOriginal(UIApplication *app, NSURL *target, NSString *abs, NSString *tag) {
+    @try {
+        if (QPOrigOpenURL) {
+            QPInCompatOpen = YES;
+            // 私有方法返回类型在不同 iOS 版本可能是 void/BOOL，按 void 调用最安全
+            ((void (*)(id, SEL, NSURL *))QPOrigOpenURL)(app, @selector(_openURL:), target);
+            QPInCompatOpen = NO;
+            QPLog([NSString stringWithFormat:@"%@ %@ done", tag, abs]);
+        } else {
+            // 极端兜底：IMP 未取到时走公开 API
+            if (@available(iOS 10.0, *)) {
+                [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:^(BOOL success) {
+                    QPLog([NSString stringWithFormat:@"%@(fallback) %@ result=%@", tag, abs, success ? @"YES" : @"NO"]);
+                }];
+            }
+        }
+    } @catch (NSException *e) {
+        QPInCompatOpen = NO;
+        QPLog([NSString stringWithFormat:@"%@ ERROR: %@", tag, e]);
+    }
+}
+
+// 承载确认框的临时 window（静态持有，避免释放；响应后立即回收）
+static UIWindow *QPAlertWindow = nil;
+static BOOL QPAlertVisible = NO;
+
+static void QPDismissAlert(void) {
+    QPAlertVisible = NO;
+    if (QPAlertWindow) {
+        QPAlertWindow.hidden = YES;
+        QPAlertWindow.rootViewController = nil;
+        QPAlertWindow = nil;
+    }
+}
+
+// 在 SpringBoard 上弹出确认框：用户点「注销并跳转」才关设置并冷启动目标页；
+// 点「取消」则直接放行原始跳转，不做任何进程操作。
+static void QPShowConfirm(UIApplication *app, NSURL *target, NSString *abs) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            // 已有弹窗在显示则忽略本次，防止 3D Touch 连点叠加多个弹窗
+            if (QPAlertVisible) {
+                QPLog(@"ALERT SKIP (already visible)");
+                return;
+            }
+
+            // SpringBoard 里没有常规的 presented view controller 链，
+            // 用独立 UIWindow 承载弹窗，层级置于 Alert 之上确保可见。
+            UIWindow *win = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+            win.windowLevel = UIWindowLevelAlert + 1;
+            win.backgroundColor = [UIColor clearColor];
+            UIViewController *root = [[UIViewController alloc] init];
+            root.view.backgroundColor = [UIColor clearColor];
+            win.rootViewController = root;
+            [win makeKeyAndVisible];
+            QPAlertWindow = win;
+            QPAlertVisible = YES;
+
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:@"QPSR 跳转兼容"
+                message:@"QuickPrefs 需要重开「设置」才能正确跳转到目标页，是否注销设置并继续？"
+                preferredStyle:UIAlertControllerStyleAlert];
+
+            UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消"
+                style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    QPDismissAlert();
+                    QPLog([NSString stringWithFormat:@"ALERT CANCEL %@ -> direct open", abs]);
+                    // 取消：不杀进程，直接走原始跳转
+                    QPOpenOriginal(app, target, abs, @"DIRECT");
+                }];
+
+            UIAlertAction *confirm = [UIAlertAction actionWithTitle:@"注销并跳转"
+                style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                    QPDismissAlert();
+                    QPLog([NSString stringWithFormat:@"ALERT CONFIRM %@ -> kill & reopen", abs]);
+                    // 确认：方案 A —— 关闭 Preferences，延时后冷启动目标页
+                    QPKillPreferences();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(QP_REOPEN_DELAY * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        QPOpenOriginal(app, target, abs, @"REOPEN");
+                    });
+                }];
+
+            [alert addAction:cancel];
+            [alert addAction:confirm];
+            [root presentViewController:alert animated:YES completion:^{
+                QPLog(@"ALERT SHOWN");
+            }];
+
+            // 兜底：30 秒无操作自动收起弹窗并放行，避免窗口残留影响桌面
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (QPAlertVisible) {
+                    QPLog(@"ALERT TIMEOUT -> dismiss (no jump)");
+                    QPDismissAlert();
+                }
+            });
+        } @catch (NSException *e) {
+            QPDismissAlert();
+            QPLog([NSString stringWithFormat:@"ALERT ERROR %@ -> direct open: %@", abs, e]);
+            // 弹窗失败时兜底放行，绝不影响用户跳转
+            QPOpenOriginal(app, target, abs, @"DIRECT(fallback)");
+        }
+    });
+}
+
 // ---------------- Hook SpringBoard 的 URL 打开 ----------------
 %hook UIApplication
 
@@ -182,35 +290,12 @@ static BOOL QPInCompatOpen = NO;
     NSString *abs = [url absoluteString] ?: @"-";
     QPLog([NSString stringWithFormat:@"INTERCEPT %@", abs]);
 
-    // 方案 A：跳转前先关闭 Preferences（失败也继续）
-    QPKillPreferences();
-
+    // 方案 A（改为用户确认）：弹确认框，由用户决定是否注销设置再跳转
     UIApplication *app = self;
     NSURL *target = [url copy];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(QP_REOPEN_DELAY * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        @try {
-            if (QPOrigOpenURL) {
-                QPInCompatOpen = YES;
-                // 私有方法返回类型在不同 iOS 版本可能是 void/BOOL，按 void 调用最安全
-                ((void (*)(id, SEL, NSURL *))QPOrigOpenURL)(app, @selector(_openURL:), target);
-                QPInCompatOpen = NO;
-                QPLog([NSString stringWithFormat:@"REOPEN %@ done", abs]);
-            } else {
-                // 极端兜底：IMP 未取到时走公开 API
-                if (@available(iOS 10.0, *)) {
-                    [[UIApplication sharedApplication] openURL:target options:@{} completionHandler:^(BOOL success) {
-                        QPLog([NSString stringWithFormat:@"REOPEN(fallback) %@ result=%@", abs, success ? @"YES" : @"NO"]);
-                    }];
-                }
-            }
-        } @catch (NSException *e) {
-            QPInCompatOpen = NO;
-            QPLog([NSString stringWithFormat:@"REOPEN ERROR: %@", e]);
-        }
-    });
+    QPShowConfirm(app, target, abs);
 
-    // 拦截本次，延时后由原始 IMP 真正打开
+    // 拦截本次，后续由用户选择：确认 → 延时重开；取消 → 直接放行
     return YES;
 }
 
