@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.3.0 修复冷启动只能跳一次：从 SpringBoard 记录外部 prefs 跳转意图，区分「手动打开设置自动重放」与真实跳转，无 path 的 Tweaks 目标也能正常放行，并在目标 URL 丢失时兜底跳转。保留 v1.2 深层 path、v1.1 存储页、1.5 秒提速与零干扰。开关可关闭日志。</string>
+			<string>v1.4.0 补齐外部跳转意图捕获：新增私有 _openURL: 及 LaunchServices 下游 hook，并在日志中输出 URLMETHOD 与调用栈 STACK，用于精准修复冷启跳 Tweaks。保留 v1.3 意图标记、v1.2 深层 path、v1.1 存储页与零干扰。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -135,6 +135,11 @@ jobs:
           grep -q "FIRE external fallback" "$SD"
           grep -q "QPSRCompat.intent" "$SD"
           grep -q "intentHooks" "$SD"
+          # v1.4.0：私有 _openURL: / LaunchServices 下游 hook + URLMETHOD/STACK 取证
+          grep -q "URLMETHOD" "$SD"
+          grep -q "STACK" "$SD"
+          grep -q "_openURL:options:" "$SD"
+          grep -q "openURL:options:error:" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

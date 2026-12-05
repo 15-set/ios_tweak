@@ -1,4 +1,17 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.3.0 · 外部跳转意图捕获）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.4.0 · 私有 _openURL: 意图捕获 + 栈取证）
+//
+// ===== QPSRCompat-19.log 暴露的 v1.3.0 盲区 =====
+//   `CTOR ... intentHooks=3` 说明 3 个公开 openURL hook 都装上了，但整份日志没有一条
+//   `SB INTENT`，所有 `INTENT load - fresh=NO`：QuickPrefs 从桌面/快捷菜单发起跳转走的
+//   不是 -[UIApplication openURL:] / -[LSApplicationWorkspace openURL:]，与其私有 hook
+//   惯例一致 —— 它用的是 -[UIApplication _openURL:]。因此标记永远为空，无 path 的
+//   `Prefs:root=Tweaks` 仍被 DROP（80625/80630），这就是「冷启 Tweaks 跳不了，而带 path
+//   的电池/存储照常能跳」。
+//   v1.4.0：SpringBoard 侧补 hook -_openURL:、-_openURL:options:、LSApplicationWorkspace
+//   -openURL:options:error: / -openURL:options:completionHandler:；并在 SB 启动时把
+//   UIApplication / LSApplicationWorkspace 上所有含 URL 的 selector 打到日志（URLMETHOD），
+//   用于确认真实入口。Preferences 侧对「裸 prefs: 后的无 path 目标」打调用栈（STACK），
+//   若下版仍无 SB INTENT，就能靠栈直接定位真实发起者，不再猜。
 //
 // ===== 历史回顾 =====
 //   v0.9.0：用 applicationState + 进程启动经过时长区分冷启点击与前台点击，冷启跳转可用。
@@ -66,6 +79,10 @@ static BOOL QPStartupFired = NO;         // 本次冷启动窗口是否已经真
 static IMP QPOrigSBOpenURL = NULL;
 static IMP QPOrigSBOpenURLOptions = NULL;
 static IMP QPOrigWSOpenURL = NULL;
+static IMP QPOrigSBPrivateOpenURL = NULL;
+static IMP QPOrigSBPrivateOpenURLOptions = NULL;
+static IMP QPOrigWSURLOptionsError = NULL;
+static IMP QPOrigWSURLOptionsCompletion = NULL;
 static NSURL *QPExternalIntentURL = nil;
 static CFAbsoluteTime QPExternalIntentTime = 0;
 
@@ -213,6 +230,62 @@ static BOOL QPHookWSOpenURL(id self, SEL _cmd, NSURL *url) {
     return NO;
 }
 
+// QuickPrefs 惯例：私有 -_openURL: 才是它真正用的发起口（19.log 证明公开 openURL: 拦不到）
+static BOOL QPHookSBPrivateOpenURL(id self, SEL _cmd, NSURL *url) {
+    QPSBRecordIntent(url);
+    if (QPOrigSBPrivateOpenURL) {
+        return ((BOOL (*)(id, SEL, NSURL *))QPOrigSBPrivateOpenURL)(self, _cmd, url);
+    }
+    return NO;
+}
+
+static BOOL QPHookSBPrivateOpenURLOptions(id self, SEL _cmd, NSURL *url, NSDictionary *options) {
+    QPSBRecordIntent(url);
+    if (QPOrigSBPrivateOpenURLOptions) {
+        return ((BOOL (*)(id, SEL, NSURL *, NSDictionary *))QPOrigSBPrivateOpenURLOptions)(
+            self, _cmd, url, options);
+    }
+    return NO;
+}
+
+static BOOL QPHookWSURLOptionsError(id self, SEL _cmd, NSURL *url, NSDictionary *options, void *error) {
+    QPSBRecordIntent(url);
+    if (QPOrigWSURLOptionsError) {
+        return ((BOOL (*)(id, SEL, NSURL *, NSDictionary *, void *))QPOrigWSURLOptionsError)(
+            self, _cmd, url, options, error);
+    }
+    return NO;
+}
+
+static BOOL QPHookWSURLOptionsCompletion(id self, SEL _cmd, NSURL *url, NSDictionary *options, id completion) {
+    QPSBRecordIntent(url);
+    if (QPOrigWSURLOptionsCompletion) {
+        return ((BOOL (*)(id, SEL, NSURL *, NSDictionary *, id))QPOrigWSURLOptionsCompletion)(
+            self, _cmd, url, options, completion);
+    }
+    return NO;
+}
+
+// 把类上所有含 URL 的 selector 打出来，确认真实发起口（只在 SpringBoard 启动时一次）
+static void QPLogURLSelectors(Class cls, NSString *label) {
+    if (!cls) return;
+    @autoreleasepool {
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(cls, &n);
+        if (!ms) return;
+        NSMutableArray *names = [NSMutableArray array];
+        for (unsigned int i = 0; i < n && [names count] < 40; i++) {
+            NSString *nm = NSStringFromSelector(method_getName(ms[i]));
+            if (nm && [[nm lowercaseString] rangeOfString:@"url"].location != NSNotFound) {
+                [names addObject:nm];
+            }
+        }
+        free(ms);
+        QPLog([NSString stringWithFormat:@"URLMETHOD %@ %@", label,
+               [names count] ? [names componentsJoinedByString:@","] : @"-"]);
+    }
+}
+
 // ---------------- Preferences 侧：读取/消费外部跳转意图 ----------------
 static void QPLoadIntent(void) {
     @autoreleasepool {
@@ -250,6 +323,20 @@ static void QPConsumeIntent(void) {
     @try {
         [@"" writeToFile:QP_INTENT_PATH atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     } @catch (NSException *e) { }
+}
+
+// 对「裸 prefs: 后的无 path 目标」打调用栈：若 SpringBoard 侧仍抓不到意图，
+// 栈里会直接指出是谁在调 processURL:，下一版即可精确 hook，不再靠猜。
+static void QPLogStack(NSString *tag) {
+    @autoreleasepool {
+        NSArray *syms = [NSThread callStackSymbols];
+        NSUInteger total = [syms count];
+        NSUInteger max = total < 12 ? total : 12;
+        for (NSUInteger i = 2; i < max; i++) {
+            QPLog([NSString stringWithFormat:@"STACK %@ [%lu] %@", tag,
+                   (unsigned long)i, [syms objectAtIndex:i]]);
+        }
+    }
 }
 
 // ---------------- Hook（MSHookMessageEx：保留原始 IMP 以便延迟调用）----------------
@@ -346,6 +433,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                             QPConsumeIntent();
                         } else {
                             QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
+                            QPLogStack(@"ambiguous-no-path");
                             QPStartupSeq++;   // 作废更早的 hold
                             return;
                         }
@@ -413,7 +501,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 }
             }
             QPLoadIntent();
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.3.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.4.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
             // SpringBoard：只记录外部 prefs: 意图，不改跳转行为
@@ -430,6 +518,17 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(app, s2, (IMP)QPHookSBOpenURLOptions, (IMP *)&QPOrigSBOpenURLOptions);
                     hooks++;
                 }
+                // QuickPrefs 实际走私有 _openURL:（19.log 证明公开 openURL: 零命中）
+                SEL s4 = @selector(_openURL:);
+                if (class_getInstanceMethod(app, s4)) {
+                    MSHookMessageEx(app, s4, (IMP)QPHookSBPrivateOpenURL, (IMP *)&QPOrigSBPrivateOpenURL);
+                    hooks++;
+                }
+                SEL s5 = @selector(_openURL:options:);
+                if (class_getInstanceMethod(app, s5)) {
+                    MSHookMessageEx(app, s5, (IMP)QPHookSBPrivateOpenURLOptions, (IMP *)&QPOrigSBPrivateOpenURLOptions);
+                    hooks++;
+                }
             }
             Class ws = objc_getClass("LSApplicationWorkspace");
             if (ws) {
@@ -438,8 +537,20 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(ws, s3, (IMP)QPHookWSOpenURL, (IMP *)&QPOrigWSOpenURL);
                     hooks++;
                 }
+                SEL s6 = @selector(openURL:options:error:);
+                if (class_getInstanceMethod(ws, s6)) {
+                    MSHookMessageEx(ws, s6, (IMP)QPHookWSURLOptionsError, (IMP *)&QPOrigWSURLOptionsError);
+                    hooks++;
+                }
+                SEL s7 = @selector(openURL:options:completionHandler:);
+                if (class_getInstanceMethod(ws, s7)) {
+                    MSHookMessageEx(ws, s7, (IMP)QPHookWSURLOptionsCompletion, (IMP *)&QPOrigWSURLOptionsCompletion);
+                    hooks++;
+                }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.3.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLogURLSelectors(app, @"UIApplication");
+            QPLogURLSelectors(ws, @"LSApplicationWorkspace");
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.4.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

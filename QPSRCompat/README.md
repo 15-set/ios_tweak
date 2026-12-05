@@ -43,6 +43,19 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.4.0）：补齐外部跳转意图的捕获口。QPSRCompat-19.log 里 `intentHooks=3` 说明
+> v1.3.0 的三个公开 `openURL` hook 都装上了，但整份日志没有一条 `SB INTENT`，所有
+> `INTENT load - fresh=NO` —— QuickPrefs 发起跳转走的不是公开 `openURL:`，而是私有
+> `-[UIApplication _openURL:]` 及其下游 LaunchServices。结果无 path 的 `Prefs:root=Tweaks`
+> 仍被 DROP（80625/80630），带 path 的电池/存储照常放行，正好对应「冷启 Tweaks 跳不了，
+> 其他俩能跳」。
+> 本版在 SpringBoard 增加 `-_openURL:`、`-_openURL:options:`、
+> `LSApplicationWorkspace -openURL:options:error:` / `-openURL:options:completionHandler:`
+> 的 hook；启动时把 UIApplication / LSApplicationWorkspace 上所有含 URL 的 selector
+> 打成 `URLMETHOD` 日志；Preferences 侧对「裸 prefs: 后的无 path 目标」打 `STACK` 调用栈。
+> 若下一版仍无 `SB INTENT`，就能凭 `STACK` 直接定位真实发起者，不再盲猜。v1.3.0 的意图标记
+> 判定与 `FIRE external fallback` 兜底全部保留。
+>
 > 变更（v1.3.0）：修复「冷启动只能跳一次，第二次只到一级设置菜单」。QPSRCompat-18.log
 > 里失败进程（pid=80059/80060）都是裸 `prefs:` 开头，后面只有无 path 的 `Prefs:root=Tweaks`，
 > 被 v1.1 的「无 path 一律 DROP」当成自动重放丢掉；而这与「手动点设置图标后 QuickPrefs
