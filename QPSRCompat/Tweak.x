@@ -1,4 +1,19 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.7.0 · 真实跳转全程短延迟）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.8.0 · 真实目标优先 + 同步放行）
+//
+// ===== QPSRCompat-23.log 暴露的两个失效机制（v1.8.0）=====
+//   A. 窗口内：真实目标总被状态恢复页 supersede。
+//      pid=82059 prefs:root=BATTERY_USAGE%23-85 (hold seq=1) → Prefs:root=Tweaks (hold seq=2)
+//                → fire seq=2 Tweaks，真实目标被 superseded；
+//      82067/82068/82070 同样：目标存储/Tweaks/电池，实际 fire 的却是另一页面。
+//      只有恢复页恰好等于目标页时才看着成功 —— 这就是「有时候失效」。
+//      大写 Prefs: 是 iOS 状态恢复的上一页，紧跟真实目标 1ms 到达。v1.8：窗口内一旦
+//      捕获小写真实目标，大写恢复页直接 SKIP replay，不参与「最后一条胜出」。
+//   B. 窗口外：dispatch_after 在频繁杀后台时根本不执行。
+//      23.log 有 4 次 DELAY real hold，仅 1 次 fire；失败的三次后面紧跟新进程 CTOR
+//      （进程活不到 0.45s block 到期，主队列 delay 没机会跑）。
+//      v1.8：窗口外真实跳转改为同步立即放行（REALTIME fire），URL 立刻送出不依赖 runloop；
+//      紧随的大写恢复页用 QPLastRealJump 时间戳在 0.5s 内抑制（SKIP replay-after-real）。
+//   窗口内的 delay 保留（冷启那一刻进程稳定，Revamp 注入需要时间）。
 //
 // ===== QPSRCompat-22.log 的决定性证据（v1.7.0）=====
 //   成功样本全部是「带 %23 数字标记的真实目标」在冷启窗口内 hold→fire：
@@ -123,6 +138,8 @@ static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
 static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条 / 用于取消旧 hold
 static unsigned long QPRealSeq = 0;      // v1.7 窗口外真实跳转序号：连续跳转只放最后一次
+static BOOL QPWindowHasRealTarget = NO;  // v1.8 冷启窗口内已捕获小写 prefs 真实目标
+static CFAbsoluteTime QPLastRealJump = 0;// v1.8 上次「窗口外真实跳转」同步放行的时间
 static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 可能是手动打开设置
 static BOOL QPStartupFired = NO;         // 本次冷启动窗口是否已经真正 fire 过目标（兜底去重）
 
@@ -676,6 +693,20 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                         if (QPHasFreshIntent()) QPConsumeIntent();
                     }
                 }
+                // v1.8：大写 Prefs: 是 iOS 状态恢复的「上一页」噪音，紧跟在真实目标之后
+                //       （23.log：prefs:root=BATTERY_USAGE%23-85 → Prefs:root=Tweaks）。
+                //       一旦窗口内已捕获小写真实目标，大写恢复页绝不能参与「最后一条胜出」
+                //       竞争，否则会把真实目标 supersede 掉、跳回旧页面 —— 这就是「有时失效」。
+                //       大写且无真实目标时仍照原逻辑 hold/fire（保留手动打开设置后恢复）。
+                if (!QPIsRealExternalJump(url) && QPWindowHasRealTarget) {
+                    QPLog([NSString stringWithFormat:@"SKIP replay t=%.3f %@ (real target kept)",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                    return;
+                }
+                if (QPIsRealExternalJump(url)) {
+                    QPWindowHasRealTarget = YES;
+                }
+
                 // 真正的点击跳转：Revamp 尚未注入完成，延迟到窗口末尾；多条只放最后一条
                 unsigned long mySeq = ++QPStartupSeq;
                 NSURL *held = [use copy];
@@ -702,43 +733,38 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 return;
             }
 
-            // 2b. v1.7：窗口外的「真实外部跳转」（小写 prefs: + body）也要短延迟。
-            //     进程存活 >1.5s 时，Revamp 面板重组 / 状态恢复仍会用一级菜单覆盖目标页，
-            //     零延迟放行必然失败（22.log 的 t=3.628/4.515/7.381/36.570 全部如此）。
-            //     用独立 QPRealSeq 保证连续跳转只放最后一次；大写 Prefs: 内部重放不走这里。
+            // 2b. v1.8：窗口外的「真实外部跳转」（小写 prefs: + body）同步立即放行。
+            //     v1.7 用 dispatch_after 0.45s，但 23.log 显示 4 次 hold 只 fire 1 次 ——
+            //     其余三次后面紧跟新进程 CTOR（1764→1766、1814→1816、1915→1917），
+            //     即用户频繁杀后台时进程活不到 block 执行，主队列 delay 根本没机会跑。
+            //     改为同步调用 orig，URL 立刻送出，不再依赖 runloop；紧随其后的大写
+            //     状态恢复页由 QPLastRealJump 时间戳在分支3抑制，防止覆盖目标页。
             if (!inStartup && QPIsRealExternalJump(url)) {
-                // 先作废可能残留的冷启动 hold
                 if (QPStartupSeq > 0) {
                     QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
                     QPStartupSeq++;
+                    QPRealSeq++;
                 }
-                unsigned long mySeq = ++QPRealSeq;
-                NSURL *held = [use copy];
-                id heldCompletion = [completion copy];
-                BOOL heldAnim = animated, heldSearch = fromSearch;
-                double wait = 0.45;
-                QPLog([NSString stringWithFormat:@"DELAY real hold seq=%lu t=%.3f %@",
-                       mySeq, elapsed, [held absoluteString] ?: @"-"]);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    @autoreleasepool {
-                        if (mySeq != QPRealSeq) {
-                            QPLog([NSString stringWithFormat:@"DELAY real superseded seq=%lu %@",
-                                   mySeq, [held absoluteString] ?: @"-"]);
-                            return;
-                        }
-                        QPLog([NSString stringWithFormat:@"DELAY real fire seq=%lu %@",
-                               mySeq, [held absoluteString] ?: @"-"]);
-                        if (QPOrigProcessURL) {
-                            ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
-                                self, _cmd, held, heldAnim, heldSearch, heldCompletion);
-                        }
-                    }
-                });
+                QPLastRealJump = CFAbsoluteTimeGetCurrent();
+                QPRealSeq++;
+                QPLog([NSString stringWithFormat:@"REALTIME fire seq=%lu t=%.3f %@",
+                       QPRealSeq, elapsed, [use absoluteString] ?: @"-"]);
+                if (QPOrigProcessURL) {
+                    ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
+                        self, _cmd, use, animated, fromSearch, completion);
+                }
                 return;
             }
 
             // 3. 前台 / 进程稳定 → 立即放行，零延迟
+            // v1.8：窗口外真实跳转刚放行后 0.5s 内的大写 Prefs: 是 iOS 状态恢复页，
+            //       直接跳过，避免把刚跳到的目标页顶回旧页（23.log 机制 B）。
+            if (!QPIsRealExternalJump(url) && QPLastRealJump > 0 &&
+                (CFAbsoluteTimeGetCurrent() - QPLastRealJump) < 0.5) {
+                QPLog([NSString stringWithFormat:@"SKIP replay-after-real t=%.3f %@",
+                       elapsed, [url absoluteString] ?: @"-"]);
+                return;
+            }
             //    有未 fire 的 hold 时递增 seq 让它 superseded，杜绝「点完后又自己跳」
             if (QPStartupSeq > 0) {
                 QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
@@ -765,6 +791,8 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
         QPProcStart = CFAbsoluteTimeGetCurrent();
         QPStartupSeq = 0;
         QPRealSeq = 0;
+        QPWindowHasRealTarget = NO;
+        QPLastRealJump = 0;
         QPAutoOpen = NO;
         QPStartupFired = NO;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
@@ -790,7 +818,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.7.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.8.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -842,7 +870,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.7.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.8.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

@@ -43,6 +43,19 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.8.0）：修复「还是有时候失效」。QPSRCompat-23.log 暴露两个机制：
+>
+> **① 窗口内真实目标被状态恢复页覆盖**：`prefs:root=BATTERY_USAGE%23-85` 先 hold(seq=1)，
+> 1ms 后大写 `Prefs:root=Tweaks`（iOS 恢复的上一页）hold(seq=2)，"最后一条胜出"结果 fire 了
+> Tweaks。82059/82067/82068/82070 全部跳错页，只有恢复页恰等于目标页时才看着成功。
+> 本版窗口内一旦捕获小写真实目标，后续大写 `Prefs:` 直接 `SKIP replay`，不参与竞争。
+>
+> **② 窗口外 delay 在频繁杀后台时不执行**：23.log 有 4 次 `DELAY real hold`，仅 1 次 fire，
+> 失败三次后面紧跟新进程 CTOR（进程活不到 0.45s block 到期）。本版窗口外真实跳转改为
+> 同步立即放行（`REALTIME fire`），URL 不依赖 runloop 立刻送出；紧随的大写恢复页用
+> `QPLastRealJump` 时间戳在 0.5s 内 `SKIP replay-after-real` 抑制。窗口内 delay 保留供
+> Revamp 注入。v1.2 深层 path、v1.1 存储页、DROP auto-replay、零干扰基线全部保留。
+>
 > 变更（v1.7.0）：修复「跳转一频繁就不行」。QPSRCompat-22.log 的决定性证据：成败分界
 > 不是「是不是冷启动」，而是**有没有延迟** —— 冷启窗口内（t<1.5s）的
 > `prefs:root=Tweaks%23-85` 走 `DELAY hold → fire` 全部成功；同类真实目标落在窗口外
