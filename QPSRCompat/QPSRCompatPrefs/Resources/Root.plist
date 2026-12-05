@@ -11,6 +11,8 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>解决 QuickPrefs 与 SettingsRevamp 在设置里的跳转冲突</string>
+			<key>footerText</key>
+			<string>开启后：QuickPrefs 跳转设置页前会弹出确认框，由你决定是否注销设置并重新打开目标页，避开导航栈冲突；点「取消」则直接跳转。关闭则恢复两插件原始行为。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -23,12 +25,6 @@
 			<string>启用跳转兼容</string>
 			<key>default</key>
 			<true/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSStaticTextCell</string>
-			<key>label</key>
-			<string>开启后：QuickPrefs 跳转设置页前会弹出确认框，由你决定是否注销设置并重新打开目标页，避开导航栈冲突；点「取消」则直接跳转。关闭则恢复两插件原始行为。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
