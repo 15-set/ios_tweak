@@ -164,6 +164,9 @@ jobs:
           # v2.1.0：大写系统目标页（Prefs:root=BATTERY_USAGE 等）放行，修复点电池没反应
           # （QPIsUpperSystemTarget 是 C 静态函数名编译后会被 strip，只 grep 日志字面量）
           grep -q "KEEP upper system target" "$SD"
+          # v2.2.0：大写 Prefs:root=Tweaks 放行（修复杀后台点 Tweaks 卡一级菜单）
+          #         专属日志字面量，编译后留在字符串表，grep 确认分支存在
+          grep -q "KEEP upper Tweaks target" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

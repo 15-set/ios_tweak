@@ -1,4 +1,18 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.1.0 · 大写系统目标页放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.2.0 · 大写 Tweaks 目标页放行）
+//
+// ===== QPSRCompat-27.log 的回归（v2.2.0）=====
+//   杀后台后点快捷指令跳「Tweaks 插件页」仍卡一级菜单：
+//     pid=85372/85377/85382/85385/85393/85394：
+//       prefs: → AUTO_OPEN intent=NO → Prefs:root=Tweaks → DROP auto-replay → 停在一级菜单，
+//       4~7s 后用户手动点进 Tweaks 才 PASSTHRU。
+//   v2.1 的 QPIsUpperSystemTarget 明确排除 root=Tweaks（当时当成 Revamp 手动开设置的自动重放
+//   噪音），结果把最常用的插件页目标一刀切 DROP。27.log 证明「裸 prefs: + 大写 Prefs:root=Tweaks」
+//   在「杀后台点快捷指令」和「手动开设置自动重放」两条路径上完全相同，intent=NO /
+//   delegateHooks=0/0 已无第三方信号可用，只能放行。
+//   v2.2：QPIsUpperSystemTarget 不再排除 Tweaks —— 大写 Prefs:root=Tweaks 视为真实目标，
+//   KEEP upper Tweaks target → DELAY hold/fire，杀后台后可直接落到插件页。
+//   代价：手动开设置时若 Revamp 重放 Tweaks 也会跟随（通常只是恢复到上次所在页面，与 iOS
+//   状态恢复一致）。构建校验 grep 日志字面量 KEEP upper Tweaks target 确认分支存在。
 //
 // ===== QPSRCompat-26.log 的回归（v2.1.0）=====
 //   点电池快捷指令发的是【大写系统页】Prefs:root=BATTERY_USAGE（无 %23、无 path）：
@@ -287,11 +301,14 @@ static BOOL QPIsQuickPrefsTarget(NSURL *url) {
     return (c >= '0' && c <= '9');             // %23 后必须紧跟数字标记
 }
 
-// v2.1.0：大写 Prefs:root=<具体系统 pane> 是真实跳转目标（如电池快捷指令的
-// Prefs:root=BATTERY_USAGE），不是自动重放噪音。v1.9 只认小写 %23 指纹，把这类
-// 大写系统页一刀切 DROP，导致「点电池什么也不跳 / 卡一级菜单」。
-// 区分：大写 Prefs:root=Tweaks 是 Revamp 手动开设置时的自动重放根页，必须继续 DROP；
-// 其余带具体 root 值的大写系统页视为真实目标放行。
+// v2.2.0：大写 Prefs:root=<具体 pane> 是真实跳转目标（电池 BATTERY_USAGE / 插件页 Tweaks 等），
+// 不是自动重放噪音。v1.9 只认小写 %23 指纹，把这类大写页一刀切 DROP，导致「点电池什么也不跳 /
+// 卡一级菜单」；v2.1 放行系统页但仍把 Tweaks 当噪音 DROP，27.log 证明杀后台跳 Tweaks 同样卡一级。
+// 现只要带具体 root 值（大写 Prefs: 或 Preferences:）一律视为真实目标放行：
+//   · root=BATTERY_USAGE  —— 电池快捷指令目标
+//   · root=Tweaks         —— 插件页快捷指令目标（v2.2 起放行）
+//   · root=General&path=… —— 存储等带 path 的目标（本就由 path 分支 KEEP）
+// 仅裸大写 Prefs:（无 root= body）仍不匹配，保持 SKIP_BARE 处理。
 static BOOL QPIsUpperSystemTarget(NSURL *url) {
     if (!url) return NO;
     NSString *scheme = [url scheme] ?: @"";
@@ -307,9 +324,16 @@ static BOOL QPIsUpperSystemTarget(NSURL *url) {
     NSRange amp = [root rangeOfString:@"&"];
     if (amp.location != NSNotFound) root = [root substringToIndex:amp.location];
     if (root.length == 0) return NO;
-    // root=Tweaks 是 Revamp 自动重放噪音，不是跳转目标
-    if ([root caseInsensitiveCompare:@"Tweaks"] == NSOrderedSame) return NO;
     return YES;
+}
+
+// v2.2.0：区分日志字面量 —— 大写 Tweaks 放行单独打 KEEP upper Tweaks target，
+// 便于构建校验和日志直接确认该分支生效（其余系统页仍是 KEEP upper system target）。
+static BOOL QPIsUpperTweaks(NSURL *url) {
+    if (!QPIsUpperSystemTarget(url)) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    NSRange r = [abs rangeOfString:@"root=Tweaks" options:NSCaseInsensitiveSearch];
+    return r.location != NSNotFound;
 }
 
 static NSURL *QPStripHashSuffix(NSURL *url) {
@@ -750,10 +774,15 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                                    QPExternalIntentURL ? [QPExternalIntentURL absoluteString] : @"-"]);
                             QPConsumeIntent();
                         } else if (QPIsUpperSystemTarget(url)) {
-                            // v2.1：大写 Prefs:root=<系统 pane>（如 BATTERY_USAGE）是电池等
-                            // 快捷指令的真实目标，不是自动重放。放行并锁定，走下面的 DELAY hold/fire。
-                            QPLog([NSString stringWithFormat:@"KEEP upper system target t=%.3f %@",
-                                   elapsed, absStr]);
+                            // v2.2：大写 Prefs:root=<pane> 是快捷指令真实目标（电池 / Tweaks 插件页），
+                            // 不是自动重放。放行并锁定，走下面的 DELAY hold/fire。
+                            if (QPIsUpperTweaks(url)) {
+                                QPLog([NSString stringWithFormat:@"KEEP upper Tweaks target t=%.3f %@",
+                                       elapsed, absStr]);
+                            } else {
+                                QPLog([NSString stringWithFormat:@"KEEP upper system target t=%.3f %@",
+                                       elapsed, absStr]);
+                            }
                             QPWindowHasRealTarget = YES;
                         } else {
                             QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
@@ -907,7 +936,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.1.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.2.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -959,7 +988,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.1.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.2.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
