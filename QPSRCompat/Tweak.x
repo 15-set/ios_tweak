@@ -344,23 +344,27 @@ static BOOL QPHookGenericURL(id self, SEL _cmd, NSURL *url, ...) {
 }
 
 static int QPInstallURLHooks(Class cls, NSString *label) {
-    static SEL sels[] = {
-        @selector(openURL:withCompletionHandler:),
-        @selector(_openURL:options:openApplicationEndpoint:completionHandler:),
-        @selector(_openURL:originatingView:options:completionHandler:),
-        @selector(_openURL:originatingView:completionHandler:),
-        @selector(_applicationOpenURL:payload:),
-        @selector(_px_navigateToURL:completionHandler:),
-        @selector(applicationOpenURL:),
-        @selector(openURL:withOptions:),
-        @selector(openURL:withOptions:error:),
-        @selector(openURL:configuration:completionHandler:),
-        @selector(_sf_openURL:withOptions:completionHandler:),
-        @selector(_sf_openURL:inApplication:withOptions:completionHandler:),
-        @selector(openSensitiveURL:withOptions:),
-        @selector(openSensitiveURL:withOptions:error:),
-    };
+    // SEL 在本工具链不是编译期常量，必须在函数体内赋值
+    static SEL sels[14];
     static int argcList[] = { 1, 3, 3, 2, 1, 1, 0, 1, 2, 2, 2, 3, 1, 2 };
+    static BOOL selsReady = NO;
+    if (!selsReady) {
+        sels[0]  = @selector(openURL:withCompletionHandler:);
+        sels[1]  = @selector(_openURL:options:openApplicationEndpoint:completionHandler:);
+        sels[2]  = @selector(_openURL:originatingView:options:completionHandler:);
+        sels[3]  = @selector(_openURL:originatingView:completionHandler:);
+        sels[4]  = @selector(_applicationOpenURL:payload:);
+        sels[5]  = @selector(_px_navigateToURL:completionHandler:);
+        sels[6]  = @selector(applicationOpenURL:);
+        sels[7]  = @selector(openURL:withOptions:);
+        sels[8]  = @selector(openURL:withOptions:error:);
+        sels[9]  = @selector(openURL:configuration:completionHandler:);
+        sels[10] = @selector(_sf_openURL:withOptions:completionHandler:);
+        sels[11] = @selector(_sf_openURL:inApplication:withOptions:completionHandler:);
+        sels[12] = @selector(openSensitiveURL:withOptions:);
+        sels[13] = @selector(openSensitiveURL:withOptions:error:);
+        selsReady = YES;
+    }
     int n = 0;
     if (!cls) return 0;
     for (NSUInteger i = 0; i < sizeof(sels) / sizeof(sels[0]); i++) {
