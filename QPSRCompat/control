@@ -1,17 +1,17 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.5.0
+Version: 0.6.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
  经真机日志证实「注销重启设置」方案无效且会导致反复强杀闪退，本补丁零干扰运行：
  不杀进程、不弹窗，两个插件行为与未安装时基本一致。
- v0.5.0 修复真因：日志证实同一个 prefs:root=Tweaks 在进程刚启动时卡一级页、
- 进电池页首次闪退，在进程稳定时却正常 —— 根因是启动瞬间 SettingsRevamp 尚未完成
- specifier 注入/收纳，此时 URL 到达会定位失败甚至崩溃。本版对进程启动后 3 秒内的
- prefs: URL 延迟放行，等 Revamp 就绪再跳转；稳定期 URL 立即放行零延迟。
- 同时把 %23 失效后缀清理扩展到 root 与 path 全部参数。
- 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / ROUTE / REWRITE / DELAY 前缀），可在偏好设置中关闭。
+ v0.6.0 修复杀后台后第一次跳转落到系统页（设置首页/电池页）的问题：日志证实
+ QuickPrefs 冷启动会一次性重放一批历史 URL，v0.5.0 把它们全部延迟到同一时刻放行，
+ 互相覆盖，最后一条 BATTERY_USAGE 生效 → 落到电池页。本版冷启动窗口内只放行
+ 第一个 URL（用户真正点的目标，延迟到 Revamp 就绪后 fire），其余重放噪音丢弃；
+ 进程稳定后所有 URL 立即放行零延迟。%23 失效后缀清理覆盖 root 与 path 全部参数。
+ 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / ROUTE / REWRITE / DELAY / DROP 前缀），可在偏好设置中关闭。
  注意：私有 URL 属私有 API，苹果调整路由后可能失效。
 Maintainer: King
 Author: King

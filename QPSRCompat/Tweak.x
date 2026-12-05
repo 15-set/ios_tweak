@@ -1,30 +1,33 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.5.0 · 启动期延迟放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.6.0 · 冷启动去重放行）
 //
-// ===== 真机日志定位到的真正根因（QPSRCompat-9.log，v0.4.0 段 487-498 行）=====
-//   * 同一个 URL `Prefs:root=Tweaks`，结果却不同：
-//       - 491 行 CTOR 新进程(pid=71366) 紧接 492 电池 / 493,494 Tweaks 立刻跳转 → 卡一级页，
-//         497 行又冒出一个新 CTOR(pid=71369) = Preferences 崩了重启；
-//       - 对比 v0.3.0 日志：392 行 Tweaks 卡一级页时，前一行 390 也是 Preferences 刚重启；
-//         而 179/442 行 Tweaks 成功进 TweakController 时，进程都是稳定的。
-//   * 电池页同理：进程刚启动就跳 → 首次闪退，重启后再跳就好（用户实测「第一次闪退，后面就好了」）。
-//   => 根因不是 URL 文本本身，而是【进程刚启动、SettingsRevamp 还没完成 specifier 注入/收纳】，
-//      此时 prefs: URL 到达，系统拿不到重组后的页面 ID → 卡一级页，甚至页面加载时崩溃。
-//      等 Revamp 就绪（启动后约 2-3 秒）再放行，URL 才能正确落位。
+// ===== 真机日志定位（QPSRCompat-10.log v0.5.0 段 499-534 行）=====
+//   v0.5.0 的延迟放行消除了闪退，但杀后台后第一次跳转仍落到系统页（设置首页/电池页），
+//   第二次点才正常。看日志：
+//     503 REWRITE Tweaks%23704 -> Tweaks      startup=0.07   ← 用户真正点的 Tweaks（第一个）
+//     504 DELAY 0.07s hold prefs:root=Tweaks
+//     505 ROUTE General&path=STORAGE_MGMT     startup=0.07   ← 冷启动重放噪音
+//     506 DELAY 0.07s hold General
+//     507 ROUTE Prefs:root=BATTERY_USAGE      startup=2.71   ← 冷启动重放噪音
+//     508 DELAY 2.71s hold BATTERY_USAGE
+//     509/510/511 DELAY fire 三条【几乎同时】放行 → 系统连续处理三次跳转，
+//          最后一条 BATTERY_USAGE 覆盖前面 → 落到电池页（用户看到的"系统级页面"）。
+//     512 ROUTE Prefs:root=Tweaks startup=5.26 → 第二次单点、单 URL、立即放行 → 正常。
+//     523+ 全部 ROUTE 立即放行 → 不杀后台就一直正常。
+//   => 3 秒时 Revamp 已就绪（否则系统跳不到电池页），问题不是时机，而是【重放的多个 URL
+//      被一起放行、互相覆盖】。QuickPrefs 冷启动会一次性重放一批历史 URL，第一个才是用户真正点的。
 //
-// ===== v0.5.0 修复 =====
-//   1) 启动期延迟放行：Preferences 进程启动后 STARTUP_WINDOW 秒内收到的 prefs: URL，
-//      不立即调用原始 processURL:，而是 dispatch_after 到窗口末尾再调用（保留全部参数与
-//      completion），让 Revamp 先完成注入。稳定期的 URL 立即放行，零延迟。
-//   2) %23 后缀清理改为全量：root 与 path 里的 %23 失效后缀都剥离（v0.4.0 只清了 root）。
-//      零干扰基线延续：不杀进程、不弹窗、不 hook viewDidAppear / 不遍历 specifier。
+// ===== v0.6.0 修复 =====
+//   冷启动窗口内【只放行第一个 prefs: URL】（延迟到窗口末尾 fire，等 Revamp 就绪），
+//   其余重放噪音 URL 全部丢弃（DROP，不 fire、不 %orig），避免互相覆盖。
+//   窗口结束、进程稳定后：所有 URL 立即 %orig 放行（与不装补丁一致）。
+//   这样杀后台后第一遍就能直接跳到用户点的目标页，不再落到设置首页/电池页。
 //
-// 实现说明：延迟后要再调用系统原始实现，Logos 的 %orig 只能同步调用，故本版改用
-//   MSHookMessageEx 手动 hook 并把原始 IMP 保存到 QPOrigProcessURL，延迟到期后直接调用该 IMP。
-//   仍需 Theos/Logos 工程编译（%ctor + substrate），兼容 ElleKit / RootHide。
+//   继承 v0.5.0：%23 失效后缀全量剥离（root + path）；启动期延迟用 MSHookMessageEx
+//   保存 orig IMP 实现；零干扰基线（不杀进程、不弹窗、不 hook viewDidAppear、不闪退）。
 //
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）；关闭则连延迟、日志、重写都不做。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
-//   前缀：CTOR / ROUTE / REWRITE / DELAY(hold) / DELAY fire。
+//   前缀：CTOR / ROUTE / REWRITE / DELAY(hold) / DELAY fire / DROP。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -37,11 +40,12 @@
 #define QP_SB_BUNDLE     @"com.apple.springboard"
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
-#define QP_STARTUP_WINDOW 3.0   // 进程启动后这段时间内到达的 prefs: URL 延迟到窗口末尾放行
+#define QP_STARTUP_WINDOW 3.0   // 进程启动后这段时间内到达的 prefs: URL 参与冷启动去重
 
 static BOOL QPIsPrefs = NO;
 static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
+static BOOL QPStartupConsumed = NO;  // 冷启动窗口内是否已消费（放行）了第一个 URL
 
 @interface PSURLManager : NSObject
 + (instancetype)sharedManager;
@@ -115,7 +119,6 @@ static BOOL QPIsPrefsURL(NSURL *url) {
 }
 
 // 把 URL 里【所有】%23 及其后的失效后缀（#572 / #-85 这类）整段删掉，直到下一个 & 或结尾。
-// root 与 path 都会处理（v0.4.0 只处理了第一个 %23，漏掉 path 里的）。
 //   prefs:root=Tweaks%23572&path=X%23-85 -> prefs:root=Tweaks&path=X
 static NSURL *QPStripHashSuffix(NSURL *url) {
     NSString *abs = [url absoluteString];
@@ -158,9 +161,15 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                        abs, [url scheme] ?: @"-", [url host] ?: @"-", elapsed]);
             }
 
-            // 启动窗口内：延迟到窗口末尾再放行，等 Revamp 完成 specifier 注入，
-            // 解决「Tweaks 卡一级页」与「电池页首次闪退」。稳定期 URL 不延迟。
+            // 冷启动窗口：只放行第一个 URL（用户真正点的），其余重放噪音丢弃，
+            // 避免多个 URL 延迟后同时 fire 互相覆盖（跳到设置首页/电池页）。
             if (elapsed >= 0 && elapsed < QP_STARTUP_WINDOW) {
+                if (QPStartupConsumed) {
+                    QPLog([NSString stringWithFormat:@"DROP %@ (startup noise, elapsed=%.2f)",
+                           [use absoluteString] ?: @"-", elapsed]);
+                    return;  // 不 fire、不 %orig，吞掉重放噪音
+                }
+                QPStartupConsumed = YES;
                 NSURL *held = [use copy];
                 id heldCompletion = [completion copy];
                 double wait = QP_STARTUP_WINDOW - elapsed;
@@ -178,6 +187,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 });
                 return;
             }
+            // 稳定期：立即放行，零延迟
         }
 
         if (QPOrigProcessURL) {
@@ -189,6 +199,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
 %ctor {
     @autoreleasepool {
         QPProcStart = CFAbsoluteTimeGetCurrent();
+        QPStartupConsumed = NO;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
         if (QPIsPrefs) {
@@ -199,10 +210,10 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.5.0 delay pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.6.0 dedup pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.5.0 pid=%d bundle=%@ role=SB",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.6.0 pid=%d bundle=%@ role=SB",
                    getpid(), bid]);
         }
     }

@@ -43,6 +43,14 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.6.0）：修复「杀后台后第一次跳转落到系统页（设置首页/电池页），要点第二次才正常」。
+> QPSRCompat-10.log 证实：v0.5.0 虽已延迟放行，但 QuickPrefs 冷启动会一次性重放一批历史 URL
+> （Tweaks → General/STORAGE_MGMT → BATTERY_USAGE，日志 503/505/507），三个被延迟到同一时刻
+> fire（509-511），系统连续处理，最后一条 BATTERY_USAGE 覆盖前面 → 落到电池页。3 秒时 Revamp
+> 已就绪（否则系统跳不到电池页），问题不是时机而是多 URL 同时放行互相覆盖。本版冷启动窗口内
+> 只放行第一个 URL（用户真正点的目标，延迟到窗口末尾 fire），其余重放噪音直接 DROP；进程稳定后
+> 所有 URL 立即放行、零延迟。日志新增 `DROP`。零干扰基线不变。
+>
 > 变更（v0.5.0）：修复「Tweaks 跳转仍卡一级页」+「电池页首次闪退」。QPSRCompat-9.log 证实：
 > 同一个 `Prefs:root=Tweaks` 在 Preferences 进程刚启动时（491 行 CTOR 新进程 → 492-494 立刻跳转、
 > 497 行又崩出新进程）卡一级页，进程稳定时（179/442 行）却能正常进 TweakController；电池页首次闪退

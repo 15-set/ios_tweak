@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v0.5.0 零干扰修复版：不再注销/重启设置。真机日志证实根因是设置进程刚启动时 Revamp 尚未就绪，跳转会卡一级页/电池页首次闪退；本版对启动后 3 秒内的跳转延迟放行，等就绪后再跳。稳定期零延迟。开关可关闭日志。</string>
+			<string>v0.6.0 零干扰修复版：不再注销/重启设置。修复杀后台后第一次跳转落到系统页的问题——冷启动时 QuickPrefs 会重放一批 URL，本版只放行你真正点的第一个、丢弃其余重放噪音，稳定期零延迟。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
