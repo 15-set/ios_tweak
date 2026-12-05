@@ -1,4 +1,13 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.7.1 · 修偏好面板点击闪退）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.0 · 放行电池主页 + 修面板闪退）
+//
+// ===== v2.8.0：放行「电池主页」快捷指令（大写无 %23 的 Prefs:root=BATTERY_USAGE）=====
+//   用户明确「我进的就是电池主页，这也进不了吗？」——34.log 裸 prefs: → 大写电池页被
+//   v2.4 的 QPIsUpperBatteryReplay 无条件 DROP，连真正点电池主页也进不去。
+//   33.log 已证明其他快捷指令全带小写 %23（权威目标会先锁定）。故改为：
+//     · 窗口内无权威目标时，大写电池页当兜底目标放行（AUTO_OPEN + 核心判定块两处）；
+//     · 窗口内已有权威 %23 目标时仍 DROP，防电池恢复页覆盖真实目标造成粘页。
+//   新增 batteryHomepageFallback 标志串联 AUTO_OPEN KEEP 与核心判定（避免刚 KEEP 又被 DROP）。
+//   推演 7 场景全过：电池主页可进、点 Tweaks/存储/电池子页 %23 不被粘、大写 Tweaks 仍拦。
 //
 // ===== v2.7.1：修偏好面板点任意处闪退（QPSRCompatListController didSelect）=====
 //   34.log pid=88446：点「使用说明」分组(section=0 row=0) → super didSelect 内部抛
@@ -888,6 +897,8 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             if (inStartup && appState != UIApplicationStateActive) {
                 // v2.3：本条是否在 AUTO_OPEN 分支里刚被 KEEP 为目标（供下方放行它本身）
                 BOOL keptNow = NO;
+                // v2.8：本条是「电池主页」快捷指令目标（大写无 %23），窗口内无权威目标时兜底放行
+                BOOL batteryHomepageFallback = NO;
                 if (QPAutoOpen) {
                     // 裸 prefs: 后的 URL：带 path 的是明确子页目标，放行；
                     // 无 path 的顶层页：有外部意图标记才是真实跳转，否则是自动重放，丢弃。
@@ -900,15 +911,23 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                                    QPExternalIntentURL ? [QPExternalIntentURL absoluteString] : @"-"]);
                             QPConsumeIntent();
                         } else if (QPIsUpperBatteryReplay(url)) {
-                            // v2.4.0：杀后台冷启后，裸 prefs: 紧跟的无标记大写电池页是 Revamp
-                            // 恢复的上一页（29.log pid=86449），不是跳转目标。直接 DROP，
-                            // 否则会被 KEEP→fire 电池，电池页又成恢复页，形成粘页闭环。
-                            // 真实的电池快捷指令带小写 %23 标记，走 isQuick 权威分支，不受影响。
-                            QPLog([NSString stringWithFormat:@"DROP upper battery replay t=%.3f %@",
-                                   elapsed, absStr]);
-                            QPLogStack(@"upper-battery-replay");
-                            if (!QPWindowHasRealTarget) QPStartupSeq++;
-                            return;
+                            // v2.8.0：电池主页本身是合法目标。用户明确「我进的就是电池主页」，
+                            // 34.log 里裸 prefs: → 大写电池页被无条件 DROP，导致点电池快捷指令
+                            // 进不去。改为：窗口内还没有权威目标时，把大写电池页当兜底目标放行；
+                            // 已有权威 %23 目标时仍 DROP（防恢复页覆盖真实目标造成粘页）。
+                            // 33.log 已证明其他快捷指令全带 %23，会先锁定，故此放行不会误伤。
+                            if (!QPWindowHasRealTarget) {
+                                QPWindowHasRealTarget = YES;
+                                keptNow = YES;
+                                batteryHomepageFallback = YES;
+                                QPLog([NSString stringWithFormat:@"KEEP battery homepage t=%.3f %@ (fallback)",
+                                       elapsed, absStr]);
+                            } else {
+                                QPLog([NSString stringWithFormat:@"DROP upper battery replay t=%.3f %@ (real target kept)",
+                                       elapsed, absStr]);
+                                QPLogStack(@"upper-battery-replay");
+                                return;
+                            }
                         } else if (QPIsUpperNoHashTarget(url)) {
                             // v2.6.0：裸 prefs: 后紧跟的无 %23 大写页（31.log pid=86966 的大写 Tweaks）
                             // 是 Revamp 恢复的上一页，不是真实跳转目标。真实快捷指令一律带小写 %23，
@@ -964,10 +983,18 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     QPWindowHasRealTarget = YES;
                     QPLog([NSString stringWithFormat:@"TARGET lock t=%.3f %@ (has %%23 marker)",
                            elapsed, [url absoluteString] ?: @"-"]);
-                } else if (QPIsUpperNoHashTarget(url)) {
-                    // v2.6.0：单独出现（无前置裸 prefs:）的无 %23 大写页同样是 Revamp 恢复噪音，
+                } else if (QPIsUpperBatteryReplay(url) && !QPWindowHasRealTarget) {
+                    // v2.8.0：单独出现的大写电池页（无前置裸 prefs:）——电池主页快捷指令目标。
+                    // 窗口内无权威目标时当兜底目标放行；有权威目标时落入下面的 SKIP replay。
+                    QPWindowHasRealTarget = YES;
+                    batteryHomepageFallback = YES;
+                    QPLog([NSString stringWithFormat:@"TARGET lock battery homepage t=%.3f %@",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                } else if (QPIsUpperNoHashTarget(url) && !batteryHomepageFallback) {
+                    // v2.6.0：单独出现（无前置裸 prefs:）的无 %23 大写页是 Revamp 恢复噪音，
                     // 走下面兜底会 fire 并造成粘页，统一 DROP。按页面分日志字面量便于验证。
-                    // 覆盖 v2.4 电池 / v2.5 Tweaks / 其他系统页，避免「拦一个转移到下一个」。
+                    // v2.8：电池主页已在 AUTO_OPEN / 上方分支 KEEP（batteryHomepageFallback=YES），
+                    //       必须跳过本 DROP 才能走到 fire；同时这里继续拦 Tweaks / 其他页。
                     if (QPIsUpperTweaksReplay(url)) {
                         QPLog([NSString stringWithFormat:@"DROP upper Tweaks replay t=%.3f %@ (no-bare)",
                                elapsed, [url absoluteString] ?: @"-"]);
@@ -983,7 +1010,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     }
                     if (!QPWindowHasRealTarget) QPStartupSeq++;
                     return;
-                } else if (keptNow || (isUpper && !QPWindowHasRealTarget)) {
+                } else if (keptNow || batteryHomepageFallback || (isUpper && !QPWindowHasRealTarget)) {
                     // 权威 KEEP（path/大写页）或兜底大写页：窗口内尚无真实目标时的跳转目标
                     QPWindowHasRealTarget = YES;
                     QPLog([NSString stringWithFormat:@"TARGET lock upper fallback t=%.3f %@",
@@ -1115,7 +1142,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.1 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1167,7 +1194,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.7.1 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
