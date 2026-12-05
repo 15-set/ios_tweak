@@ -139,7 +139,7 @@ static void QPDumpController(PSListController *ctrl) {
         } else {
             for (id sp in specs) {
                 @try {
-                    NSString *iden = @"-", *nm = @"-", *cell = @"-";
+                    NSString *iden = @"-", *nm = @"-";
                     if ([sp respondsToSelector:@selector(identifier)]) iden = [sp identifier] ?: @"-";
                     if ([sp respondsToSelector:@selector(name)]) nm = [sp name] ?: @"-";
                     [s appendFormat:@"\n  id=%@ | name=%@", iden, nm];
