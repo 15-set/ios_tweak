@@ -43,6 +43,17 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.1.0）：修复 v1.0.0 对「冷启动跳存储」的误伤。QPSRCompat-16.log 里被 `DROP auto-replay`
+> 的 3 条**全部**是 `prefs:root=General&path=STORAGE_MGMT`（存储页跳转）——v1.0.0 用裸 `prefs:` 一刀切
+> 丢弃其后 URL，把合法跳转也丢了。而真正要丢的 15.log 75513 自动重放是**无 path** 的 `Prefs:root=Tweaks`。
+> 两者区别就是 `&path=`。13.log 的 DUMP 早已证实 `path=STORAGE_MGMT` 能打开 `STStorageController`
+> （iPhone储存空间页），URL 本身有效，纯粹被误丢。
+>
+> 本版收窄规则：裸 `prefs:` 后跟随的 URL **仅当无 path 才 DROP**（丢顶层自动重放）；
+> 带 `&path=` 的子页目标（存储等）记 `KEEP path target` 放行，走正常 `DELAY hold → fire`。
+> 1.5s 提速窗口、前台点击取消旧 hold（`CANCEL stale hold`）、%23 剥离、零干扰基线全部不变。
+> 新日志前缀：`KEEP path target`。
+>
 > 变更（v1.0.0）：提速 + 修复「手动打开设置 app 延迟一会自己跳 Tweaks」。v0.9.0 已让杀后台冷启动
 > 跳到正确位置（用户确认），但 QPSRCompat-15.log 暴露两个残留问题：
 > 1. **慢**：启动窗口写死 3.0s，所有冷启动目标 URL 一律 hold 到 ≈3s 才 fire（日志 hold t≈0.07 → fire≈3s），

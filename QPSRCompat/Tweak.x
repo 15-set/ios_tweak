@@ -1,4 +1,4 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.0.0 · 提速 + 修复手动开设置自动跳）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.1.0 · 修复冷启跳存储被误伤）
 //
 // ===== v0.9.0 回顾（已验证有效）=====
 //   判别信号 = applicationState + 进程启动经过时长（elapsed）。
@@ -29,10 +29,19 @@
 //   保留：%23 失效后缀全量剥离、只 fire 窗口内最后一条、applicationState 判别。
 //   零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
 //
+// ===== QPSRCompat-16.log 暴露的 v1.0.0 误伤（v1.1.0 修复）=====
+//   v1.0.0 用裸 prefs: 一刀切 DROP 其后 URL，16.log 里被 DROP 的 3 条全部是
+//   prefs:root=General&path=STORAGE_MGMT —— 正是用户要跳的存储页（冷启跳存储失效）。
+//   而真正要丢的 15.log 75513 自动重放是无 path 的 Prefs:root=Tweaks。两者区别就是 &path=。
+//   13.log DUMP 证实 path=STORAGE_MGMT 能打开 STStorageController（iPhone储存空间页），URL 有效。
+//   v1.1.0：裸 prefs: 后的 URL 仅当【无 path】才 DROP；带 &path= 的子页目标一律
+//   KEEP path target 放行，走正常 delay→fire。1.5s 窗口与其余逻辑不变。
+//
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
 //   前缀：CTOR / TRACE / REWRITE / SKIP_BARE / AUTO_OPEN / DROP auto-replay /
-//         DELAY hold / DELAY fire / DELAY superseded / CANCEL stale hold / PASSTHRU。
+//         KEEP path target / DELAY hold / DELAY fire / DELAY superseded /
+//         CANCEL stale hold / PASSTHRU。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -189,10 +198,18 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             // 2. 冷启动窗口 + 非前台
             if (inStartup && appState != UIApplicationStateActive) {
                 if (QPAutoOpen) {
-                    // 手动打开设置后跟随的 URL = 系统自动重放，不是用户点击 → 丢弃
-                    QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, [use absoluteString] ?: @"-"]);
-                    QPStartupSeq++;   // 作废更早的 hold
-                    return;
+                    // v1.1.0：裸 prefs: 之后的 URL 按有无 &path= 区分（16.log 证据）：
+                    //   无 path 的顶层页（Prefs:root=Tweaks / BATTERY_USAGE）= 手动开设置时的自动重放 → 丢弃；
+                    //   带 path 的明确子页（prefs:root=General&path=STORAGE_MGMT 存储页）= 用户真实跳转 → 放行。
+                    //   v1.0.0 一刀切 DROP 误伤了冷启跳存储，本版收窄。
+                    NSString *absStr = [use absoluteString] ?: @"";
+                    BOOL hasPath = ([absStr rangeOfString:@"path=" options:NSCaseInsensitiveSearch].location != NSNotFound);
+                    if (!hasPath) {
+                        QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
+                        QPStartupSeq++;   // 作废更早的 hold
+                        return;
+                    }
+                    QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
                 }
                 // 真正的点击跳转：Revamp 尚未注入完成，延迟到窗口末尾；多条只放最后一条
                 unsigned long mySeq = ++QPStartupSeq;
@@ -250,10 +267,10 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.0.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.1.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.0.0 pid=%d bundle=%@ role=SB",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.1.0 pid=%d bundle=%@ role=SB",
                    getpid(), bid]);
         }
     }

@@ -1,9 +1,14 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 1.0.0
+Version: 1.1.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
+ v1.1.0 修复 v1.0.0 对冷启动跳存储页的误伤：v1.0.0 用裸 prefs: 一刀切丢弃其后 URL，
+ 结果把 prefs:root=General&path=STORAGE_MGMT（存储页跳转）也丢了。真机日志证实：
+ 要丢的自动重放是无 path 的顶层页（Prefs:root=Tweaks），要放的冷启跳存储带 &path=。
+ 本版收窄为：裸 prefs: 后跟随的 URL 仅当无 path 才丢弃；带 path 的子页目标一律放行
+ （KEEP path target），走正常延迟放行。日志 DUMP 已证实 path=STORAGE_MGMT 可打开存储页。
  v1.0.0 在 v0.9.0 基于 applicationState 精确放行的基础上提速并修复「手动打开设置后自己跳」：
  ① 冷启动窗口由 3 秒缩短为 1.5 秒，Revamp 实测远早于此就绪，跳转体感快一半；
  ② 日志证实「手动打开设置 app」以裸 prefs: 开头（点击跳转进程均无此特征），

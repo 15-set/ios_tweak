@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.0.0 提速稳定版：冷启动窗口由 3 秒缩短为 1.5 秒，跳转快一倍。修复「手动打开设置后延迟自己跳到 Tweaks」——以裸 prefs: 识别手动开启，其后系统自动重放的 URL 直接丢弃；前台点击也会取消旧的重放。不注销、不闪退，前台跳转零延迟。开关可关闭日志。</string>
+			<string>v1.1.0 修复冷启跳存储：v1.0.0 用裸 prefs: 一刀切丢弃后续 URL，误伤了存储页跳转（prefs:root=General&amp;path=STORAGE_MGMT）。本版只丢无 path 的顶层自动重放，带 &amp;path= 的子页目标（存储等）一律放行。保留 1.5 秒提速与零干扰。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
