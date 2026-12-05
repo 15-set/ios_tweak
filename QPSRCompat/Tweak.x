@@ -47,6 +47,10 @@ extern char **environ; // posix_spawn 需要
 #define QP_REOPEN_DELAY  0.45
 #define QP_FORWARD_TIMEOUT 2.5
 #define QP_JUMP_NOTIFY   "com.netskao.qpsrcompat.jump"
+// reopen 后 Preferences 冷启动会重新发 prefs: URL（裸 prefs: / 大写 Prefs:root=），
+// 若再被本补丁拦截就会「弹窗→kill→reopen→再拦截」死循环，最终反复 SIGKILL 崩溃。
+// 确认 reopen 前写一个带时间戳的 skip 标记，Preferences 在该窗口内直接放行。
+#define QP_SKIP_WINDOW  6.0
 
 static BOOL QPIsPrefs = NO;
 static BOOL QPIsSpringBoard = NO;
@@ -123,7 +127,43 @@ static BOOL QPEnabled(void) {
 static BOOL QPIsPrefsURL(NSURL *url) {
     NSString *scheme = [[url scheme] lowercaseString];
     if (![scheme isEqualToString:@"prefs"] && ![scheme isEqualToString:@"preferences"]) return NO;
+    // 裸 prefs: / 只有 scheme 没有 root/path 的，是系统自身跳转或设置冷启动噪音，不拦。
+    NSString *abs = [url absoluteString];
+    NSString *body = abs.length > ([scheme length] + 1) ? [abs substringFromIndex:([scheme length] + 1)] : @"";
+    if (![body length]) return NO;
     return YES;
+}
+
+// ---------------- 跨进程 reopen 放行标记 ----------------
+// SpringBoard 确认 reopen 前写当前时间；Preferences 的 processURL hook 若在窗口内
+// 命中标记则直接放行（这是补丁自己 reopen 触发的冷启动 URL，不是用户新跳转）。
+static NSArray *QPSkipPaths(void) {
+    return @[@"/var/mobile/Library/Caches/QPSRCompat.skip",
+             @"/tmp/QPSRCompat.skip",
+             @"/var/jb/var/mobile/Library/Caches/QPSRCompat.skip"];
+}
+
+static void QPMarkSkip(void) {
+    NSString *ts = [NSString stringWithFormat:@"%.3f", [[NSDate date] timeIntervalSince1970]];
+    NSData *data = [ts dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSString *p in QPSkipPaths()) {
+        @try { [data writeToFile:p atomically:YES]; } @catch (NSException *e) { }
+    }
+}
+
+static BOOL QPSkipActive(void) {
+    BOOL active = NO;
+    for (NSString *p in QPSkipPaths()) {
+        @try {
+            NSString *s = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
+            double ts = [s doubleValue];
+            // 不在此删除：冷启动可能连发多个 URL，窗口内全部放行；过期自然失效。
+            if (ts > 0 && ([[NSDate date] timeIntervalSince1970] - ts) < QP_SKIP_WINDOW) {
+                active = YES;
+            }
+        } @catch (NSException *e) { }
+    }
+    return active;
 }
 
 // ---------------- 跨进程 pending ----------------
@@ -276,6 +316,9 @@ static void QPShowConfirm(UIApplication *app, NSURL *target, NSString *abs) {
                 style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
                     QPDismissAlert();
                     QPLog([NSString stringWithFormat:@"ALERT CONFIRM %@ -> kill & reopen", abs]);
+                    // 先写放行标记：reopen 后 Preferences 冷启动重发的 prefs: URL 直接放行，
+                    // 避免自己的 hook 再次拦截形成死循环（反复 kill 导致闪退）。
+                    QPMarkSkip();
                     QPKillPreferences();
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(QP_REOPEN_DELAY * NSEC_PER_SEC)),
                                    dispatch_get_main_queue(), ^{
@@ -359,6 +402,12 @@ static void QPCallOrigProcessURL(id self, NSURL *url, BOOL animated, BOOL fromSe
         return;
     }
     NSString *abs = [url absoluteString] ?: @"-";
+    // 本补丁自己 reopen 后的冷启动 URL：放行，避免循环拦截反复 kill 崩溃。
+    if (QPSkipActive()) {
+        QPLog([NSString stringWithFormat:@"SKIP(reopen) %@ -> passthrough", abs]);
+        %orig;
+        return;
+    }
     QPLog([NSString stringWithFormat:@"INTERCEPT(PREFS-PSURL) %@", abs]);
 
     // 写 pending + 通知 SpringBoard；自身不杀进程、不改导航。

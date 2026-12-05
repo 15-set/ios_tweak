@@ -34,6 +34,13 @@
 Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常生效 → QuickPrefs 的目标页能正确进入。
 两个插件原有功能全部保留，互不覆盖、互不删除。
 
+> 变更（v0.2.5）：修复「弹窗点确认后闪退」。v0.2.4 弹窗已正常出现，但点「注销并跳转」后日志显示
+> REOPEN → Preferences 冷启动重发 `prefs:` / `Prefs:root=...` → 又被本补丁拦截 → 再弹窗、再 kill、
+> 再 reopen，形成死循环，Preferences 被反复 `SIGKILL` 最终崩溃。现改为：确认 reopen 前写一个带时间戳
+> 的跨进程放行标记 `QPSRCompat.skip`，Preferences 侧 `processURL:` 在 6 秒窗口内直接放行冷启动 URL
+> （日志 `SKIP(reopen) ... -> passthrough`），窗口过期后恢复正常拦截；同时裸 `prefs:`（无 root/path）
+> 不再拦截。死循环消除，点一次确认只 kill/reopen 一次。
+>
 > 变更（v0.2.4）：修复「v0.2.3 仍不弹窗 + 删后台后进不去插件面板」。反汇编确认：QuickPrefs 自己
 > 也 hook 了 `_openURL:` 并保存原始 IMP 直接调用，把 v0.2.3 的 `_openURL:` hook 绕过了；设置内
 > 跳转真正走系统 `PSURLManager -processURL:animated:fromSearch:withCompletion:`（QuickPrefs 与
@@ -80,9 +87,11 @@ Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常
   - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
   - 关闭后补丁对 `prefs:` URL 完全放行，恢复两个插件原始行为。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
-  关键字：`CTOR ... role=PREFS/SB`（进程与角色）、`INTERCEPT(PREFS)`、`INTERCEPT(SB)`、
-  `NOTIFY recv`、`ALERT SHOWN`、`ALERT CONFIRM`、`ALERT CANCEL`、`ALERT TIMEOUT`、
-  `FORWARD TIMEOUT`、`KILL`、`REOPEN`、`DIRECT`。
+  关键字：`CTOR ... role=PREFS/SB`（进程与角色）、`INTERCEPT(PREFS-PSURL)`、`INTERCEPT(SB)`、
+  `SKIP(reopen)`（放行冷启动 URL，防止循环）、`NOTIFY recv`、`ALERT SHOWN`、`ALERT CONFIRM`、
+  `ALERT CANCEL`、`ALERT TIMEOUT`、`FORWARD TIMEOUT`、`KILL`、`REOPEN`、`DIRECT`。
+  验证 v0.2.5 修复：点一次确认后应只有**一组** `KILL` + `REOPEN`，随后出现 `SKIP(reopen)` 放行；
+  不应再有第二组 `ALERT SHOWN` / `KILL`（那说明仍在循环）。
 - RootHide 权限适配：确认注销后 kill 优先按 PID 发信号，失败回退 `killall`；**kill 失败也继续尝试跳转**，
   绝不阻断功能。
 

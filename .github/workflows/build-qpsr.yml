@@ -96,6 +96,9 @@ jobs:
           grep -q "com.apple.Preferences" "$PL"
           # 必须 hook PSURLManager 的 processURL:...（设置内跳转必经，QuickPrefs 绕不过 _openURL:）
           grep -q "processURL:animated:fromSearch:withCompletion:" "$SD"
+          # 必须有 reopen 放行标记逻辑，避免冷启动 URL 被再次拦截形成 kill/reopen 死循环
+          grep -q "QPSRCompat.skip" "$SD"
+          grep -q "SKIP(reopen)" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
