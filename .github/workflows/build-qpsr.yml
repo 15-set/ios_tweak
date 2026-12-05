@@ -185,6 +185,10 @@ jobs:
           test -n "$PB"
           "$LIPO" -info "$PB" | grep -qw arm64e
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | grep -q .
+          # v2.7.0：插件设置页必须带使用说明（目标选具体子页），防止误删回退到版本史文案
+          RPL=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | head -1)
+          grep -q "具体子页面" "$RPL"
+          grep -q "不要选 Tweaks 插件总列表页" "$RPL"
           find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
           # Info.plist 的 NSPrincipalClass 必须指向面板类
           INFO=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Info.plist" | head -1)

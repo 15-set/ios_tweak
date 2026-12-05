@@ -10,9 +10,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
+			<string>使用说明</string>
 			<key>footerText</key>
-			<string>v2.1.0 修复点电池没反应/卡一级菜单：电池快捷指令发大写系统页 Prefs:root=BATTERY_USAGE（无 %23），v1.9 起被当恢复页丢弃。本版放行大写系统目标页，仅 root=Tweaks 的自动重放噪音继续丢弃。保留防乱跳、深层 path 与存储页修复。开关可关闭日志。</string>
+			<string>快捷指令的目标请选具体子页面（例如某个设置项、某个插件的具体选项），不要选 Tweaks 插件总列表页：系统冷启动会把总列表页当成「上次停留的页面」恢复，导致卡在一级菜单或跳错页；选具体子页即可稳定直达。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

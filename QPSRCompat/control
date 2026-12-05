@@ -4,8 +4,6 @@ Version: 2.7.0
 
 Architecture: iphoneos-arm64e
 Description: 修复 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突，让快捷指令能准确跳到目标页面。安装无需注销。
- .
- 【使用说明】快捷指令的目标请选具体子页面（例如某个设置项、某个插件的具体选项），不要选 Tweaks 插件总列表页：系统冷启动会把总列表页当成「上次停留的页面」恢复，导致卡在一级菜单或跳错页；选具体子页即可稳定直达。
 Maintainer: King
 Author: King
 Section: Tweaks
