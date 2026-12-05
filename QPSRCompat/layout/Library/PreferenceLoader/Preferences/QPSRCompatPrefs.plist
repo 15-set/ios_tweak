@@ -10,8 +10,12 @@
 		<string>QPSR 跳转兼容</string>
 		<key>bundle</key>
 		<string>QPSRCompatPrefs</string>
+		<key>detail</key>
+		<string>QPSRCompatListController</string>
 		<key>icon</key>
 		<string>icon.png</string>
+		<key>isController</key>
+		<true/>
 	</dict>
 </dict>
 </plist>
