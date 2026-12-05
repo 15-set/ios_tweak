@@ -93,6 +93,16 @@ jobs:
           # 偏好面板文件齐全
           find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | grep -q .
           find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
+          # 图标就位（icon / @2x / @3x）
+          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon.png" | grep -q .
+          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@2x.png" | grep -q .
+          find "$ROOT" -path "*QPSRCompatPrefs.bundle/icon@3x.png" | grep -q .
+          # 偏好入口 plist 引用了图标，且不得设置 isController（纯 plist 面板无可执行文件）
+          ENTRY=$(find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | head -1)
+          /usr/libexec/PlistBuddy -c "Print :entry:icon" "$ENTRY" | grep -q "icon.png"
+          if /usr/libexec/PlistBuddy -c "Print :entry:isController" "$ENTRY" >/dev/null 2>&1; then
+            echo "FATAL: 纯 plist 面板不应设置 isController"; exit 1
+          fi
           # 不得带 roothide patch 标记
           if find "$ROOT" -name "*.roothidepatch" | grep -q .; then
             echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1
