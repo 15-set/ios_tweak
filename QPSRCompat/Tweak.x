@@ -1,4 +1,11 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.1 · 放行电池主页 + 自定义开关修闪退）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.2 · 放行电池主页 + 纯行点击切换）
+//
+// ===== v2.8.2：偏好面板去掉 UISwitch，纯行点击切换 =====
+//   36.log：v2.8.1 已写 PREFS custom switch attached，但点开关没有任何 custom toggle，
+//   进程直接换新 PID —— UISwitch 自己的触控事件分发在 iOS 15 + SettingsRevamp 下崩溃。
+//   Root.plist 仍是 PSStaticTextCell；面板不再挂 UISwitch，cell 显示
+//   「启用兼容与诊断（已开启/已关闭）」，点这一行由 didSelect 直接读写偏好。
+//   跳转逻辑完全不变。
 //
 // ===== v2.8.1：偏好面板不再使用 PSSwitchCell =====
 //   35.log：点「启用兼容与诊断」仍会让 Preferences 闪退；iOS 15 + SettingsRevamp 下
@@ -1148,7 +1155,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.1 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.2 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1200,7 +1207,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.1 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.2 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

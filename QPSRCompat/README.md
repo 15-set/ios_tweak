@@ -43,6 +43,11 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.2）：36.log 证明 v2.8.1 的自定义 `UISwitch` 虽已挂载（`PREFS custom switch attached`），
+> 但点它时连 `custom toggle` 日志都没写出，Preferences 直接换新 PID —— 崩溃发生在 `UISwitch`
+> 触控事件分发内部，不是偏好写入。本版连 `UISwitch` 也不用：静态文字行显示
+> 「已开启 / 已关闭」，点这一行由面板 `didSelect` 直接读写偏好且不调 super；跳转逻辑不变。
+>
 > 变更（v2.8.1）：修复插件设置页点「启用兼容与诊断」闪退。iOS 15 + SettingsRevamp 下
 > `PSSwitchCell` 的 cell 绑定/选择路径会抛 `__NSMallocBlock__ objectAtIndex:`。Root.plist 改用
 > `PSStaticTextCell` 占位，面板控制器自己挂 `UISwitch` 并读写
@@ -330,8 +335,8 @@ specifier identifier，而其符号被 strip、hook 到系统类，静态逆向�
 
 ## 功能与开关
 
-- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与诊断」开关（默认开启）。
-  - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
+- 偏好设置 →「QPSR 跳转兼容」→「启用兼容与诊断（已开启/已关闭）」一行，点该行切换（默认开启）。
+  - 状态存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
   - 关闭后日志停止；跳转行为本来就是原样放行，不受开关影响。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
   关键字：
