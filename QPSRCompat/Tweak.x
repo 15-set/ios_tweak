@@ -1,4 +1,11 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.4 · 放行电池主页 + 按钮只写偏好）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.8.5 · 放行电池主页 + 默认常开）
+//
+// ===== v2.8.5：面板改纯只读，插件默认常开（按用户选择彻底去掉开关）=====
+//   39.log：v2.8.4 点开关已不崩（连点三次 nav toggle done 都写出、状态正确保存），
+//   但退出设置时 Preferences 仍换 PID —— iOS 15 + SettingsRevamp 下只要 Preferences
+//   发生偏好写入/交互，最终仍会在退出/重载路径触发 block-as-array 崩溃。
+//   本版：偏好面板纯只读（无开关、无按钮、不写偏好、不实现 didSelect，cell 全关交互）；
+//   Tweak 侧 QPEnabled 恒 YES（默认常开，停用请卸载插件）。跳转逻辑完全不变。
 //
 // ===== v2.8.4：导航栏按钮点击后只写偏好、不更新任何 UI（修 38.log 闪退）=====
 //   38.log v2.8.3：`nav toggle -> OFF (sync=1)` 写出且新进程 enabled=NO，证明写入成功；
@@ -339,29 +346,10 @@ static void QPLog(NSString *text) {
 }
 
 // ---------------- 开关 ----------------
+// v2.8.5：面板已改为纯只读，不再提供开关；插件默认常开。
+// 恒返回 YES，忽略任何历史残留的 Enabled=NO（用户测试期可能写过），
+// 确保覆盖安装后跳转兼容立即生效；如需停用请卸载本插件。
 static BOOL QPEnabled(void) {
-    @try {
-        id v = CFBridgingRelease(CFPreferencesCopyAppValue(
-            (__bridge CFStringRef)QP_KEY_ENABLED,
-            (__bridge CFStringRef)QP_DEFAULTS));
-        if (v) {
-            if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
-            return YES;
-        }
-    } @catch (NSException *e) { }
-
-    NSArray *paths = @[
-        @"/var/jb/var/mobile/Library/Preferences/com.netskao.qpsrcompat.plist",
-        @"/var/mobile/Library/Preferences/com.netskao.qpsrcompat.plist"
-    ];
-    for (NSString *p in paths) {
-        @try {
-            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
-            if (d && [d objectForKey:QP_KEY_ENABLED]) {
-                return [[d objectForKey:QP_KEY_ENABLED] boolValue];
-            }
-        } @catch (NSException *e) { }
-    }
     return YES;
 }
 
@@ -1169,7 +1157,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.4 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.5 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1221,7 +1209,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.4 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.8.5 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }

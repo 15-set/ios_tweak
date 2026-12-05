@@ -12,15 +12,7 @@
 			<key>label</key>
 			<string>使用说明</string>
 			<key>footerText</key>
-			<string>快捷指令的目标请选具体子页面（例如某个设置项、某个插件的具体选项），不要选 Tweaks 插件总列表页：系统冷启动会把总列表页当成「上次停留的页面」恢复，导致卡在一级菜单或跳错页；选具体子页即可稳定直达。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSStaticTextCell</string>
-			<key>key</key>
-			<string>Enabled</string>
-			<key>label</key>
-			<string>启用兼容与诊断（点右上角按钮切换）</string>
+			<string>本插件默认常开，无需任何设置；要停用请卸载插件。\n快捷指令的目标请选具体子页面（例如某个设置项、某个插件的具体选项），不要选 Tweaks 插件总列表页：系统冷启动会把总列表页当成「上次停留的页面」恢复，导致卡在一级菜单或跳错页；选具体子页即可稳定直达。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

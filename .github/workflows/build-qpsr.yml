@@ -178,7 +178,7 @@ jobs:
           grep -q "DROP upper no-hash replay" "$SD"
           # v2.7.0：冷启 fire 延迟缩短，日志带 wait= 数值；校验新格式串与版本号都进二进制
           grep -q "DELAY hold seq=%lu t=%.3f wait=%.2f" "$SD"
-          grep -q "CTOR QPSRCompat v2.8.4" "$SD"
+          grep -q "CTOR QPSRCompat v2.8.5" "$SD"
           # v2.8.0：电池主页放行日志字面量（无权威目标时 KEEP、单独出现时 TARGET lock）
           grep -q "KEEP battery homepage" "$SD"
           grep -q "TARGET lock battery homepage" "$SD"
@@ -189,33 +189,23 @@ jobs:
           "$LIPO" -info "$PB" | grep -qw arm64e
           RPL=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | head -1)
           test -n "$RPL"
-          # v2.8.4：点击只写偏好不更新 UI；不得改按钮标题、不得改 cell 文字、不得实现 didSelect
-          strings "$PB" | grep -q "nav switch shown (static), state="
-          strings "$PB" | grep -q "nav toggle ->"
-          strings "$PB" | grep -q "nav toggle done, no UI touched"
-          strings "$PB" | grep -q "toggle row rendered (non-interactive)"
-          if strings "$PB" | grep -q "UISwitch"; then
-            echo "FATAL: 面板仍在用 UISwitch（触控会闪退）"; exit 1
-          fi
-          if strings "$PB" | grep -q "didSelect section="; then
-            echo "FATAL: 面板仍实现 didSelect（选中路径会闪退）"; exit 1
-          fi
-          if strings "$PB" | grep -q "rightBarButtonItem.title"; then
-            echo "FATAL: 点击后仍改按钮标题（38.log 证明会触发重绘闪退）"; exit 1
-          fi
-          if strings "$PB" | grep -q "visibleCells"; then
-            echo "FATAL: 点击后仍改 cell 文字（38.log 证明会触发重绘闪退）"; exit 1
-          fi
-          test "$(/usr/libexec/PlistBuddy -c "Print :items:1:cell" "$RPL")" = "PSStaticTextCell"
-          test "$(/usr/libexec/PlistBuddy -c "Print :items:1:key" "$RPL")" = "Enabled"
-          test "$(/usr/libexec/PlistBuddy -c "Print :items:1:label" "$RPL")" = "启用兼容与诊断（点右上角按钮切换）"
-          if /usr/libexec/PlistBuddy -c "Print :items:1" "$RPL" | grep -q "PSSwitchCell"; then
-            echo "FATAL: Root.plist 仍在用 PSSwitchCell（点击会闪退）"; exit 1
+          # v2.8.5：面板纯只读（无开关/无按钮/不写偏好/无 didSelect），插件默认常开
+          strings "$PB" | grep -q "specifiers loaded (read-only)"
+          for bad in UISwitch "didSelect section=" "nav toggle" "nav switch" rightBarButtonItem visibleCells CFPreferencesSetAppValue CFPreferencesAppSynchronize; do
+            if strings "$PB" | grep -q "$bad"; then
+              echo "FATAL: 面板仍含交互/写入标记 $bad（会触发设置闪退）"; exit 1
+            fi
+          done
+          # Root.plist 只有 2 个 items：说明 group + 日志 group，不得再有开关行
+          test "$(/usr/libexec/PlistBuddy -c "Count :items" "$RPL")" = "2"
+          if /usr/libexec/PlistBuddy -c "Print" "$RPL" | grep -q -E "PSSwitchCell|PSStaticTextCell|Enabled"; then
+            echo "FATAL: Root.plist 仍有开关行（会触发点击闪退）"; exit 1
           fi
           # v2.7.0：插件设置页必须带使用说明（目标选具体子页），防止误删回退到版本史文案
           #         打包后 Root.plist 是二进制格式，用 PlistBuddy 读 footerText 字段值
           /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "具体子页面"
           /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "不要选 Tweaks 插件总列表页"
+          /usr/libexec/PlistBuddy -c "Print :items:0:footerText" "$RPL" | grep -q "默认常开"
           find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
           # Info.plist 的 NSPrincipalClass 必须指向面板类
           INFO=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/Info.plist" | head -1)

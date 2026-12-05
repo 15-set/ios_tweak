@@ -43,6 +43,12 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v2.8.5）：39.log 中 v2.8.4 点开关已不崩（连点三次 `nav toggle done` 都写出、状态正确保存），
+> 但退出设置时 Preferences 仍换 PID —— iOS 15 + SettingsRevamp 下只要 Preferences 发生偏好写入/交互，
+> 最终仍会在退出/重载路径触发 block-as-array 崩溃。按用户选择：偏好面板改为**纯只读说明页**
+> （无开关、无按钮、不写偏好、不实现 `didSelect`、cell 全关交互），插件**默认常开**
+> （Tweak 侧 `QPEnabled` 恒 YES，忽略历史残留值），停用只需卸载插件。跳转逻辑不变。
+>
 > 变更（v2.8.4）：38.log 中 v2.8.3 的 `nav toggle -> OFF (sync=1)` 写出且新进程 `enabled=NO`，
 > 证明按钮点击与偏好写入都成功；崩溃发生在写入之后的 UI 更新（改按钮标题 / 改 cell 文字触发
 > UIKit 重绘，iOS 15 + SettingsRevamp 下 block-as-array）。本版点击只写偏好 + 打日志后立刻返回，
