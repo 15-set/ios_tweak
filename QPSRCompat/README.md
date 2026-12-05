@@ -43,6 +43,19 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.2.0）：修复「深层 path 插件页跳不到」。QPSRCompat-17.log 出现全新深层 URL
+> `prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426`，旧版 `%23` 剥离逻辑
+> 从第一个 `%23` 一路删到结尾，把 path 削成 `DismissAlert`，丢掉 `/选择APP` 层级 → 跳不到目标子页。
+> 本版改为**只删除 `%23` 后紧随的数字标记（可带负号），遇 `/` `&` 即停**，保留全部 path 层级：
+> `DismissAlert%23-85/选择APP%232426` → `DismissAlert/选择APP`。日志标记 `REWRITE` 改为 `REWRITE2`，
+> 可据此确认新逻辑生效及 path 层级是否完整。其余（1.5s 提速、冷启跳存储修复、state 判别、
+> 零干扰基线）全部不变。
+>
+> **已知未决（待用户确认）**：17.log 中 pid=78913/78914 冷启动首条是带 path 的深层 URL、
+> 无裸 `prefs:` 前缀，被当点击 `hold → fire`（用户报「手动开设置自动跳到杀后台前页面」）。
+> 这类 URL 与用户主动点击（如 78925 存储）在可见信号上**不可区分**，强行 DROP 会重演 v1.0.0
+> 误伤存储的老坑，故本版未改此逻辑，待确认现象后再定夺。
+>
 > 变更（v1.1.0）：修复 v1.0.0 对「冷启动跳存储」的误伤。QPSRCompat-16.log 里被 `DROP auto-replay`
 > 的 3 条**全部**是 `prefs:root=General&path=STORAGE_MGMT`（存储页跳转）——v1.0.0 用裸 `prefs:` 一刀切
 > 丢弃其后 URL，把合法跳转也丢了。而真正要丢的 15.log 75513 自动重放是**无 path** 的 `Prefs:root=Tweaks`。

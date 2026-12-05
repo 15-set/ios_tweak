@@ -1,9 +1,14 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 1.1.0
+Version: 1.2.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
+ v1.2.0 修复深层 path 被 %23 剥离误删：QPSRCompat-17.log 出现深层 URL
+ prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426，旧版从第一个 %23
+ 一路删到结尾，把 path 削成 DismissAlert，丢失 /选择APP 层级导致插件页跳不到。
+ 本版只删除 %23 后紧随的数字标记（可带负号），遇 / 与 & 即停，保留全部 path 层级。
+ 其余逻辑不变。
  v1.1.0 修复 v1.0.0 对冷启动跳存储页的误伤：v1.0.0 用裸 prefs: 一刀切丢弃其后 URL，
  结果把 prefs:root=General&path=STORAGE_MGMT（存储页跳转）也丢了。真机日志证实：
  要丢的自动重放是无 path 的顶层页（Prefs:root=Tweaks），要放的冷启跳存储带 &path=。

@@ -1,4 +1,4 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.1.0 · 修复冷启跳存储被误伤）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.2.0 · 修复深层 path 被 %23 剥离误删）
 //
 // ===== v0.9.0 回顾（已验证有效）=====
 //   判别信号 = applicationState + 进程启动经过时长（elapsed）。
@@ -36,6 +36,17 @@
 //   13.log DUMP 证实 path=STORAGE_MGMT 能打开 STStorageController（iPhone储存空间页），URL 有效。
 //   v1.1.0：裸 prefs: 后的 URL 仅当【无 path】才 DROP；带 &path= 的子页目标一律
 //   KEEP path target 放行，走正常 delay→fire。1.5s 窗口与其余逻辑不变。
+//
+// ===== QPSRCompat-17.log 暴露的 v1.1.0 误伤（v1.2.0 修复）=====
+//   出现全新深层 URL：prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426
+//   旧 QPStripHashSuffix 从第一个 %23 一路删到 & / 结尾，把 path 削成 DismissAlert，
+//   丢失 /选择APP 层级 → 跳不到插件的目标子页（用户报「插件又不跳转了」）。
+//   v1.2.0：只删 %23 后紧随的数字标记（可带负号），遇 '/' '&' 即停，保留全部 path 层级。
+//   日志标记由 REWRITE 改为 REWRITE2，便于真机确认新逻辑生效。
+//   注意：17.log 中 pid=78913/78914 冷启动首条为带 path 深层 URL、无裸 prefs: 前缀，
+//   被当点击 hold→fire（用户报「手动开设置自动跳到杀后台前页面」）。此类 URL 与
+//   用户主动点击（如 78925 存储）在可见信号上不可区分，强行 DROP 会重演 v1.0.0
+//   误伤存储的老坑，故本版不改动该逻辑，待用户确认后再定夺。
 //
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
@@ -135,7 +146,12 @@ static BOOL QPIsBarePrefsURL(NSURL *url) {
     return [body length] == 0;
 }
 
-// 把 URL 里所有 %23 及其后的失效后缀整段删掉，直到下一个 & 或结尾。
+// 删除 URL 里每个 %23 及其【紧随的数字标记】（数字可带前导 '-'）。
+// 关键（v1.2.0）：只删到第一个非数字字符为止，遇到 '/' 或 '&' 立即停止，
+// 保留后续 path 层级。旧版从 %23 一路删到 & / 结尾，把深层 path 削掉：
+//   prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426
+//   旧 -> prefs:root=Tweaks&path=DismissAlert          （丢了 /选择APP，跳不到目标）
+//   新 -> prefs:root=Tweaks&path=DismissAlert/选择APP  （层级完整）
 static NSURL *QPStripHashSuffix(NSURL *url) {
     NSString *abs = [url absoluteString];
     if (!abs) return nil;
@@ -144,10 +160,15 @@ static NSURL *QPStripHashSuffix(NSURL *url) {
     while (true) {
         NSRange r = [m rangeOfString:@"%23"];
         if (r.location == NSNotFound) break;
-        NSUInteger end = r.location;
+        NSUInteger i = r.location + 3;          // 跳过 "%23"
         NSUInteger len = [m length];
-        while (end < len && [m characterAtIndex:end] != '&') end++;
-        [m deleteCharactersInRange:NSMakeRange(r.location, end - r.location)];
+        if (i < len && [m characterAtIndex:i] == '-') i++;  // 可选负号（如 %23-85）
+        while (i < len) {                        // 仅吞掉连续数字，遇到 '/' '&' 等即停
+            unichar c = [m characterAtIndex:i];
+            if (c >= '0' && c <= '9') i++;
+            else break;
+        }
+        [m deleteCharactersInRange:NSMakeRange(r.location, i - r.location)];
         changed = YES;
     }
     if (!changed || [m length] == 0) return nil;
@@ -191,7 +212,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             NSURL *fixed = QPStripHashSuffix(url);
             if (fixed) {
                 use = fixed;
-                QPLog([NSString stringWithFormat:@"REWRITE %@ -> %@",
+                QPLog([NSString stringWithFormat:@"REWRITE2 %@ -> %@",
                        [url absoluteString] ?: @"-", [use absoluteString] ?: @"-"]);
             }
 
@@ -267,10 +288,10 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.1.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.2.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.1.0 pid=%d bundle=%@ role=SB",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.2.0 pid=%d bundle=%@ role=SB",
                    getpid(), bid]);
         }
     }

@@ -96,33 +96,33 @@ jobs:
           grep -q "com.apple.Preferences" "$PL"
           # 必须 hook PSURLManager 的 processURL:... 记录路由
           grep -q "processURL:animated:fromSearch:withCompletion:" "$SD"
-          # v1.1.0：不得有全局 viewDidAppear / DUMP 诊断 hook —— 它会干扰偏好面板加载导致闪退
+          # v1.2.0：不得有全局 viewDidAppear / DUMP 诊断 hook —— 它会干扰偏好面板加载导致闪退
           if grep -q "DUMP ctrl=" "$SD"; then
-            echo "FATAL: v1.1.0 不应再有 DUMP 诊断 hook"; exit 1
+            echo "FATAL: v1.2.0 不应再有 DUMP 诊断 hook"; exit 1
           fi
           if grep -q "viewDidAppear" "$SD"; then
-            echo "FATAL: v1.1.0 不应 hook viewDidAppear（偏好面板闪退根因）"; exit 1
+            echo "FATAL: v1.2.0 不应 hook viewDidAppear（偏好面板闪退根因）"; exit 1
           fi
           if grep -q "QPSRCompat.skip" "$SD"; then
-            echo "FATAL: v1.1.0 不应再有 reopen skip 逻辑"; exit 1
+            echo "FATAL: v1.2.0 不应再有 reopen skip 逻辑"; exit 1
           fi
           if grep -q "killall" "$SD"; then
-            echo "FATAL: v1.1.0 不应再有 kill 逻辑"; exit 1
+            echo "FATAL: v1.2.0 不应再有 kill 逻辑"; exit 1
           fi
-          # v1.1.0 核心：MSHookMessageEx 保存 orig IMP + applicationState 判别
+          # v1.2.0 核心：MSHookMessageEx 保存 orig IMP + applicationState 判别
           grep -q "MSHookMessageEx" "$SD"
           grep -q "applicationState" "$SD"
           # 注意：只能 grep 编译后确实留在二进制里的字符串（日志字面量/selector）。
           # UIApplicationStateActive 是枚举常量（编译成 0）、dispatch_after 是链接符号，均不在字符串表。
           grep -q "state=" "$SD"
-          # v1.1.0 核心：裸 prefs: 丢弃（SKIP_BARE）+ 冷启动延迟放行（DELAY hold/fire）
+          # v1.2.0 核心：裸 prefs: 丢弃（SKIP_BARE）+ 冷启动延迟放行（DELAY hold/fire）
           grep -q "SKIP_BARE" "$SD"
           grep -q "DELAY hold" "$SD"
           grep -q "DELAY fire" "$SD"
-          # v1.1.0 核心：%23 后缀剥离 + 前台零延迟放行
-          grep -q "REWRITE" "$SD"
+          # v1.2.0 核心：%23 后缀剥离 + 前台零延迟放行
+          grep -q "REWRITE2" "$SD"
           grep -q "PASSTHRU" "$SD"
-          # v1.1.0 新增：裸 prefs: 标记手动开设置 + 其后自动重放丢弃 + 前台点击取消旧 hold
+          # v1.2.0 新增：裸 prefs: 标记手动开设置 + 其后自动重放丢弃 + 前台点击取消旧 hold
           # （均为日志字面量，编译后确实留在二进制里；QP_STARTUP_WINDOW 是宏会编译成常量，不 grep）
           grep -q "AUTO_OPEN" "$SD"
           grep -q "DROP auto-replay" "$SD"

@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.1.0 修复冷启跳存储：v1.0.0 用裸 prefs: 一刀切丢弃后续 URL，误伤了存储页跳转（prefs:root=General&amp;path=STORAGE_MGMT）。本版只丢无 path 的顶层自动重放，带 &amp;path= 的子页目标（存储等）一律放行。保留 1.5 秒提速与零干扰。开关可关闭日志。</string>
+			<string>v1.2.0 修复深层 path 跳转：旧版剥离 %23 后缀时把 DismissAlert%23-85/选择APP%232426 整段削掉，丢失 /选择APP 层级导致跳不到插件页。本版只删 %23 后的数字标记，保留 path 全部层级。保留冷启跳存储修复、1.5 秒提速与零干扰。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
