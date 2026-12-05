@@ -1,0 +1,123 @@
+name: build-qpsr-compat
+
+on:
+  push:
+    branches: [qpsr-compat-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: QPSRCompat
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version | head -3
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v xz; command -v dpkg-deb
+
+      - name: 安装 roothide/theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 写入 postinst（重签自身 dylib + 重启 SpringBoard，不碰任何原版文件）
+        run: |
+          set -e
+          mkdir -p layout/DEBIAN
+          cat > layout/DEBIAN/postinst <<'POSTINST'
+          #!/bin/sh
+          PREFIX=""
+          [ -d /var/jb ] && PREFIX="/var/jb"
+          LDID=""
+          if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
+          elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
+          fi
+          TARGET="$PREFIX/Library/MobileSubstrate/DynamicLibraries/QPSRCompat.dylib"
+          if [ -n "$LDID" ] && [ -f "$TARGET" ]; then
+              "$LDID" -S "$TARGET" >/dev/null 2>&1
+          fi
+          killall -9 SpringBoard >/dev/null 2>&1
+          exit 0
+          POSTINST
+          chmod 0755 layout/DEBIAN/postinst
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: 打包
+        run: |
+          set -e
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb | head -1)
+          echo "产物: $deb"
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb"
+
+      - name: 校验（dylib 架构 / filter / 偏好文件 / 无冲突标记）
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          deb=$(ls -t packages/*.deb | head -1)
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          ROOT="$RUNNER_TEMP/chk"
+          SD=$(find "$ROOT" -name "QPSRCompat.dylib" | head -1)
+          test -n "$SD"
+          PL=$(find "$ROOT" -name "QPSRCompat.plist" | head -1)
+          test -n "$PL"
+          grep -q "com.apple.springboard" "$PL"
+          "$LIPO" -info "$SD" | grep -qw arm64e
+          # 偏好面板文件齐全
+          find "$ROOT" -path "*QPSRCompatPrefs.bundle/Root.plist" | grep -q .
+          find "$ROOT" -path "*PreferenceLoader/Preferences/QPSRCompatPrefs.plist" | grep -q .
+          # 不得带 roothide patch 标记
+          if find "$ROOT" -name "*.roothidepatch" | grep -q .; then
+            echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1
+          fi
+          echo "校验通过"
+
+      - name: 上传 deb 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          deb=$(ls -t QPSRCompat/packages/*.deb | head -1)
+          name=$(basename "$deb")
+          cp "$deb" "./$name"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f "$name"
+          git commit -m "build: $name" || true
+          git push origin HEAD:qpsr-compat-build || git push -f origin HEAD:qpsr-compat-build
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qpsr-compat-rootless
+          path: QPSRCompat/packages/*.deb
+          if-no-files-found: error

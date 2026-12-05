@@ -1,0 +1,68 @@
+# QPSR 跳转兼容（QuickPrefs × SettingsRevamp）
+
+适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide（隐根）/ ElleKit / arm64e / rootless 打包。
+
+## 问题
+
+两个插件同时 hook「设置」的导航/路由：
+
+- **QuickPrefs**（注入 SpringBoard + Preferences）：3D Touch 快捷菜单激活后，用私有 URL
+  `prefs:root=%@&path=%@` 经 `-[UIApplication _openURL:]` 打开目标二级页。
+- **SettingsRevamp**（只注入 Preferences）：hook `PSURLManager -processURL:animated:fromSearch:withCompletion:`
+  及 `PSListController` / `PSUIPrefsListController`，对 specifiers 收纳分组。
+
+设置 App 后台驻留时，Revamp 已重组导航栈与 specifier 索引；QuickPrefs 的 `path=` 定位失效，
+于是跳转常卡在设置一级页。
+
+## 方案取舍
+
+### 方案 A（本补丁采用，稳妥）
+
+不修改任何设置内部导航控制器 / push 逻辑。只在 **SpringBoard** 侧拦截 QuickPrefs 发出的
+`prefs:` 私有 URL：
+
+1. 跳转前先关闭 Preferences（按 PID `SIGKILL`，失败回退 `killall`）；
+2. 短暂延时 0.45s；
+3. 用保存的原始 `-[UIApplication _openURL:]` IMP 重新打开目标 URL。
+
+Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常生效 → QuickPrefs 的目标页能正确进入。
+两个插件原有功能全部保留，互不覆盖、互不删除。
+
+### 为什么注入 SpringBoard 而不是 Preferences
+
+- **SpringBoard（采用）**：跳转 URL 从这里发出，在这里拦截是「发起侧」，杀 Preferences 时不会误伤
+  自身；URL 交给系统正常流程打开，等价于用户冷启动设置，兼容性最好。
+- **Preferences（未采用）**：补丁若注入设置进程，需要在进程内部把自己 kill 掉再 reopen，
+  当前调用栈会被中断，且容易与 QuickPrefs 在设置内的 Path Finder hook 形成循环跳转，风险高。
+  仅在必须捕获「设置进程内部发起的跳转」时才考虑，本场景不需要。
+
+### 方案 B（进阶，已放弃）
+
+设想协调两者 hook 顺序做路由代理兼容，保证 Revamp 收纳布局与 QuickPrefs 路由都正常。
+但两者对 `PSURLManager` / specifier 的改写层次不同，代理层难以稳定兜住所有 iOS 15 路由分支，
+更容易翻车，故不采用，只用 A。
+
+## 功能与开关
+
+- 偏好设置 →「QPSR 跳转兼容」→「启用跳转兼容」开关（默认开启）。
+  - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
+  - 关闭后补丁对 `prefs:` URL 完全放行，恢复两个插件原始行为。
+- 日志输出：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
+  关键字：`CTOR`、`INTERCEPT`、`KILL`、`REOPEN`。
+- RootHide 权限适配：kill 优先按 PID 发信号，失败回退 `killall`；**kill 失败也继续尝试跳转**，
+  绝不阻断功能。
+
+## 风险备注
+
+私有 URL（`prefs:root=...&path=...`）属于私有 API，苹果调整设置路由后可能失效。
+届时只需修改 `Tweak.x` 里的 URL 拼接/识别逻辑，不影响其他功能，也不影响两个原插件。
+
+## 工程文件
+
+- `Tweak.x` — 核心 hook（SpringBoard）
+- `Makefile` — arm64e / rootless / roothide scheme
+- `control` — 包元数据与依赖
+- `QPSRCompat.plist` — filter，只注入 `com.apple.springboard`
+- `layout/Library/PreferenceLoader/Preferences/QPSRCompatPrefs.plist` — 设置入口
+- `layout/Library/PreferenceBundles/QPSRCompatPrefs.bundle/` — 偏好面板（Root.plist / Info.plist）
+- `build-qpsr.yml` — GitHub Actions 编译脚本

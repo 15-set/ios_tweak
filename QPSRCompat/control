@@ -1,0 +1,16 @@
+Package: com.netskao.qpsrcompat
+Name: QPSR 跳转兼容
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
+ 两者同时 hook 设置导航后，设置后台驻留时 QuickPrefs 跳转常卡在一级页。
+ 本补丁在 SpringBoard 侧拦截 prefs: 私有 URL，跳转前先关闭 Preferences，
+ 短暂延时后用私有 URL 重新打开目标页，让设置冷启动、导航栈重建。
+ 保留两个插件全部功能，不影响 SettingsRevamp 的收纳布局与 QuickPrefs 快捷菜单。
+ 可在偏好设置中关闭本兼容逻辑。日志：/var/mobile/Library/Caches/QPSRCompat.log
+ 注意：私有 URL 属私有 API，苹果调整路由后可能失效。
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
+Pre-Depends: rootless-compat (>= 0.9)
