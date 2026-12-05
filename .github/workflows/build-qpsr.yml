@@ -79,7 +79,7 @@ jobs:
           dpkg-deb -I "$deb"
           dpkg-deb -c "$deb"
 
-      - name: 校验（dylib 架构 / filter / 偏好文件 / 无冲突标记）
+      - name: 校验（dylib 架构 / filter 双进程 / 偏好文件 / 无冲突标记）
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
@@ -92,6 +92,8 @@ jobs:
           PL=$(find "$ROOT" -name "QPSRCompat.plist" | head -1)
           test -n "$PL"
           grep -q "com.apple.springboard" "$PL"
+          # 必须同时注入 Preferences：设置内发起的跳转在该进程，漏了就不弹窗
+          grep -q "com.apple.Preferences" "$PL"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

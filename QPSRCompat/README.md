@@ -18,18 +18,27 @@
 
 ### 方案 A（本补丁采用，稳妥）
 
-不修改任何设置内部导航控制器 / push 逻辑。只在 **SpringBoard** 侧拦截 QuickPrefs 发出的
-`prefs:` 私有 URL：
+不修改任何设置内部导航控制器 / push 逻辑。**同时注入 SpringBoard 与 Preferences 两个进程**，
+拦截 QuickPrefs 发出的 `prefs:` 私有 URL：
 
-1. 跳转前弹出确认框（标题「QPSR 跳转兼容」），由用户决定是否注销「设置」；
-2. 点「注销并跳转」：关闭 Preferences（按 PID `SIGKILL`，失败回退 `killall`）→ 短暂延时 0.45s
-   → 用保存的原始 `-[UIApplication _openURL:]` IMP 重新打开目标 URL；
-3. 点「取消」：不杀任何进程，直接放行原始跳转；
-4. 30 秒无操作自动收起弹窗（不跳转），避免临时窗口残留。
+- **Preferences 进程**（设置 App 内点击/长按发起的跳转）：拦到 URL 后写入 pending 文件并发 Darwin
+  通知转交 SpringBoard，自身不杀进程、不改导航，拦截本次跳转等待用户确认。若 SpringBoard 2.5 秒内
+  未处理，超时兜底直接放行，绝不让跳转丢失。
+- **SpringBoard 进程**（桌面 3D Touch 发起的跳转，以及接收 Preferences 的转发）：弹出确认框
+  （标题「QPSR 跳转兼容」），由用户决定是否注销「设置」：
+  1. 点「注销并跳转」：关闭 Preferences（按 PID `SIGKILL`，失败回退 `killall`）→ 短暂延时 0.45s
+     → 用保存的原始 `-[UIApplication _openURL:]` IMP 重新打开目标 URL；
+  2. 点「取消」：不杀任何进程，直接放行原始跳转；
+  3. 30 秒无操作自动收起弹窗（不跳转），避免临时窗口残留。
 
 Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常生效 → QuickPrefs 的目标页能正确进入。
 两个插件原有功能全部保留，互不覆盖、互不删除。
 
+> 变更（v0.2.3）：修复「设置内发起的跳转不弹窗」。QuickPrefs 的跳转有两处来源：桌面 3D Touch
+> （SpringBoard 进程）与设置 App 内点击/长按（Preferences 进程）。之前 filter 只注入 SpringBoard，
+> 设置内跳转根本没被 hook，所以不弹窗。现改为双进程注入：Preferences 拦到 URL 后经 Darwin 通知
+> 转交 SpringBoard 统一弹窗、杀进程、重开；并加 2.5 秒超时兜底防止跳转丢失。
+>
 > 变更（v0.2.0）：跳转不再自动注销，改为弹出确认框由用户确认。
 >
 > 变更（v0.2.2）：修复偏好面板点击说明文字闪退。iOS 15 上 `PSStaticTextCell`
@@ -46,13 +55,13 @@ Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常
 >   入口 plist 恢复 `isController=true` + `detail`。之前纯 plist bundle 没有可执行文件，
 >   iOS 15 报「未能找到其可执行文件的位置」，入口直接不显示。
 
-### 为什么注入 SpringBoard 而不是 Preferences
+### 为什么杀进程与弹窗放在 SpringBoard
 
-- **SpringBoard（采用）**：跳转 URL 从这里发出，在这里拦截是「发起侧」，杀 Preferences 时不会误伤
-  自身；URL 交给系统正常流程打开，等价于用户冷启动设置，兼容性最好。确认框也在这里弹出。
-- **Preferences（未采用）**：补丁若注入设置进程，需要在进程内部把自己 kill 掉再 reopen，
-  当前调用栈会被中断，且容易与 QuickPrefs 在设置内的 Path Finder hook 形成循环跳转，风险高。
-  仅在必须捕获「设置进程内部发起的跳转」时才考虑，本场景不需要。
+- **SpringBoard**：跳转 URL 的最终打开在这里，杀 Preferences 时不会误伤自身；URL 交给系统正常
+  流程打开，等价于用户冷启动设置，兼容性最好。确认框也在这里弹出。
+- **Preferences（只拦截、不杀进程）**：设置内发起的跳转必须在这里才能拦到，但绝不在进程内部
+  把自己 kill 掉再 reopen——那样会中断当前调用栈，且容易与 QuickPrefs 的 Path Finder hook 形成
+  循环跳转。因此 Preferences 侧只做「拦截 + 转发 + 超时兜底」，杀进程与重开全部交给 SpringBoard。
 
 ### 方案 B（进阶，已放弃）
 
@@ -66,8 +75,9 @@ Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常
   - 开关存于 `com.netskao.qpsrcompat` 域的 `Enabled` 键。
   - 关闭后补丁对 `prefs:` URL 完全放行，恢复两个插件原始行为。
 - 日志文件：`/var/mobile/Library/Caches/QPSRCompat.log`（另有 Media / /tmp / jb 路径副本）。
-  关键字：`CTOR`、`INTERCEPT`、`ALERT SHOWN`、`ALERT CONFIRM`、`ALERT CANCEL`、`ALERT TIMEOUT`、
-  `KILL`、`REOPEN`、`DIRECT`。
+  关键字：`CTOR ... role=PREFS/SB`（进程与角色）、`INTERCEPT(PREFS)`、`INTERCEPT(SB)`、
+  `NOTIFY recv`、`ALERT SHOWN`、`ALERT CONFIRM`、`ALERT CANCEL`、`ALERT TIMEOUT`、
+  `FORWARD TIMEOUT`、`KILL`、`REOPEN`、`DIRECT`。
 - RootHide 权限适配：确认注销后 kill 优先按 PID 发信号，失败回退 `killall`；**kill 失败也继续尝试跳转**，
   绝不阻断功能。
 
@@ -92,10 +102,10 @@ python3 tools/make_icon.py layout/Library/PreferenceBundles/QPSRCompatPrefs.bund
 
 ## 工程文件
 
-- `Tweak.x` — 核心 hook（SpringBoard）
+- `Tweak.x` — 核心 hook（SpringBoard + Preferences 双进程）
 - `Makefile` — arm64e / rootless / roothide scheme + 面板子工程
 - `control` — 包元数据与依赖
-- `QPSRCompat.plist` — filter，只注入 `com.apple.springboard`
+- `QPSRCompat.plist` — filter，同时注入 `com.apple.springboard` 与 `com.apple.Preferences`
 - `layout/Library/PreferenceLoader/Preferences/QPSRCompatPrefs.plist` — 设置入口（icon + detail）
 - `QPSRCompatPrefs/` — 偏好面板子工程（编译真实 bundle dylib）
   - `QPSRCompatListController.m` — 面板控制器（PSListController 子类）

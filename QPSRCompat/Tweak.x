@@ -1,26 +1,29 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（方案 A）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（方案 A / 双进程）
 //
 // 背景：
-//   QuickPrefs 注入 SpringBoard + Preferences，用私有 URL `prefs:root=%@&path=%@`
-//   经 -[UIApplication _openURL:] 跳转设置二级页；同时它 hook 3D Touch 快捷菜单
-//   (activateShortcut:withBundleIdentifier:forIconView:) 发起跳转。
-//   SettingsRevamp 只注入 Preferences，hook PSURLManager -processURL:animated:fromSearch:withCompletion:
-//   与 PSListController/PSUIPrefsListController，对 specifiers 重新收纳分组。
-//   两者都改设置导航/路由。当 Preferences 后台驻留时，导航栈已被 Revamp 重组，
-//   QuickPrefs 的 path 定位失效 → 卡在设置一级页。
+//   QuickPrefs 注入 SpringBoard + Preferences 两个进程，用私有 URL
+//   `prefs:root=%@&path=%@` 经 -[UIApplication _openURL:] 跳转设置二级页：
+//     * 桌面 3D Touch 快捷菜单发起的跳转在 SpringBoard 进程
+//     * 设置 App 内长按/点击发起的跳转在 Preferences 进程
+//   SettingsRevamp 只注入 Preferences，hook PSURLManager -processURL:... 与
+//   PSListController/PSUIPrefsListController，对 specifiers 重新收纳分组。
+//   当 Preferences 后台驻留时，导航栈已被 Revamp 重组，QuickPrefs 的 path 定位
+//   失效 → 卡在设置一级页（"设置归纳里的 URL 失效"）。
 //
 // 方案 A（本实现）：
-//   不触碰任何设置内部导航/路由的 push 逻辑。只在 SpringBoard 侧拦截 QuickPrefs
-//   发出的 `prefs:` 私有 URL：先弹出确认框由用户决定是否注销 Preferences，
-//   用户确认后才关闭 Preferences、短暂延时，再用原始 -_openURL: 打开目标 URL，
-//   让 Preferences 冷启动、导航栈全新构建，从而规避两个插件修改后的导航栈冲突。
-//   用户取消则直接放行原始跳转，不做任何进程操作。
+//   不触碰任何设置内部导航/路由的 push 逻辑。只在两个进程拦截 QuickPrefs 的
+//   `prefs:` 私有 URL：
+//     * Preferences 进程：拦到后写 pending + 发 Darwin 通知转交 SpringBoard，
+//       自身不杀进程（杀自己会中断调用栈），拦截本次跳转等待用户确认；
+//       若 SpringBoard 未及时处理，2.5 秒后超时兜底直接放行。
+//     * SpringBoard 进程：收到通知后弹确认框；点「注销并跳转」才关闭
+//       Preferences、短暂延时，用原始 -_openURL: 打开目标 URL，让 Preferences
+//       冷启动、导航栈全新构建；点「取消」则直接放行原跳转。
 //
-// 注入点取舍（详见 README 说明）：
-//   * SpringBoard（本包采用）：跳转的发起方在这里，杀 Preferences 时不会误伤自身；
-//     URL 由系统正常流程打开，Reload 后 Revamp 的收纳布局照常生效。
-//   * Preferences（未采用）：若注入 Preferences，需在进程内杀掉自己再 reopen，
-//     会导致当前调用栈被中断，且 Easy 触发循环跳转，风险高。
+// 注入点取舍（详见 README）：
+//   * SpringBoard 负责杀 Preferences 与重开：不会误伤自身，URL 由系统正常流程
+//     打开，Reload 后 Revamp 的收纳布局照常生效。
+//   * Preferences 只做拦截与转发：不修改任何导航/路由，风险最低。
 //
 // 私有 URL 属于私有 API，苹果调整路由后可能失效，届时改 URL 拼接即可，不影响其他功能。
 //
@@ -41,11 +44,20 @@ extern char **environ; // posix_spawn 需要
 
 // Preferences app 的 bundle id（仅用于日志与识别）
 #define QP_PREFS_BUNDLE  @"com.apple.Preferences"
+#define QP_SB_BUNDLE     @"com.apple.springboard"
 // 开关保存的偏好域 / 键（与偏好设置 bundle 的 defaults/key 对应）
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
 // 注销后到重新打开 URL 之间的延时（秒）
 #define QP_REOPEN_DELAY  0.45
+// Preferences 转交 SpringBoard 后，多久未处理则兜底放行（秒）
+#define QP_FORWARD_TIMEOUT 2.5
+// SpringBoard 与 Preferences 之间的跳转转发通知名
+#define QP_JUMP_NOTIFY   "com.netskao.qpsrcompat.jump"
+
+// 当前进程标识（%ctor 里初始化）
+static BOOL QPIsPrefs = NO;
+static BOOL QPIsSpringBoard = NO;
 
 @interface UIApplication (QPSRPrivate)
 - (BOOL)_openURL:(NSURL *)url;
@@ -109,6 +121,42 @@ static BOOL QPEnabled(void) {
         } @catch (NSException *e) { }
     }
     return YES; // 默认启用
+}
+
+// ---------------- 跨进程 pending 文件 ----------------
+// Darwin 通知不能携带 userInfo，故 URL 字符串写入共享文件，由 SpringBoard 读取。
+static NSArray *QPPendingPaths(void) {
+    return @[@"/var/mobile/Library/Caches/QPSRCompat.pending",
+             @"/tmp/QPSRCompat.pending",
+             @"/var/jb/var/mobile/Library/Caches/QPSRCompat.pending"];
+}
+
+static void QPWritePending(NSString *abs) {
+    for (NSString *p in QPPendingPaths()) {
+        @try {
+            [[abs dataUsingEncoding:NSUTF8StringEncoding] writeToFile:p atomically:YES];
+        } @catch (NSException *e) { }
+    }
+}
+
+// 读取并清除 pending（读到一个即清除全部，防止重复处理）
+static NSString *QPReadPendingAndClear(void) {
+    NSString *found = nil;
+    for (NSString *p in QPPendingPaths()) {
+        @try {
+            NSString *s = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
+            if (s.length && !found) found = s;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+                [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+            }
+        } @catch (NSException *e) { }
+    }
+    return found;
+}
+
+static void QPNotifyJump(void) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR(QP_JUMP_NOTIFY), NULL, NULL, true);
 }
 
 // ---------------- 查找 Preferences 进程 PID ----------------
@@ -275,7 +323,27 @@ static void QPShowConfirm(UIApplication *app, NSURL *target, NSString *abs) {
     });
 }
 
-// ---------------- Hook SpringBoard 的 URL 打开 ----------------
+// SpringBoard 收到 Preferences 的转发通知：读取 URL → 弹确认框
+static void QPJumpNotifyCallback(CFNotificationCenterRef center, void *observer,
+                                 CFStringRef name, const void *object,
+                                 CFDictionaryRef userInfo) {
+    @autoreleasepool {
+        NSString *abs = QPReadPendingAndClear();
+        if (!abs.length) {
+            QPLog(@"NOTIFY recv but no pending (skip)");
+            return;
+        }
+        NSURL *url = [NSURL URLWithString:abs];
+        if (!url) {
+            QPLog([NSString stringWithFormat:@"NOTIFY bad URL %@", abs]);
+            return;
+        }
+        QPLog([NSString stringWithFormat:@"NOTIFY recv %@", abs]);
+        QPShowConfirm([UIApplication sharedApplication], url, abs);
+    }
+}
+
+// ---------------- Hook 两个进程的 URL 打开 ----------------
 %hook UIApplication
 
 - (BOOL)_openURL:(NSURL *)url {
@@ -288,27 +356,62 @@ static void QPShowConfirm(UIApplication *app, NSURL *target, NSString *abs) {
     }
 
     NSString *abs = [url absoluteString] ?: @"-";
-    QPLog([NSString stringWithFormat:@"INTERCEPT %@", abs]);
 
-    // 方案 A（改为用户确认）：弹确认框，由用户决定是否注销设置再跳转
-    UIApplication *app = self;
-    NSURL *target = [url copy];
-    QPShowConfirm(app, target, abs);
+    if (QPIsPrefs) {
+        // Preferences 进程：写 pending + 通知 SpringBoard，拦截本次跳转等待确认。
+        // 不杀自己（会中断调用栈），也不改任何导航/路由。
+        QPLog([NSString stringWithFormat:@"INTERCEPT(PREFS) %@", abs]);
+        QPWritePending(abs);
+        QPNotifyJump();
 
-    // 拦截本次，后续由用户选择：确认 → 延时重开；取消 → 直接放行
-    return YES;
+        UIApplication *app = self;
+        NSURL *target = [url copy];
+        // 超时兜底：SpringBoard 未及时处理则直接放行，绝不让跳转丢失
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(QP_FORWARD_TIMEOUT * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            NSString *left = QPReadPendingAndClear();
+            if (left.length) {
+                QPLog([NSString stringWithFormat:@"FORWARD TIMEOUT -> direct open %@", abs]);
+                QPOpenOriginal(app, target, abs, @"DIRECT(timeout)");
+            }
+        });
+        return YES;
+    }
+
+    if (QPIsSpringBoard) {
+        // SpringBoard 进程（桌面 3D Touch 发起）：直接弹确认框
+        QPLog([NSString stringWithFormat:@"INTERCEPT(SB) %@", abs]);
+        QPShowConfirm(self, [url copy], abs);
+        return YES;
+    }
+
+    return %orig;
 }
 
 %end
 
 %ctor {
     @autoreleasepool {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
+        QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
+        QPIsSpringBoard = [bid isEqualToString:QP_SB_BUNDLE];
+
         // 在 %init 安装 hook 之前保存原始 IMP
         Method m = class_getInstanceMethod([UIApplication class], @selector(_openURL:));
         if (m) QPOrigOpenURL = method_getImplementation(m);
         %init;
-        QPLog([NSString stringWithFormat:@"CTOR QPSRCompat pid=%d bundle=%@ enabled=%@ origIMP=%@",
-               getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-",
+
+        if (QPIsSpringBoard) {
+            // 注册 Darwin 通知：接收 Preferences 转发的跳转请求
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                            NULL, QPJumpNotifyCallback,
+                                            CFSTR(QP_JUMP_NOTIFY), NULL,
+                                            CFNotificationSuspensionBehaviorDeliverImmediately);
+        }
+
+        QPLog([NSString stringWithFormat:@"CTOR QPSRCompat pid=%d bundle=%@ role=%@ enabled=%@ origIMP=%@",
+               getpid(), bid,
+               QPIsPrefs ? @"PREFS" : (QPIsSpringBoard ? @"SB" : @"OTHER"),
                QPEnabled() ? @"YES" : @"NO",
                QPOrigOpenURL ? @"YES" : @"NO"]);
     }
