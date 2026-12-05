@@ -1,19 +1,16 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.7.0
+Version: 0.8.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
- 经真机日志证实「注销重启设置」方案无效且会导致反复强杀闪退，本补丁零干扰运行：
- 不杀进程、不弹窗，两个插件行为与未安装时基本一致。
- v0.7.0 修复「手动打开设置延时后自己跳 Tweaks」+「杀后台后跳任何目标都先去 Tweaks」：
- QPSRCompat-11.log 证实 QuickPrefs 冷启动会自动重放一条 prefs:root=Tweaks%23数字，
- 它永远是冷启动窗口内【第一条】URL，并非用户点击；v0.6.0 误把它当用户目标放行，
- 而把用户真正点击的后续 URL 当噪音丢弃，故总是跳 Tweaks。本版冷启动窗口内：
- 第 1 条无条件丢弃（自动重放），第 2 条视为用户真实点击并延迟到 Revamp 就绪后放行，
- 第 3 条及以后丢弃；稳定期所有 URL 立即放行零延迟。%23 失效后缀清理覆盖 root 与 path。
- 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / ROUTE / REWRITE / DELAY /
- DROP(auto #1) / DROP(tap #N) 前缀），可在偏好设置中关闭。
+ v0.8.0 零干扰来源诊断版：v0.5~v0.7 按「冷启动第几条 URL 是用户点击」推断反复被真机推翻，
+ 按到达顺序判别不可靠。本版完全不干预跳转——所有 URL 立即原样放行，不延迟、不丢弃、
+ 不改写、不杀进程、不弹窗、不 hook viewDidAppear，两个插件行为与未装补丁一致。
+ 唯一动作是记录每条 URL 的来源特征：TRACE（启动后时间/URL/anim/fromSearch/completion/
+ applicationState）与 FRAME（调用栈前 14 帧），用于区分用户点击与 QuickPrefs 自动重放。
+ 装后按说明抓一次日志发回，据此做最终精确修复版。
+ 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / TRACE / FRAME 前缀），可在偏好设置中关闭。
  注意：私有 URL 属私有 API，苹果调整路由后可能失效。
 Maintainer: King
 Author: King

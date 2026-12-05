@@ -96,29 +96,37 @@ jobs:
           grep -q "com.apple.Preferences" "$PL"
           # 必须 hook PSURLManager 的 processURL:... 记录路由
           grep -q "processURL:animated:fromSearch:withCompletion:" "$SD"
-          # v0.7.0：不得有全局 viewDidAppear / DUMP 诊断 hook —— 它会干扰偏好面板加载导致闪退
+          # v0.8.0：不得有全局 viewDidAppear / DUMP 诊断 hook —— 它会干扰偏好面板加载导致闪退
           if grep -q "DUMP ctrl=" "$SD"; then
-            echo "FATAL: v0.7.0 不应再有 DUMP 诊断 hook"; exit 1
+            echo "FATAL: v0.8.0 不应再有 DUMP 诊断 hook"; exit 1
           fi
           if grep -q "viewDidAppear" "$SD"; then
-            echo "FATAL: v0.7.0 不应 hook viewDidAppear（偏好面板闪退根因）"; exit 1
+            echo "FATAL: v0.8.0 不应 hook viewDidAppear（偏好面板闪退根因）"; exit 1
           fi
           if grep -q "QPSRCompat.skip" "$SD"; then
-            echo "FATAL: v0.7.0 不应再有 reopen skip 逻辑"; exit 1
+            echo "FATAL: v0.8.0 不应再有 reopen skip 逻辑"; exit 1
           fi
           if grep -q "killall" "$SD"; then
-            echo "FATAL: v0.7.0 不应再有 kill 逻辑"; exit 1
+            echo "FATAL: v0.8.0 不应再有 kill 逻辑"; exit 1
           fi
-          # v0.7.0 核心修复 1：MSHookMessageEx 保存 orig IMP + 冷启动延迟放行（DELAY / DROP）
+          # v0.8.0 零干扰基线：不得有任何干预逻辑（延迟/丢弃/改写/自动重放判别）
+          if grep -q "DELAY" "$SD"; then
+            echo "FATAL: v0.8.0 是零干扰诊断版，不应有 DELAY"; exit 1
+          fi
+          if grep -q "dispatch_after" "$SD"; then
+            echo "FATAL: v0.8.0 不应有延迟放行"; exit 1
+          fi
+          if grep -q "DROP " "$SD"; then
+            echo "FATAL: v0.8.0 不应丢弃 URL"; exit 1
+          fi
+          if grep -q "REWRITE" "$SD"; then
+            echo "FATAL: v0.8.0 不应改写 URL"; exit 1
+          fi
+          # v0.8.0 核心：MSHookMessageEx 保存 orig IMP + 来源诊断 TRACE / FRAME 调用栈
           grep -q "MSHookMessageEx" "$SD"
-          grep -q "DELAY" "$SD"
-          grep -q "DROP" "$SD"
-          # v0.7.0 核心：首条自动重放丢弃 + 第二条用户点击放行（两者必须都在二进制日志串里）
-          grep -q "auto #1" "$SD"
-          grep -q "tap #2" "$SD"
-          # v0.7.0 核心修复 2：%23 后缀剥离（REWRITE 日志）
-          grep -q "%23" "$SD"
-          grep -q "REWRITE" "$SD"
+          grep -q "TRACE" "$SD"
+          grep -q "FRAME" "$SD"
+          grep -q "callStackSymbols" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

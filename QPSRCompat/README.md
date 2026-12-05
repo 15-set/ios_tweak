@@ -43,6 +43,23 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.8.0）：零干扰来源诊断版。v0.5~v0.7 按「冷启动第几条 URL 是用户点击」推断，
+> 被真机日志反复推翻：v0.6.0 把第一条当用户点击（实际是 QuickPrefs 自动重放的 Tweaks%23N）
+> → 自动跳 Tweaks；v0.7.0 把第一条当自动重放丢弃（QPSRCompat-12.log 583/598 显示第一条其实是
+> General / Tweaks 这类用户目标）→ 杀后台第一次只进设置一级菜单。**按到达顺序判别不可靠**。
+> 本版彻底零干扰：所有 URL 立即原样放行，不延迟、不丢弃、不改写、不杀进程、不弹窗，
+> 与未装补丁表现一致，绝不闪退。只新增来源诊断：`TRACE`（启动后时间、URL、anim/fromSearch、
+> completion 类型、applicationState）与 `FRAME`（调用栈前 14 帧）。调用栈能直接显示这条 URL
+> 是 QuickPrefs 发起、还是系统冷启动恢复路径，据此做最终精确版。
+>
+> **抓包步骤**（装后手动 respring 一次，开关保持开启）：
+> 1. 打开设置 App，进入 QuickPrefs，`[清除日志]`（若有）或记下当前日志末尾位置；
+> 2. **杀掉「设置」后台**，从 QuickPrefs 点一个目标（如 Tweaks）→ 这是「冷启动 + 用户点击」；
+> 3. 再杀后台，手动打开「设置」App 不点任何东西 → 这是「冷启动 + 自动重放」；
+> 4. 不杀后台，连续点几次不同目标 → 这是「稳定期 + 用户点击」；
+> 5. 把 `QPSRCompat.log` 发回。重点看每组 `TRACE` 后紧跟的 `FRAME`：哪些帧含 `QuickPrefs`、
+>    哪些是 `UIApplication`/`_restore`/`PSURLManager` 系统路径，以及 `completion` 是否 nil。
+>
 > 变更（v0.7.0）：修复「手动打开设置延时后自己跳 Tweaks」+「杀后台后跳任何目标都先去 Tweaks」。
 > QPSRCompat-11.log 证实 v0.6.0 的假设错误：QuickPrefs 每次冷启动会自动重放一条
 > `prefs:root=Tweaks%23数字`（554/560/566/578 行），它【永远是窗口内第一条】；用户真正点击的

@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v0.7.0 零干扰修复版：不再注销/重启设置。修复冷启动自动跳 Tweaks、杀后台后跳任何目标都先去 Tweaks 的问题——冷启动首条 Tweaks%23N 是 QuickPrefs 自动重放，本版丢弃它、放行紧随其后你真正点的目标，稳定期零延迟。开关可关闭日志。</string>
+			<string>v0.8.0 零干扰来源诊断版：完全不干预跳转，所有 URL 原样立即放行，绝不闪退。只记录每条跳转的调用栈（TRACE / FRAME），用于定位「用户点击」与「QuickPrefs 冷启动自动重放」的区别。请按说明抓一次日志发回。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
