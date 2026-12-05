@@ -151,6 +151,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
         NSString *stateStr = (appState == UIApplicationStateActive) ? @"0" :
                              (appState == UIApplicationStateInactive) ? @"1" : @"2";
         BOOL inStartup = (elapsed >= 0 && elapsed < QP_STARTUP_WINDOW);
+        NSURL *use = url;   // 默认原样；块内可能被 %23 剥离替换
 
         if (QPIsPrefs && QPEnabled()) {
             QPLog([NSString stringWithFormat:@"TRACE t=%.3f state=%@ url=%@ anim=%@ search=%@",
@@ -163,7 +164,6 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 return;
             }
 
-            NSURL *use = url;
             NSURL *fixed = QPStripHashSuffix(url);
             if (fixed) {
                 use = fixed;
@@ -201,6 +201,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLog([NSString stringWithFormat:@"PASSTHRU t=%.3f state=%@ %@", elapsed, stateStr, [use absoluteString] ?: @"-"]);
         }
 
+        // 走到这里：前台零延迟放行（use 已含 %23 剥离）/ 开关关闭 / 非 Preferences 进程（use==url）
         if (QPOrigProcessURL) {
             ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(self, _cmd, use, animated, fromSearch, completion);
         }
