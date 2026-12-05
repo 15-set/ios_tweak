@@ -1,33 +1,38 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v0.9.0 · 基于 applicationState 精确放行）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.0.0 · 提速 + 修复手动开设置自动跳）
 //
-// ===== v0.8.0 诊断的决定性发现（QPSRCompat-13.log）=====
-//   每条 URL 的 applicationState 把「冷启动/自动重放」和「用户前台点击」干净分开：
-//     进程 72954（杀后台后点目标）:
-//       TRACE #1 t=0.080 url=prefs:            state=2   ← 裸 prefs: 系统噪音
-//       TRACE #2 t=0.083 url=Prefs:root=Tweaks  state=2   ← 用户目标，但 state=2=Revamp 未就绪 → 进一级页
-//     进程 72955（手动开设置后点击）:
-//       TRACE #1 t=0.070 url=prefs:            state=2   ← 冷启动裸噪音
-//       TRACE #2 t=9.360 url=Prefs:root=Tweaks  state=0   ← 用户点击，前台 → 正常
-//     进程 72952（点开面板）:
-//       TRACE #1 t=8.295 url=prefs:root=Tweaks%23-85&path=QuickPrefs%23-85 state=2
-//       —— 进程已活 8 秒，Revamp 早就绪，虽 state=2 也不该延迟。
-//   anim / fromSearch / completion 三者所有 URL 完全相同，无判别价值；调用栈形状不同但太重。
-//   => 判别条件 = applicationState + 进程启动后经过时长（elapsed），不是 URL 到达位置。
+// ===== v0.9.0 回顾（已验证有效）=====
+//   判别信号 = applicationState + 进程启动经过时长（elapsed）。
+//   冷启动/自动重放 state=2 且 t≈0.07s；用户前台点击 state=0 且 t 大得多。
+//   v0.9.0 已让杀后台冷启动能跳到正确位置，用户确认通过。
 //
-// ===== v0.9.0 逻辑 =====
-//   1. 裸 prefs:（无 root/path body）且 elapsed<窗口 → 系统冷启动噪音，丢弃
-//      （这就是用户看到的「杀后台第一次跳进设置一级菜单」）。稳定期裸 prefs: 仍放行。
-//   2. 冷启动窗口内（elapsed<3s）且 state!=Active 的带 root URL → Revamp 未就绪：
-//      延迟到窗口末尾再调原始实现；窗口内若来多条，用递增序号只放最后一条（用户最新意图），
-//      前面被取代的直接跳过，避免像 v0.5.0 那样多条同时 fire 互相覆盖。
-//   3. 前台（state=Active）或进程已稳定 → 立即原样放行，零延迟。
-//   4. %23 失效后缀全量剥离（root + path，继承 v0.5.0）。
+// ===== QPSRCompat-15.log 暴露的两个残留问题 =====
+//   1)「慢」：冷启动窗口写死 3.0s，目标 URL 一律 hold 到 3s 才 fire。
+//      日志 hold t=0.06~0.08 → fire ≈3s，体感约 3 秒延迟。实测 Revamp 远早于 3s 就绪，
+//      窗口偏保守。
+//   2)「手动打开设置 app 延迟一会自己跳 Tweaks」：
+//      决定性证据 = 裸 prefs: 是「手动打开设置」的指纹：
+//        pid=75512: prefs:(裸) → prefs:root=General&path=STORAGE_MGMT
+//        pid=75513: prefs:(裸) → Prefs:root=Tweaks → 3s 后 fire Tweaks（自动跳！）
+//      而所有「用户点击跳转」的进程开头都没有裸 prefs:，直接是带 root URL：
+//        75460/75506: prefs:root=...%23N（单条目标）
+//        75515/22/24/25: %23N 噪音在前 + 干净目标在后 → fire 后者
+//      当前代码只丢掉裸 prefs: 本身，却把它后面跟随的自动重放 URL 当目标 hold 起来再 fire。
+//      另外 pid=75513 用户前台点击(state=0)走 PASSTHRU 未递增 seq，旧 hold 没被 supersede，
+//      于是 fire 又跳一次 → 「延迟一会自己跳」。
+//
+// ===== v1.0.0 三处修复 =====
+//   1. 启动窗口 3.0s → 1.5s（提速一半；Revamp 实测远早于此就绪）。
+//   2. 裸 prefs: 冷启动出现时置 QPAutoOpen 标记；窗口内其后的带 root URL 判定为
+//      「手动打开设置的自动重放」，直接 DROP，不 hold 不 fire。
+//   3. 前台点击（PASSTHRU）与第二次裸 prefs: 到来时递增 QPStartupSeq，
+//      让尚未 fire 的旧 hold 变成 superseded，杜绝「点完后又自己跳」。
+//   保留：%23 失效后缀全量剥离、只 fire 窗口内最后一条、applicationState 判别。
 //   零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
 //
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
-//   前缀：CTOR / TRACE（含 state） / REWRITE / SKIP_BARE / DELAY hold / DELAY fire /
-//         DELAY superseded / PASSTHRU。
+//   前缀：CTOR / TRACE / REWRITE / SKIP_BARE / AUTO_OPEN / DROP auto-replay /
+//         DELAY hold / DELAY fire / DELAY superseded / CANCEL stale hold / PASSTHRU。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -40,12 +45,13 @@
 #define QP_SB_BUNDLE     @"com.apple.springboard"
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
-#define QP_STARTUP_WINDOW 3.0
+#define QP_STARTUP_WINDOW 1.5
 
 static BOOL QPIsPrefs = NO;
 static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
-static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条
+static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条 / 用于取消旧 hold
+static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 手动打开设置，其后 URL 为自动重放
 
 @interface PSURLManager : NSObject
 + (instancetype)sharedManager;
@@ -110,7 +116,7 @@ static BOOL QPEnabled(void) {
     return YES;
 }
 
-// 裸 prefs:（scheme 后无 body）判定 —— 系统冷启动噪音
+// 裸 prefs:（scheme 后无 body）判定 —— 手动打开设置 / 系统冷启动噪音
 static BOOL QPIsBarePrefsURL(NSURL *url) {
     NSString *scheme = [[url scheme] lowercaseString];
     if (![scheme isEqualToString:@"prefs"] && ![scheme isEqualToString:@"preferences"]) return NO;
@@ -158,9 +164,18 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                    elapsed, stateStr, [url absoluteString] ?: @"-",
                    animated ? @"Y" : @"N", fromSearch ? @"Y" : @"N"]);
 
-            // 1. 冷启动窗口内的裸 prefs: → 系统噪音，丢弃（避免落到设置一级菜单）
-            if (inStartup && QPIsBarePrefsURL(url)) {
+            // 1. 裸 prefs: 处理
+            if (QPIsBarePrefsURL(url)) {
                 QPLog([NSString stringWithFormat:@"SKIP_BARE t=%.3f %@", elapsed, [url absoluteString] ?: @"-"]);
+                if (inStartup) {
+                    // 手动打开设置的指纹：标记之，并取消此前 hold 的目标
+                    QPAutoOpen = YES;
+                    QPLog([NSString stringWithFormat:@"AUTO_OPEN t=%.3f", elapsed]);
+                    if (QPStartupSeq > 0) {
+                        QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
+                        QPStartupSeq++;
+                    }
+                }
                 return;
             }
 
@@ -171,8 +186,15 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                        [url absoluteString] ?: @"-", [use absoluteString] ?: @"-"]);
             }
 
-            // 2. 冷启动窗口 + 非前台 → Revamp 未就绪：延迟放行，只保留最后一条
+            // 2. 冷启动窗口 + 非前台
             if (inStartup && appState != UIApplicationStateActive) {
+                if (QPAutoOpen) {
+                    // 手动打开设置后跟随的 URL = 系统自动重放，不是用户点击 → 丢弃
+                    QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, [use absoluteString] ?: @"-"]);
+                    QPStartupSeq++;   // 作废更早的 hold
+                    return;
+                }
+                // 真正的点击跳转：Revamp 尚未注入完成，延迟到窗口末尾；多条只放最后一条
                 unsigned long mySeq = ++QPStartupSeq;
                 NSURL *held = [use copy];
                 id heldCompletion = [completion copy];
@@ -198,6 +220,11 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             }
 
             // 3. 前台 / 进程稳定 → 立即放行，零延迟
+            //    有未 fire 的 hold 时递增 seq 让它 superseded，杜绝「点完后又自己跳」
+            if (QPStartupSeq > 0) {
+                QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
+                QPStartupSeq++;
+            }
             QPLog([NSString stringWithFormat:@"PASSTHRU t=%.3f state=%@ %@", elapsed, stateStr, [use absoluteString] ?: @"-"]);
         }
 
@@ -212,6 +239,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
     @autoreleasepool {
         QPProcStart = CFAbsoluteTimeGetCurrent();
         QPStartupSeq = 0;
+        QPAutoOpen = NO;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
         if (QPIsPrefs) {
@@ -222,10 +250,10 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.9.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.0.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v0.9.0 pid=%d bundle=%@ role=SB",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.0.0 pid=%d bundle=%@ role=SB",
                    getpid(), bid]);
         }
     }

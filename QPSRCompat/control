@@ -1,19 +1,19 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.9.0
+Version: 1.0.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
- v0.9.0 基于 applicationState 精确放行。v0.8.0 诊断日志证实：每条 URL 的
- applicationState 能干净区分来源——冷启动/后台重放的 URL 全是 state=2 且在进程启动 0.08 秒内到达，
- 用户前台点击全是 state=0；anim/fromSearch/completion 三者无判别价值。
- 本版：① 冷启动窗口内的裸 prefs:（无 root/path，系统噪音）直接丢弃——这正是「杀后台第一次
- 只进设置一级菜单」的原因；② 冷启动窗口内 state!=Active 的带 root URL，Revamp 尚未注入完成，
- 延迟到窗口末尾放行，窗口内多条用递增序号只放最后一条（用户最新意图），避免像 v0.5.0 那样
- 多条同时 fire 互相覆盖；③ 前台点击或进程已稳定则立即原样放行、零延迟。
- %23 失效后缀全量剥离（root + path）。零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
+ v1.0.0 在 v0.9.0 基于 applicationState 精确放行的基础上提速并修复「手动打开设置后自己跳」：
+ ① 冷启动窗口由 3 秒缩短为 1.5 秒，Revamp 实测远早于此就绪，跳转体感快一半；
+ ② 日志证实「手动打开设置 app」以裸 prefs: 开头（点击跳转进程均无此特征），
+ 本版以此标记冷启动窗口内其后跟随的 URL 为系统自动重放，直接丢弃，不再延迟放行造成自动跳页；
+ ③ 前台点击/再次裸 prefs: 到来时递增序号作废尚未 fire 的旧 hold，杜绝「点完后又自己跳一次」。
+ 保留 v0.9.0 的 state 判别：冷启动 state!=Active 的点击目标延迟到窗口末尾、多条只放最后一条；
+ 前台或进程稳定则零延迟放行；%23 失效后缀全量剥离（root + path）。
+ 零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
  日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / TRACE / REWRITE / SKIP_BARE /
- DELAY / PASSTHRU 前缀），可在偏好设置中关闭。
+ AUTO_OPEN / DROP / DELAY / CANCEL / PASSTHRU 前缀），可在偏好设置中关闭。
  注意：私有 URL 属私有 API，苹果调整路由后可能失效。
 Maintainer: King
 Author: King

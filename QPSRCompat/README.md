@@ -43,6 +43,25 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.0.0）：提速 + 修复「手动打开设置 app 延迟一会自己跳 Tweaks」。v0.9.0 已让杀后台冷启动
+> 跳到正确位置（用户确认），但 QPSRCompat-15.log 暴露两个残留问题：
+> 1. **慢**：启动窗口写死 3.0s，所有冷启动目标 URL 一律 hold 到 ≈3s 才 fire（日志 hold t≈0.07 → fire≈3s），
+>    而 Revamp 实测远早于 3s 就绪 → 窗口缩到 **1.5s**，体感快一倍。
+> 2. **手动开设置自己跳**：决定性证据是**裸 `prefs:` 是「手动打开设置」的指纹**——
+>    pid=75512/75513 都以裸 `prefs:` 开头，其后跟随的 `Prefs:root=Tweaks` / `prefs:root=General...`
+>    是系统自动重放；而所有用户点击跳转的进程（75460/75506/75515/75522/75524/75525）都没有裸 `prefs:`。
+>    旧版只丢掉裸 `prefs:` 本身，却把其后重放 URL 当目标 hold 起来，3s 后 fire → 自动跳页。
+>    另外 pid=75513 用户前台点击走 PASSTHRU 时未递增 seq，旧 hold 没被 supersede，于是 fire 又跳一次。
+>
+> 本版三处修复：
+> 1. 窗口 `QP_STARTUP_WINDOW` 3.0 → **1.5**；
+> 2. 冷启动窗口内出现裸 `prefs:` 时置 `QPAutoOpen` 标记，其后 `state != Active` 的带 root URL
+>    判定为系统自动重放，`DROP auto-replay` 直接丢弃、不 hold 不 fire；
+> 3. 前台点击 / 再次裸 `prefs:` 到来时递增 `QPStartupSeq`，作废尚未 fire 的旧 hold
+>    （`CANCEL stale hold`），杜绝「点完后又自己跳」。
+> 保留 v0.9.0 的 state 判别、%23 全量剥离、多条只放最后一条；零干扰基线不变。
+> 新日志前缀：`AUTO_OPEN` / `DROP auto-replay` / `CANCEL stale hold`。
+>
 > 变更（v0.9.0）：基于 `applicationState` 精确放行。v0.8.0 诊断日志（QPSRCompat-13.log）给出决定性证据：
 > 每条 URL 的 `applicationState` 干净区分来源——冷启动/自动重放全是 `state=2` 且在进程启动约 0.08 秒内到达
 > （72954 的 `prefs:` 与 `Prefs:root=Tweaks` 都是 t≈0.08、state=2），用户前台点击全是 `state=0`
