@@ -1,16 +1,19 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 0.8.0
+Version: 0.9.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
- v0.8.0 零干扰来源诊断版：v0.5~v0.7 按「冷启动第几条 URL 是用户点击」推断反复被真机推翻，
- 按到达顺序判别不可靠。本版完全不干预跳转——所有 URL 立即原样放行，不延迟、不丢弃、
- 不改写、不杀进程、不弹窗、不 hook viewDidAppear，两个插件行为与未装补丁一致。
- 唯一动作是记录每条 URL 的来源特征：TRACE（启动后时间/URL/anim/fromSearch/completion/
- applicationState）与 FRAME（调用栈前 14 帧），用于区分用户点击与 QuickPrefs 自动重放。
- 装后按说明抓一次日志发回，据此做最终精确修复版。
- 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / TRACE / FRAME 前缀），可在偏好设置中关闭。
+ v0.9.0 基于 applicationState 精确放行。v0.8.0 诊断日志证实：每条 URL 的
+ applicationState 能干净区分来源——冷启动/后台重放的 URL 全是 state=2 且在进程启动 0.08 秒内到达，
+ 用户前台点击全是 state=0；anim/fromSearch/completion 三者无判别价值。
+ 本版：① 冷启动窗口内的裸 prefs:（无 root/path，系统噪音）直接丢弃——这正是「杀后台第一次
+ 只进设置一级菜单」的原因；② 冷启动窗口内 state!=Active 的带 root URL，Revamp 尚未注入完成，
+ 延迟到窗口末尾放行，窗口内多条用递增序号只放最后一条（用户最新意图），避免像 v0.5.0 那样
+ 多条同时 fire 互相覆盖；③ 前台点击或进程已稳定则立即原样放行、零延迟。
+ %23 失效后缀全量剥离（root + path）。零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
+ 日志：/var/mobile/Library/Caches/QPSRCompat.log（CTOR / TRACE / REWRITE / SKIP_BARE /
+ DELAY / PASSTHRU 前缀），可在偏好设置中关闭。
  注意：私有 URL 属私有 API，苹果调整路由后可能失效。
 Maintainer: King
 Author: King

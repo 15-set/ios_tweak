@@ -43,6 +43,21 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.9.0）：基于 `applicationState` 精确放行。v0.8.0 诊断日志（QPSRCompat-13.log）给出决定性证据：
+> 每条 URL 的 `applicationState` 干净区分来源——冷启动/自动重放全是 `state=2` 且在进程启动约 0.08 秒内到达
+> （72954 的 `prefs:` 与 `Prefs:root=Tweaks` 都是 t≈0.08、state=2），用户前台点击全是 `state=0`
+> （72955 的 Tweaks/BATTERY/General 都是 t=9s+、state=0）。`anim`/`fromSearch`/`completion` 三者
+> 所有 URL 完全相同、无判别价值。而 72952 那条 `t=8.295 state=2` 是点开面板——进程已活 8 秒、Revamp
+> 早就绪，故不能只看 state，要 state + elapsed 联判。
+>
+> 本版三条规则：
+> 1. **冷启动窗口内的裸 `prefs:`（无 root/path）直接丢弃** —— 这就是「杀后台第一次只进设置一级菜单」的元凶；
+> 2. **冷启动窗口内 `state != Active` 的带 root URL** —— Revamp 未注入完，延迟到窗口末尾放行；
+>    窗口内多条用递增序号只放最后一条（用户最新意图），避免 v0.5.0 那种多条同时 fire 互相覆盖；
+> 3. **前台点击 / 进程已稳定** —— 立即原样放行、零延迟。
+> `%23` 失效后缀全量剥离（root+path）。零干扰基线不变：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
+> 日志前缀 `CTOR` / `TRACE`（含 state）/ `REWRITE` / `SKIP_BARE` / `DELAY hold|fire|superseded` / `PASSTHRU`。
+>
 > 变更（v0.8.0）：零干扰来源诊断版。v0.5~v0.7 按「冷启动第几条 URL 是用户点击」推断，
 > 被真机日志反复推翻：v0.6.0 把第一条当用户点击（实际是 QuickPrefs 自动重放的 Tweaks%23N）
 > → 自动跳 Tweaks；v0.7.0 把第一条当自动重放丢弃（QPSRCompat-12.log 583/598 显示第一条其实是
