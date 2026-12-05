@@ -1,58 +1,46 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.2.0 · 修复深层 path 被 %23 剥离误删）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.3.0 · 外部跳转意图捕获）
 //
-// ===== v0.9.0 回顾（已验证有效）=====
-//   判别信号 = applicationState + 进程启动经过时长（elapsed）。
-//   冷启动/自动重放 state=2 且 t≈0.07s；用户前台点击 state=0 且 t 大得多。
-//   v0.9.0 已让杀后台冷启动能跳到正确位置，用户确认通过。
+// ===== 历史回顾 =====
+//   v0.9.0：用 applicationState + 进程启动经过时长区分冷启点击与前台点击，冷启跳转可用。
+//   v1.0.0：窗口 3s→1.5s；裸 prefs: 视为「手动打开设置」；前台点击递增 seq 取消旧 hold。
+//   v1.1.0：裸 prefs: 后仅无 path 的 URL 才丢弃，带 &path= 的存储页保留（修复冷启跳存储误伤）。
+//   v1.2.0：%23 剥离只删紧随的数字标记，保留 / 深层 path（修复插件子页跳不到）。
 //
-// ===== QPSRCompat-15.log 暴露的两个残留问题 =====
-//   1)「慢」：冷启动窗口写死 3.0s，目标 URL 一律 hold 到 3s 才 fire。
-//      日志 hold t=0.06~0.08 → fire ≈3s，体感约 3 秒延迟。实测 Revamp 远早于 3s 就绪，
-//      窗口偏保守。
-//   2)「手动打开设置 app 延迟一会自己跳 Tweaks」：
-//      决定性证据 = 裸 prefs: 是「手动打开设置」的指纹：
-//        pid=75512: prefs:(裸) → prefs:root=General&path=STORAGE_MGMT
-//        pid=75513: prefs:(裸) → Prefs:root=Tweaks → 3s 后 fire Tweaks（自动跳！）
-//      而所有「用户点击跳转」的进程开头都没有裸 prefs:，直接是带 root URL：
-//        75460/75506: prefs:root=...%23N（单条目标）
-//        75515/22/24/25: %23N 噪音在前 + 干净目标在后 → fire 后者
-//      当前代码只丢掉裸 prefs: 本身，却把它后面跟随的自动重放 URL 当目标 hold 起来再 fire。
-//      另外 pid=75513 用户前台点击(state=0)走 PASSTHRU 未递增 seq，旧 hold 没被 supersede，
-//      于是 fire 又跳一次 → 「延迟一会自己跳」。
+// ===== QPSRCompat-18.log 暴露的 v1.2.0 残留问题 =====
+//   成功样本（有真实目标 URL，冷启进程中没有裸 prefs:）：
+//     pid=80046  prefs:root=Tweaks&path=OpenSSH       → hold → fire
+//     pid=80056  General%23-85&path=STORAGE_MGMT%23-85 + Prefs:root=BATTERY_USAGE → fire BATTERY_USAGE
+//     pid=80058  BATTERY_USAGE%23-85 + Prefs:root=Tweaks                       → fire Tweaks
+//   失败样本（冷启进程以裸 prefs: 开头，其后只有无 path 的 Prefs:root=Tweaks）：
+//     pid=80059  prefs: → AUTO_OPEN → Prefs:root=Tweaks → DROP auto-replay → 停在一级设置菜单
+//     pid=80060  同上，之后 state=0 的点击才 PASSTHRU 正常
+//   也就是说：QuickPrefs 从桌面/快捷指令冷启跳「Tweaks 列表」时，Settings 进程收到的
+//   序列与「手动点设置图标后 QuickPrefs 自动重放」完全相同 —— 都是裸 prefs: +
+//   Prefs:root=Tweaks。v1.1 的一刀切 DROP 会把真实跳转一并丢掉，这就是「只能用一次、
+//   第二次冷启动只到一级页」的直接原因。可见信号已不足以区分，必须从 SpringBoard 侧取证。
 //
-// ===== v1.0.0 三处修复 =====
-//   1. 启动窗口 3.0s → 1.5s（提速一半；Revamp 实测远早于此就绪）。
-//   2. 裸 prefs: 冷启动出现时置 QPAutoOpen 标记；窗口内其后的带 root URL 判定为
-//      「手动打开设置的自动重放」，直接 DROP，不 hold 不 fire。
-//   3. 前台点击（PASSTHRU）与第二次裸 prefs: 到来时递增 QPStartupSeq，
-//      让尚未 fire 的旧 hold 变成 superseded，杜绝「点完后又自己跳」。
-//   保留：%23 失效后缀全量剥离、只 fire 窗口内最后一条、applicationState 判别。
-//   零干扰基线：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
-//
-// ===== QPSRCompat-16.log 暴露的 v1.0.0 误伤（v1.1.0 修复）=====
-//   v1.0.0 用裸 prefs: 一刀切 DROP 其后 URL，16.log 里被 DROP 的 3 条全部是
-//   prefs:root=General&path=STORAGE_MGMT —— 正是用户要跳的存储页（冷启跳存储失效）。
-//   而真正要丢的 15.log 75513 自动重放是无 path 的 Prefs:root=Tweaks。两者区别就是 &path=。
-//   13.log DUMP 证实 path=STORAGE_MGMT 能打开 STStorageController（iPhone储存空间页），URL 有效。
-//   v1.1.0：裸 prefs: 后的 URL 仅当【无 path】才 DROP；带 &path= 的子页目标一律
-//   KEEP path target 放行，走正常 delay→fire。1.5s 窗口与其余逻辑不变。
-//
-// ===== QPSRCompat-17.log 暴露的 v1.1.0 误伤（v1.2.0 修复）=====
-//   出现全新深层 URL：prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426
-//   旧 QPStripHashSuffix 从第一个 %23 一路删到 & / 结尾，把 path 削成 DismissAlert，
-//   丢失 /选择APP 层级 → 跳不到插件的目标子页（用户报「插件又不跳转了」）。
-//   v1.2.0：只删 %23 后紧随的数字标记（可带负号），遇 '/' '&' 即停，保留全部 path 层级。
-//   日志标记由 REWRITE 改为 REWRITE2，便于真机确认新逻辑生效。
-//   注意：17.log 中 pid=78913/78914 冷启动首条为带 path 深层 URL、无裸 prefs: 前缀，
-//   被当点击 hold→fire（用户报「手动开设置自动跳到杀后台前页面」）。此类 URL 与
-//   用户主动点击（如 78925 存储）在可见信号上不可区分，强行 DROP 会重演 v1.0.0
-//   误伤存储的老坑，故本版不改动该逻辑，待用户确认后再定夺。
+// ===== v1.3.0 方案：外部跳转意图标记 =====
+//   1. SpringBoard 进程 hook -[UIApplication openURL:]、
+//      -[UIApplication openURL:options:completionHandler:]、
+//      -[LSApplicationWorkspace openURL:]，只记录 scheme 为 prefs/preferences 且
+//      带 body 的 URL，写入 /var/mobile/Library/Caches/QPSRCompat.intent
+//      （格式：CFAbsoluteTime|URL）。原样调用 orig，零干扰。
+//   2. Preferences 进程在 %ctor 读取标记，仅当「记录时间早于本进程启动 ≤3s」才认作
+//      本次冷启动的外部跳转意图。手动点设置图标不会产生这个标记，因此不会重演
+//      「手动打开设置自己跳 Tweaks」。
+//   3. 冷启动窗口内裸 prefs: 之后的无 path URL：
+//        · 有有效外部意图 → KEEP external，按原逻辑 hold → fire；
+//        · 无外部意图 → 维持 v1.1 的 DROP auto-replay。
+//   4. 兜底：若标记存在但目标 URL 始终没送到 Preferences（只看到裸 prefs:），
+//      在窗口末尾直接 fire 标记里的 URL（先做 %23 剥离）。QPStartupFired 防止重复跳。
+//   5. 保留 v1.2 %23 剥离、前台零延迟 PASSTHRU、CANCEL stale hold 等全部行为。
 //
 // 开关：com.netskao.qpsrcompat / Enabled（默认开）。
 // 日志：/var/mobile/Library/Caches/QPSRCompat.log
-//   前缀：CTOR / TRACE / REWRITE / SKIP_BARE / AUTO_OPEN / DROP auto-replay /
-//         KEEP path target / DELAY hold / DELAY fire / DELAY superseded /
-//         CANCEL stale hold / PASSTHRU。
+//   前缀：CTOR / TRACE / SB INTENT / INTENT load / AUTO_OPEN / KEEP external /
+//         KEEP path target / DROP auto-replay / SKIP_BARE / DELAY hold/fire /
+//         DELAY superseded / FIRE external fallback / FALLBACK skip / CANCEL stale hold /
+//         PASSTHRU / REWRITE2。
 // 适配：iPhone13 Pro Max / iOS 15.3.1 / 多巴胺 + RootHide(隐根) / ElleKit / arm64e / rootless
 
 #import <UIKit/UIKit.h>
@@ -66,12 +54,20 @@
 #define QP_DEFAULTS      @"com.netskao.qpsrcompat"
 #define QP_KEY_ENABLED   @"Enabled"
 #define QP_STARTUP_WINDOW 1.5
+#define QP_INTENT_PATH   @"/var/mobile/Library/Caches/QPSRCompat.intent"
 
 static BOOL QPIsPrefs = NO;
 static CFAbsoluteTime QPProcStart = 0;
 static IMP QPOrigProcessURL = NULL;
 static unsigned long QPStartupSeq = 0;   // 冷启动窗口内递增序号：只放最后一条 / 用于取消旧 hold
-static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 手动打开设置，其后 URL 为自动重放
+static BOOL QPAutoOpen = NO;             // 冷启动窗口内出现过裸 prefs: → 可能是手动打开设置
+static BOOL QPStartupFired = NO;         // 本次冷启动窗口是否已经真正 fire 过目标（兜底去重）
+
+static IMP QPOrigSBOpenURL = NULL;
+static IMP QPOrigSBOpenURLOptions = NULL;
+static IMP QPOrigWSOpenURL = NULL;
+static NSURL *QPExternalIntentURL = nil;
+static CFAbsoluteTime QPExternalIntentTime = 0;
 
 @interface PSURLManager : NSObject
 + (instancetype)sharedManager;
@@ -147,11 +143,7 @@ static BOOL QPIsBarePrefsURL(NSURL *url) {
 }
 
 // 删除 URL 里每个 %23 及其【紧随的数字标记】（数字可带前导 '-'）。
-// 关键（v1.2.0）：只删到第一个非数字字符为止，遇到 '/' 或 '&' 立即停止，
-// 保留后续 path 层级。旧版从 %23 一路删到 & / 结尾，把深层 path 削掉：
-//   prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426
-//   旧 -> prefs:root=Tweaks&path=DismissAlert          （丢了 /选择APP，跳不到目标）
-//   新 -> prefs:root=Tweaks&path=DismissAlert/选择APP  （层级完整）
+// 只删到第一个非数字字符为止，遇到 '/' 或 '&' 立即停止，保留后续 path 层级。
 static NSURL *QPStripHashSuffix(NSURL *url) {
     NSString *abs = [url absoluteString];
     if (!abs) return nil;
@@ -175,6 +167,91 @@ static NSURL *QPStripHashSuffix(NSURL *url) {
     return [NSURL URLWithString:m];
 }
 
+// ---------------- SpringBoard 侧：记录外部 prefs: 跳转意图（只写文件，原样放行）----------------
+static BOOL QPIsPrefsWithBody(NSURL *url) {
+    if (!url) return NO;
+    NSString *scheme = [[url scheme] lowercaseString];
+    if (![scheme isEqualToString:@"prefs"] && ![scheme isEqualToString:@"preferences"]) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    return abs.length > ([scheme length] + 1);
+}
+
+static void QPSBRecordIntent(NSURL *url) {
+    @autoreleasepool {
+        if (!QPIsPrefsWithBody(url)) return;
+        NSString *abs = [url absoluteString] ?: @"";
+        NSString *line = [NSString stringWithFormat:@"%.6f|%@", CFAbsoluteTimeGetCurrent(), abs];
+        @try {
+            [line writeToFile:QP_INTENT_PATH atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        } @catch (NSException *e) { }
+        QPLog([NSString stringWithFormat:@"SB INTENT %@", abs]);
+    }
+}
+
+static BOOL QPHookSBOpenURL(id self, SEL _cmd, NSURL *url) {
+    QPSBRecordIntent(url);
+    if (QPOrigSBOpenURL) {
+        return ((BOOL (*)(id, SEL, NSURL *))QPOrigSBOpenURL)(self, _cmd, url);
+    }
+    return NO;
+}
+
+static BOOL QPHookSBOpenURLOptions(id self, SEL _cmd, NSURL *url, NSDictionary *options, id completion) {
+    QPSBRecordIntent(url);
+    if (QPOrigSBOpenURLOptions) {
+        return ((BOOL (*)(id, SEL, NSURL *, NSDictionary *, id))QPOrigSBOpenURLOptions)(
+            self, _cmd, url, options, completion);
+    }
+    return NO;
+}
+
+static BOOL QPHookWSOpenURL(id self, SEL _cmd, NSURL *url) {
+    QPSBRecordIntent(url);
+    if (QPOrigWSOpenURL) {
+        return ((BOOL (*)(id, SEL, NSURL *))QPOrigWSOpenURL)(self, _cmd, url);
+    }
+    return NO;
+}
+
+// ---------------- Preferences 侧：读取/消费外部跳转意图 ----------------
+static void QPLoadIntent(void) {
+    @autoreleasepool {
+        @try {
+            NSString *s = [NSString stringWithContentsOfFile:QP_INTENT_PATH
+                                                    encoding:NSUTF8StringEncoding error:NULL];
+            NSArray *parts = [s componentsSeparatedByString:@"|"];
+            if ([parts count] >= 2) {
+                CFAbsoluteTime t = [[parts objectAtIndex:0] doubleValue];
+                NSString *urlStr = [[parts subarrayWithRange:NSMakeRange(1, [parts count] - 1)]
+                                    componentsJoinedByString:@"|"];
+                NSURL *u = [NSURL URLWithString:urlStr];
+                // 只认「本进程启动前 3s 内」由 SpringBoard 记录的意图；
+                // 手动点设置图标不会产生它，避免重演 v1.0 的自动跳 Tweaks。
+                if (u && t >= QPProcStart - 3.0 && t <= QPProcStart + 0.15) {
+                    QPExternalIntentURL = [u copy];
+                    QPExternalIntentTime = t;
+                }
+            }
+        } @catch (NSException *e) { }
+        QPLog([NSString stringWithFormat:@"INTENT load %@ fresh=%@",
+               QPExternalIntentURL ? [QPExternalIntentURL absoluteString] : @"-",
+               QPExternalIntentURL ? @"YES" : @"NO"]);
+    }
+}
+
+static BOOL QPHasFreshIntent(void) {
+    if (!QPExternalIntentURL) return NO;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    return (now - QPExternalIntentTime) <= 3.0;
+}
+
+static void QPConsumeIntent(void) {
+    QPExternalIntentURL = nil;
+    @try {
+        [@"" writeToFile:QP_INTENT_PATH atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    } @catch (NSException *e) { }
+}
+
 // ---------------- Hook（MSHookMessageEx：保留原始 IMP 以便延迟调用）----------------
 static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOOL fromSearch, id completion) {
     @autoreleasepool {
@@ -190,20 +267,58 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
         NSURL *use = url;   // 默认原样；块内可能被 %23 剥离替换
 
         if (QPIsPrefs && QPEnabled()) {
-            QPLog([NSString stringWithFormat:@"TRACE t=%.3f state=%@ url=%@ anim=%@ search=%@",
+            QPLog([NSString stringWithFormat:@"TRACE t=%.3f state=%@ url=%@ anim=%@ search=%@ comp=%@",
                    elapsed, stateStr, [url absoluteString] ?: @"-",
-                   animated ? @"Y" : @"N", fromSearch ? @"Y" : @"N"]);
+                   animated ? @"Y" : @"N", fromSearch ? @"Y" : @"N",
+                   completion ? @"Y" : @"N"]);
 
             // 1. 裸 prefs: 处理
             if (QPIsBarePrefsURL(url)) {
                 QPLog([NSString stringWithFormat:@"SKIP_BARE t=%.3f %@", elapsed, [url absoluteString] ?: @"-"]);
                 if (inStartup) {
-                    // 手动打开设置的指纹：标记之，并取消此前 hold 的目标
+                    BOOL freshIntent = QPHasFreshIntent();
                     QPAutoOpen = YES;
-                    QPLog([NSString stringWithFormat:@"AUTO_OPEN t=%.3f", elapsed]);
-                    if (QPStartupSeq > 0) {
-                        QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
-                        QPStartupSeq++;
+                    QPLog([NSString stringWithFormat:@"AUTO_OPEN t=%.3f intent=%@",
+                           elapsed, freshIntent ? @"YES" : @"NO"]);
+                    if (freshIntent) {
+                        // 外部跳转：不要取消更早的目标 hold；并在窗口末尾准备兜底 fire。
+                        if (QPStartupSeq == 0 && !QPStartupFired) {
+                            NSURL *intent = [QPExternalIntentURL copy];
+                            NSURL *clean = QPStripHashSuffix(intent) ?: intent;
+                            if (clean) {
+                                unsigned long mySeq = ++QPStartupSeq;
+                                double wait = QP_STARTUP_WINDOW - elapsed;
+                                if (wait < 0.25) wait = 0.25;
+                                QPLog([NSString stringWithFormat:@"DELAY fallback hold seq=%lu %@",
+                                       mySeq, [clean absoluteString] ?: @"-"]);
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
+                                               dispatch_get_main_queue(), ^{
+                                    @autoreleasepool {
+                                        if (mySeq != QPStartupSeq) {
+                                            QPLog([NSString stringWithFormat:@"FALLBACK superseded seq=%lu", mySeq]);
+                                            return;
+                                        }
+                                        if (QPStartupFired) {
+                                            QPLog([NSString stringWithFormat:@"FALLBACK skip (target already fired) seq=%lu", mySeq]);
+                                            return;
+                                        }
+                                        QPStartupFired = YES;
+                                        QPLog([NSString stringWithFormat:@"FIRE external fallback %@",
+                                               [clean absoluteString] ?: @"-"]);
+                                        QPConsumeIntent();
+                                        if (QPOrigProcessURL) {
+                                            ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
+                                                self, _cmd, clean, NO, NO, nil);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    } else {
+                        if (QPStartupSeq > 0) {
+                            QPLog([NSString stringWithFormat:@"CANCEL stale hold seq=%lu", QPStartupSeq]);
+                            QPStartupSeq++;
+                        }
                     }
                 }
                 return;
@@ -219,18 +334,25 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             // 2. 冷启动窗口 + 非前台
             if (inStartup && appState != UIApplicationStateActive) {
                 if (QPAutoOpen) {
-                    // v1.1.0：裸 prefs: 之后的 URL 按有无 &path= 区分（16.log 证据）：
-                    //   无 path 的顶层页（Prefs:root=Tweaks / BATTERY_USAGE）= 手动开设置时的自动重放 → 丢弃；
-                    //   带 path 的明确子页（prefs:root=General&path=STORAGE_MGMT 存储页）= 用户真实跳转 → 放行。
-                    //   v1.0.0 一刀切 DROP 误伤了冷启跳存储，本版收窄。
+                    // 裸 prefs: 后的 URL：带 path 的是明确子页目标，放行；
+                    // 无 path 的顶层页：有外部意图标记才是真实跳转，否则是自动重放，丢弃。
                     NSString *absStr = [use absoluteString] ?: @"";
                     BOOL hasPath = ([absStr rangeOfString:@"path=" options:NSCaseInsensitiveSearch].location != NSNotFound);
                     if (!hasPath) {
-                        QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
-                        QPStartupSeq++;   // 作废更早的 hold
-                        return;
+                        if (QPHasFreshIntent()) {
+                            QPLog([NSString stringWithFormat:@"KEEP external t=%.3f %@ intent=%@",
+                                   elapsed, absStr,
+                                   QPExternalIntentURL ? [QPExternalIntentURL absoluteString] : @"-"]);
+                            QPConsumeIntent();
+                        } else {
+                            QPLog([NSString stringWithFormat:@"DROP auto-replay t=%.3f %@", elapsed, absStr]);
+                            QPStartupSeq++;   // 作废更早的 hold
+                            return;
+                        }
+                    } else {
+                        QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
+                        if (QPHasFreshIntent()) QPConsumeIntent();
                     }
-                    QPLog([NSString stringWithFormat:@"KEEP path target t=%.3f %@", elapsed, absStr]);
                 }
                 // 真正的点击跳转：Revamp 尚未注入完成，延迟到窗口末尾；多条只放最后一条
                 unsigned long mySeq = ++QPStartupSeq;
@@ -247,6 +369,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                             QPLog([NSString stringWithFormat:@"DELAY superseded seq=%lu %@", mySeq, [held absoluteString] ?: @"-"]);
                             return;
                         }
+                        QPStartupFired = YES;
                         QPLog([NSString stringWithFormat:@"DELAY fire seq=%lu %@", mySeq, [held absoluteString] ?: @"-"]);
                         if (QPOrigProcessURL) {
                             ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))QPOrigProcessURL)(
@@ -278,6 +401,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
         QPProcStart = CFAbsoluteTimeGetCurrent();
         QPStartupSeq = 0;
         QPAutoOpen = NO;
+        QPStartupFired = NO;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"-";
         QPIsPrefs = [bid isEqualToString:QP_PREFS_BUNDLE];
         if (QPIsPrefs) {
@@ -285,14 +409,38 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             if (pm) {
                 SEL sel = @selector(processURL:animated:fromSearch:withCompletion:);
                 if (class_getInstanceMethod(pm, sel)) {
-                    MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, &QPOrigProcessURL);
+                    MSHookMessageEx(pm, sel, (IMP)QPHookedProcessURL, (IMP *)&QPOrigProcessURL);
                 }
             }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.2.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
+            QPLoadIntent();
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.3.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
         } else {
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.2.0 pid=%d bundle=%@ role=SB",
-                   getpid(), bid]);
+            // SpringBoard：只记录外部 prefs: 意图，不改跳转行为
+            int hooks = 0;
+            Class app = objc_getClass("UIApplication");
+            if (app) {
+                SEL s1 = @selector(openURL:);
+                if (class_getInstanceMethod(app, s1)) {
+                    MSHookMessageEx(app, s1, (IMP)QPHookSBOpenURL, (IMP *)&QPOrigSBOpenURL);
+                    hooks++;
+                }
+                SEL s2 = @selector(openURL:options:completionHandler:);
+                if (class_getInstanceMethod(app, s2)) {
+                    MSHookMessageEx(app, s2, (IMP)QPHookSBOpenURLOptions, (IMP *)&QPOrigSBOpenURLOptions);
+                    hooks++;
+                }
+            }
+            Class ws = objc_getClass("LSApplicationWorkspace");
+            if (ws) {
+                SEL s3 = @selector(openURL:);
+                if (class_getInstanceMethod(ws, s3)) {
+                    MSHookMessageEx(ws, s3, (IMP)QPHookWSOpenURL, (IMP *)&QPOrigWSOpenURL);
+                    hooks++;
+                }
+            }
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.3.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+                   getpid(), bid, hooks]);
         }
     }
 }

@@ -128,6 +128,13 @@ jobs:
           grep -q "DROP auto-replay" "$SD"
           grep -q "KEEP path target" "$SD"
           grep -q "CANCEL stale hold" "$SD"
+          # v1.3.0 核心：SpringBoard 记录外部 prefs: 意图 + 冷启识别 + 兜底 fire
+          grep -q "SB INTENT" "$SD"
+          grep -q "INTENT load" "$SD"
+          grep -q "KEEP external" "$SD"
+          grep -q "FIRE external fallback" "$SD"
+          grep -q "QPSRCompat.intent" "$SD"
+          grep -q "intentHooks" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

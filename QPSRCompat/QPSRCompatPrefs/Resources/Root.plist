@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.2.0 修复深层 path 跳转：旧版剥离 %23 后缀时把 DismissAlert%23-85/选择APP%232426 整段削掉，丢失 /选择APP 层级导致跳不到插件页。本版只删 %23 后的数字标记，保留 path 全部层级。保留冷启跳存储修复、1.5 秒提速与零干扰。开关可关闭日志。</string>
+			<string>v1.3.0 修复冷启动只能跳一次：从 SpringBoard 记录外部 prefs 跳转意图，区分「手动打开设置自动重放」与真实跳转，无 path 的 Tweaks 目标也能正常放行，并在目标 URL 丢失时兜底跳转。保留 v1.2 深层 path、v1.1 存储页、1.5 秒提速与零干扰。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

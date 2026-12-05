@@ -43,6 +43,23 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.3.0）：修复「冷启动只能跳一次，第二次只到一级设置菜单」。QPSRCompat-18.log
+> 里失败进程（pid=80059/80060）都是裸 `prefs:` 开头，后面只有无 path 的 `Prefs:root=Tweaks`，
+> 被 v1.1 的「无 path 一律 DROP」当成自动重放丢掉；而这与「手动点设置图标后 QuickPrefs
+> 自动重放」在 Settings 进程可见信号上完全相同，继续靠 URL 猜没有出路。
+> 本版改为从 **SpringBoard 侧取证**：hook `UIApplication -openURL:`、
+> `-openURL:options:completionHandler:` 与 `LSApplicationWorkspace -openURL:`，把外部
+> `prefs:` 跳转意图写入 `/var/mobile/Library/Caches/QPSRCompat.intent`（带 CFAbsoluteTime）。
+> Preferences 冷启 `%ctor` 读取该标记，只认「记录时间早于本进程启动 3 秒内」的意图：
+> - 有标记：裸 `prefs:` 后的无 path 目标记 `KEEP external` 正常 `hold → fire`；
+> - 无标记：维持 v1.1 的 `DROP auto-replay`，手动开设置不会自己跳 Tweaks；
+> - 有标记但目标 URL 始终没送到 Preferences：窗口末尾 `FIRE external fallback` 直接跳标记 URL，
+>   `QPStartupFired` 防止与正常目标重复跳。
+> 手动点设置图标不会触发 SpringBoard 的外部 `prefs:` 打开，因此不会重演 v1.0 的自动跳问题。
+> 保留 v1.2 深层 path 修复、v1.1 存储页修复、v1.0 的 1.5s 提速与零干扰基线。
+> 新增日志前缀：`SB INTENT` / `INTENT load` / `KEEP external` / `DELAY fallback hold` /
+> `FIRE external fallback` / `FALLBACK superseded` / `FALLBACK skip`；`TRACE` 增加 `comp=` 字段。
+>
 > 变更（v1.2.0）：修复「深层 path 插件页跳不到」。QPSRCompat-17.log 出现全新深层 URL
 > `prefs:root=Tweaks%232426&path=DismissAlert%23-85/选择APP%232426`，旧版 `%23` 剥离逻辑
 > 从第一个 `%23` 一路删到结尾，把 path 削成 `DismissAlert`，丢掉 `/选择APP` 层级 → 跳不到目标子页。
