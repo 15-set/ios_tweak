@@ -43,6 +43,19 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.5.0）：按真机 `URLMETHOD` 清单全量 hook SpringBoard 侧 URL 发起口。
+> QPSRCompat-20.log 打印出的真实 selector 与 v1.4.0 假设的不一致：UIApplication 上是
+> `openURL:withCompletionHandler:`、`_openURL:originatingView:options:completionHandler:`、
+> `_openURL:options:openApplicationEndpoint:completionHandler:`、`_applicationOpenURL:payload:`；
+> LSApplicationWorkspace 上是 `openURL:withOptions:`、`openURL:withOptions:error:`、
+> `openURL:configuration:completionHandler:`、`_sf_openURL:withOptions:completionHandler:`。
+> v1.4.0 hook 的 `openURL:options:error:` 等根本不存在，所以仍零 `SB INTENT`。
+> 同时 `STACK ambiguous-no-path` 证实无 path 的 `Prefs:root=Tweaks` 经 `_CFXNotificationPost`
+> 在 Preferences 进程内部发出，属于状态恢复/自动重放；真实快捷跳转指纹是
+> `prefs:root=Tweaks%23-85`（81231 成功 fire）。本版把上述 selector 全量 hook，按类分别
+> 保存 orig IMP，确保外部 `prefs:` 意图一定落进标记文件；无标记继续 DROP 内部重放。
+> v1.4 的 `URLMETHOD` / `STACK` 取证与 v1.3 的意图判定、`FIRE external fallback` 全部保留。
+>
 > 变更（v1.4.0）：补齐外部跳转意图的捕获口。QPSRCompat-19.log 里 `intentHooks=3` 说明
 > v1.3.0 的三个公开 `openURL` hook 都装上了，但整份日志没有一条 `SB INTENT`，所有
 > `INTENT load - fresh=NO` —— QuickPrefs 发起跳转走的不是公开 `openURL:`，而是私有

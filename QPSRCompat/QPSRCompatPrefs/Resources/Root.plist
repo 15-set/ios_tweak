@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v1.4.0 补齐外部跳转意图捕获：新增私有 _openURL: 及 LaunchServices 下游 hook，并在日志中输出 URLMETHOD 与调用栈 STACK，用于精准修复冷启跳 Tweaks。保留 v1.3 意图标记、v1.2 深层 path、v1.1 存储页与零干扰。开关可关闭日志。</string>
+			<string>v1.5.0 按真机 URLMETHOD 清单全量 hook SpringBoard 的 URL 发起口（openURL:withOptions:、openURL:withCompletionHandler:、_sf_openURL 等），修复冷启跳 Tweaks 第二次失效。保留意图标记、URLMETHOD/STACK 取证、深层 path 与存储页修复。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

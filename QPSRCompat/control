@@ -1,9 +1,19 @@
 Package: com.netskao.qpsrcompat
 Name: QPSR 跳转兼容
-Version: 1.4.0
+Version: 1.5.0
 
 Architecture: iphoneos-arm64e
 Description: 解决 QuickPrefs 与 SettingsRevamp 在「设置」里的跳转冲突。
+ v1.5.0 按 20.log 的 URLMETHOD 清单全量 hook SpringBoard 侧 URL 发起口。
+ URLMETHOD 显示真实 selector 是 openURL:withCompletionHandler:、openURL:withOptions:、
+ openURL:withOptions:error:、openURL:configuration:completionHandler:、
+ _sf_openURL:withOptions:completionHandler:、_openURL:originatingView:options:completionHandler:
+ 等；v1.4.0 hook 的 openURL:options:error: 等并不存在，故依旧零 SB INTENT。
+ STACK 同时证实无 path 的 Prefs:root=Tweaks 经 _CFXNotificationPost 在 Preferences
+ 进程内部发出，属于状态恢复/自动重放；真实快捷跳转指纹是 prefs:root=Tweaks%23-85。
+ 本版把上述 selector 全量 hook，并按类分别保存 orig IMP，确保外部 prefs: 意图一定
+ 落进标记文件；无标记继续 DROP 内部重放，避免手动开设置自动跳。v1.4 的 URLMETHOD /
+ STACK 取证与 v1.3 的意图判定、兜底跳转全部保留。
  v1.4.0 补齐外部跳转意图的捕获口。19.log 显示 v1.3.0 的 3 个公开 openURL hook 全部装上
  但零 SB INTENT，说明 QuickPrefs 走的是私有 -_openURL: 及其下游 LaunchServices。本版在
  SpringBoard 增加 -_openURL:、-_openURL:options:、LSApplicationWorkspace

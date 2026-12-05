@@ -1,4 +1,19 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.4.0 · 私有 _openURL: 意图捕获 + 栈取证）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.5.0 · 按 URLMETHOD 清单全量 hook）
+//
+// ===== QPSRCompat-20.log 的决定性证据 =====
+//   URLMETHOD 列出了真实存在的 selector：
+//     UIApplication: openURL:withCompletionHandler:、_openURL:originatingView:options:completionHandler:、
+//                    _openURL:options:openApplicationEndpoint:completionHandler:、_applicationOpenURL:payload: …
+//     LSApplicationWorkspace: openURL:withOptions:、openURL:withOptions:error:、
+//                             openURL:configuration:completionHandler:、_sf_openURL:withOptions:completionHandler: …
+//   v1.4.0 hook 的 `openURL:options:error:` / `openURL:options:completionHandler:` 在这两个类上
+//   根本不存在（intentHooks=4 只多了一个 _openURL:），所以依旧零 SB INTENT。
+//   STACK ambiguous-no-path 显示无 path 的 Prefs:root=Tweaks 是经 _CFXNotificationPost
+//   在 Preferences 进程内部发出的 —— 它是状态恢复/自动重放，不是外部点击。真实快捷跳转的
+//   指纹是 `prefs:root=Tweaks%23-85`（81231：hold → fire 成功），失败进程只有裸 prefs: +
+//   内部通知。v1.5.0 不再猜：按 URLMETHOD 清单把 SpringBoard 侧所有可能的 URL 发起口全部
+//   hook，确保外部 prefs: 意图一定能落进标记文件；无标记时继续 DROP 内部重放（避免手动开
+//   设置自己跳），有标记时无 path 目标也放行。
 //
 // ===== QPSRCompat-19.log 暴露的 v1.3.0 盲区 =====
 //   `CTOR ... intentHooks=3` 说明 3 个公开 openURL hook 都装上了，但整份日志没有一条
@@ -60,6 +75,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <unistd.h>
+#include <stdarg.h>
 #include <substrate.h>
 
 #define QP_PREFS_BUNDLE  @"com.apple.Preferences"
@@ -264,6 +280,102 @@ static BOOL QPHookWSURLOptionsCompletion(id self, SEL _cmd, NSURL *url, NSDictio
             self, _cmd, url, options, completion);
     }
     return NO;
+}
+
+// 按 20.log 的 URLMETHOD 清单，把 SpringBoard 侧所有可能的 URL 发起口全部 hook。
+// 这些 selector 的第一个对象参数都是 NSURL *，其余都是对象/指针，用 id 传 ABI 安全。
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP orig;
+    int argc;   // 除 self/_cmd/url 之后的对象参数个数
+} QPURLHook;
+
+// 每个类一份 orig IMP，避免同名 selector 在两个类上共用 hook 槽导致 orig 串味
+static QPURLHook QPURLHooks[48];
+static NSUInteger QPURLHookCount = 0;
+
+static QPURLHook *QPFindURLHook(id self, SEL sel) {
+    Class c = object_getClass(self);
+    for (NSUInteger i = 0; i < QPURLHookCount; i++) {
+        if (QPURLHooks[i].sel != sel) continue;
+        Class t = c;
+        while (t) {
+            if (t == QPURLHooks[i].cls) return &QPURLHooks[i];
+            t = class_getSuperclass(t);
+        }
+    }
+    return NULL;
+}
+
+static BOOL QPHookGenericURL(id self, SEL _cmd, NSURL *url, ...) {
+    QPSBRecordIntent(url);
+    QPURLHook *h = QPFindURLHook(self, _cmd);
+    if (!h || !h->orig) return NO;
+    va_list ap;
+    va_start(ap, url);
+    BOOL ret = NO;
+    switch (h->argc) {
+        case 0: {
+            va_end(ap);
+            ret = ((BOOL (*)(id, SEL, NSURL *))h->orig)(self, _cmd, url);
+            break;
+        }
+        case 1: {
+            id a1 = va_arg(ap, id); va_end(ap);
+            ret = ((BOOL (*)(id, SEL, NSURL *, id))h->orig)(self, _cmd, url, a1);
+            break;
+        }
+        case 2: {
+            id a1 = va_arg(ap, id); id a2 = va_arg(ap, id); va_end(ap);
+            ret = ((BOOL (*)(id, SEL, NSURL *, id, id))h->orig)(self, _cmd, url, a1, a2);
+            break;
+        }
+        case 3: {
+            id a1 = va_arg(ap, id); id a2 = va_arg(ap, id); id a3 = va_arg(ap, id); va_end(ap);
+            ret = ((BOOL (*)(id, SEL, NSURL *, id, id, id))h->orig)(self, _cmd, url, a1, a2, a3);
+            break;
+        }
+        default:
+            va_end(ap);
+            return NO;
+    }
+    return ret;
+}
+
+static int QPInstallURLHooks(Class cls, NSString *label) {
+    static SEL sels[] = {
+        @selector(openURL:withCompletionHandler:),
+        @selector(_openURL:options:openApplicationEndpoint:completionHandler:),
+        @selector(_openURL:originatingView:options:completionHandler:),
+        @selector(_openURL:originatingView:completionHandler:),
+        @selector(_applicationOpenURL:payload:),
+        @selector(_px_navigateToURL:completionHandler:),
+        @selector(applicationOpenURL:),
+        @selector(openURL:withOptions:),
+        @selector(openURL:withOptions:error:),
+        @selector(openURL:configuration:completionHandler:),
+        @selector(_sf_openURL:withOptions:completionHandler:),
+        @selector(_sf_openURL:inApplication:withOptions:completionHandler:),
+        @selector(openSensitiveURL:withOptions:),
+        @selector(openSensitiveURL:withOptions:error:),
+    };
+    static int argcList[] = { 1, 3, 3, 2, 1, 1, 0, 1, 2, 2, 2, 3, 1, 2 };
+    int n = 0;
+    if (!cls) return 0;
+    for (NSUInteger i = 0; i < sizeof(sels) / sizeof(sels[0]); i++) {
+        if (class_getInstanceMethod(cls, sels[i]) && QPURLHookCount < 48) {
+            QPURLHook *h = &QPURLHooks[QPURLHookCount++];
+            h->cls = cls;
+            h->sel = sels[i];
+            h->orig = NULL;
+            h->argc = argcList[i];
+            MSHookMessageEx(cls, sels[i], (IMP)QPHookGenericURL, &h->orig);
+            n++;
+        }
+    }
+    QPLog([NSString stringWithFormat:@"URLHOOK %@ %d", label, n]);
+    return n;
 }
 
 // 把类上所有含 URL 的 selector 打出来，确认真实发起口（只在 SpringBoard 启动时一次）
@@ -550,7 +662,9 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             }
             QPLogURLSelectors(app, @"UIApplication");
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.4.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            hooks += QPInstallURLHooks(app, @"UIApplication");
+            hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.5.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
