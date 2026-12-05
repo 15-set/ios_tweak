@@ -1,4 +1,19 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.5.0 · 按 URLMETHOD 清单全量 hook）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v1.6.0 · 从启动参数取外部跳转意图）
+//
+// ===== QPSRCompat-21.log 的结论 =====
+//   `URLHOOK UIApplication 7 / LSApplicationWorkspace 7`、`intentHooks=18`，但依旧没有
+//   一条 `SB INTENT`：SpringBoard 侧这些 URL 方法一个都没被调用过，说明快捷跳转不是从
+//   SpringBoard 的 UIKit/LaunchServices 发起的。继续在这条路上加 hook 没有意义。
+//   `STACK` 已确认无 path 的 `Prefs:root=Tweaks` 来自 Preferences 内部通知；真正外部
+//   跳转的权威信号应当在 **本进程的启动参数**：通过 URL scheme 冷启动时
+//   `application:didFinishLaunchingWithOptions:` 的 launchOptions 带
+//   `UIApplicationLaunchOptionsURLKey`，手动点图标启动则没有。
+//   v1.6.0：Preferences 侧 hook `-[UIApplication setDelegate:]` 拿到真实 delegate，
+//   再 hook 它的 `application:didFinishLaunchingWithOptions:` /
+//   `application:openURL:options:`，记录启动 URL。冷启窗口内裸 prefs: 之后若存在
+//   带 body 的启动 URL，就用它合成外部意图，走 v1.3 的 KEEP external / fallback 流程；
+//   手动点图标没有启动 URL，仍 DROP 内部重放，不会自动跳 Tweaks。
+//   同时修正 Preferences 侧 CTOR 的版本字符串（21.log 里仍打 v1.4.0，实为漏改字符串）。
 //
 // ===== QPSRCompat-20.log 的决定性证据 =====
 //   URLMETHOD 列出了真实存在的 selector：
@@ -101,6 +116,11 @@ static IMP QPOrigWSURLOptionsError = NULL;
 static IMP QPOrigWSURLOptionsCompletion = NULL;
 static NSURL *QPExternalIntentURL = nil;
 static CFAbsoluteTime QPExternalIntentTime = 0;
+static BOOL QPLaunchedByURL = NO;
+static NSURL *QPLaunchURL = nil;
+static IMP QPOrigSetDelegate = NULL;
+static IMP QPOrigDidFinish = NULL;
+static IMP QPOrigOpenURLOptions = NULL;
 
 @interface PSURLManager : NSObject
 + (instancetype)sharedManager;
@@ -455,6 +475,72 @@ static void QPLogStack(NSString *tag) {
     }
 }
 
+// ---------------- Preferences 侧：从启动参数取「外部 URL 冷启动」权威信号 ----------------
+static BOOL QPHookDidFinish(id self, SEL _cmd, id app, NSDictionary *options);
+static BOOL QPHookOpenURLOptions(id self, SEL _cmd, id app, NSURL *url, NSDictionary *options);
+
+static void QPInstallDelegateHooks(id delegate) {
+    if (!delegate) return;
+    @autoreleasepool {
+        Class dc = object_getClass(delegate);
+        SEL sd = @selector(application:didFinishLaunchingWithOptions:);
+        if (!QPOrigDidFinish && class_getInstanceMethod(dc, sd)) {
+            MSHookMessageEx(dc, sd, (IMP)QPHookDidFinish, (IMP *)&QPOrigDidFinish);
+        }
+        SEL so = @selector(application:openURL:options:);
+        if (!QPOrigOpenURLOptions && class_getInstanceMethod(dc, so)) {
+            MSHookMessageEx(dc, so, (IMP)QPHookOpenURLOptions, (IMP *)&QPOrigOpenURLOptions);
+        }
+    }
+}
+
+static void QPHookSetDelegate(id self, SEL _cmd, id delegate) {
+    @try { QPInstallDelegateHooks(delegate); } @catch (NSException *e) { }
+    if (QPOrigSetDelegate) {
+        ((void (*)(id, SEL, id))QPOrigSetDelegate)(self, _cmd, delegate);
+    }
+}
+
+static BOOL QPHookDidFinish(id self, SEL _cmd, id app, NSDictionary *options) {
+    @try {
+        NSURL *u = [options objectForKey:UIApplicationLaunchOptionsURLKey];
+        if (u && QPIsPrefsWithBody(u)) {
+            QPLaunchedByURL = YES;
+            QPLaunchURL = [u copy];
+            QPLog([NSString stringWithFormat:@"LAUNCH option %@", [u absoluteString] ?: @"-"]);
+        }
+    } @catch (NSException *e) { }
+    if (QPOrigDidFinish) {
+        return ((BOOL (*)(id, SEL, id, NSDictionary *))QPOrigDidFinish)(self, _cmd, app, options);
+    }
+    return YES;
+}
+
+static BOOL QPHookOpenURLOptions(id self, SEL _cmd, id app, NSURL *url, NSDictionary *options) {
+    @try {
+        CFAbsoluteTime elapsed = CFAbsoluteTimeGetCurrent() - QPProcStart;
+        if (elapsed >= 0 && elapsed < QP_STARTUP_WINDOW && QPIsPrefsWithBody(url)) {
+            QPLaunchedByURL = YES;
+            QPLaunchURL = [url copy];
+            QPLog([NSString stringWithFormat:@"LAUNCH openURL t=%.3f %@", elapsed, [url absoluteString] ?: @"-"]);
+        }
+    } @catch (NSException *e) { }
+    if (QPOrigOpenURLOptions) {
+        return ((BOOL (*)(id, SEL, id, NSURL *, NSDictionary *))QPOrigOpenURLOptions)(
+            self, _cmd, app, url, options);
+    }
+    return NO;
+}
+
+// 冷启动窗口内：若从 launchOptions / 早期 openURL 拿到带 body 的 URL，合成外部意图
+static void QPAdoptLaunchIntent(void) {
+    if (QPExternalIntentURL || !QPLaunchedByURL || !QPLaunchURL) return;
+    if (!QPIsPrefsWithBody(QPLaunchURL)) return;
+    QPExternalIntentURL = [QPLaunchURL copy];
+    QPExternalIntentTime = QPProcStart;
+    QPLog([NSString stringWithFormat:@"ADOPT launch intent %@", [QPLaunchURL absoluteString] ?: @"-"]);
+}
+
 // ---------------- Hook（MSHookMessageEx：保留原始 IMP 以便延迟调用）----------------
 static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOOL fromSearch, id completion) {
     @autoreleasepool {
@@ -479,10 +565,11 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             if (QPIsBarePrefsURL(url)) {
                 QPLog([NSString stringWithFormat:@"SKIP_BARE t=%.3f %@", elapsed, [url absoluteString] ?: @"-"]);
                 if (inStartup) {
+                    QPAdoptLaunchIntent();
                     BOOL freshIntent = QPHasFreshIntent();
                     QPAutoOpen = YES;
-                    QPLog([NSString stringWithFormat:@"AUTO_OPEN t=%.3f intent=%@",
-                           elapsed, freshIntent ? @"YES" : @"NO"]);
+                    QPLog([NSString stringWithFormat:@"AUTO_OPEN t=%.3f intent=%@ launch=%@",
+                           elapsed, freshIntent ? @"YES" : @"NO", QPLaunchedByURL ? @"YES" : @"NO"]);
                     if (freshIntent) {
                         // 外部跳转：不要取消更早的目标 hold；并在窗口末尾准备兜底 fire。
                         if (QPStartupSeq == 0 && !QPStartupFired) {
@@ -617,8 +704,21 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 }
             }
             QPLoadIntent();
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.4.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@",
-                   getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO"]);
+            // 通过 setDelegate: 抓真实 AppDelegate，记录 didFinishLaunching 的 URL 启动参数
+            Class appCls = objc_getClass("UIApplication");
+            if (appCls) {
+                SEL sd = @selector(setDelegate:);
+                if (class_getInstanceMethod(appCls, sd)) {
+                    MSHookMessageEx(appCls, sd, (IMP)QPHookSetDelegate, (IMP *)&QPOrigSetDelegate);
+                }
+            }
+            @try {
+                id existing = [[UIApplication sharedApplication] delegate];
+                if (existing) QPInstallDelegateHooks(existing);
+            } @catch (NSException *e) { }
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v1.6.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+                   getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
+                   QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
             // SpringBoard：只记录外部 prefs: 意图，不改跳转行为
             int hooks = 0;

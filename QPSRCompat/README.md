@@ -43,6 +43,19 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v1.6.0）：改从**设置进程自己的启动参数**取外部跳转意图。QPSRCompat-21.log 里
+> `URLHOOK UIApplication 7 / LSApplicationWorkspace 7`、`intentHooks=18`，却仍无一条
+> `SB INTENT` —— SpringBoard 侧这些 URL 方法一个都没被调用，继续加 hook 没有意义。
+> 外部 URL 冷启动的权威信号其实在 `application:didFinishLaunchingWithOptions:` 的
+> launchOptions（`UIApplicationLaunchOptionsURLKey`），手动点图标启动则没有。
+> 本版 hook `-[UIApplication setDelegate:]` 拿到真实 AppDelegate，再 hook 它的
+> `application:didFinishLaunchingWithOptions:` 与 `application:openURL:options:`，记录启动 URL
+> （日志 `LAUNCH option` / `LAUNCH openURL`）；冷启裸 `prefs:` 之后若有带 body 的启动 URL，
+> 用 `ADOPT launch intent` 合成外部意图，走 v1.3 的 `KEEP external` / `FIRE external fallback`。
+> 手动点设置图标没有启动 URL，仍 DROP 内部重放。另修正 Preferences 侧 CTOR 版本字符串
+> （21.log 里误打 v1.4.0，实为漏改字面量）。v1.5 的 SpringBoard hook 与 `URLMETHOD` /
+> `STACK` 取证、v1.3 的意图判定全部保留。
+>
 > 变更（v1.5.0）：按真机 `URLMETHOD` 清单全量 hook SpringBoard 侧 URL 发起口。
 > QPSRCompat-20.log 打印出的真实 selector 与 v1.4.0 假设的不一致：UIApplication 上是
 > `openURL:withCompletionHandler:`、`_openURL:originatingView:options:completionHandler:`、

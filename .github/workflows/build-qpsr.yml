@@ -144,6 +144,10 @@ jobs:
           grep -q "URLHOOK" "$SD"
           grep -q "openURL:withOptions:" "$SD"
           grep -q "_sf_openURL:withOptions:completionHandler:" "$SD"
+          # v1.6.0：从 AppDelegate 启动参数取意图（LAUNCH / ADOPT + delegateHooks）
+          grep -q "LAUNCH option" "$SD"
+          grep -q "ADOPT launch intent" "$SD"
+          grep -q "delegateHooks" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)
