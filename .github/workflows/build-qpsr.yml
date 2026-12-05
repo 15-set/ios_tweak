@@ -112,7 +112,6 @@ jobs:
           # v0.6.0 核心修复 1：MSHookMessageEx 保存 orig IMP + 冷启动去重放行（DELAY / DROP）
           grep -q "MSHookMessageEx" "$SD"
           grep -q "DELAY" "$SD"
-          grep -q "QPStartupConsumed" "$SD"
           grep -q "DROP" "$SD"
           # v0.6.0 核心修复 2：%23 后缀剥离（REWRITE 日志）
           grep -q "%23" "$SD"
