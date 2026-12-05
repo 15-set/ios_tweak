@@ -141,7 +141,12 @@ def write_png(path, rows):
 
 
 def main():
-    outdir = sys.argv[1] if len(sys.argv) > 1 else '.'
+    if len(sys.argv) > 1:
+        outdir = sys.argv[1]
+    else:
+        # 默认输出到偏好面板子工程的 Resources 目录
+        outdir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'QPSRCompatPrefs', 'Resources')
     os.makedirs(outdir, exist_ok=True)
     for name, size in (('icon.png', 29), ('icon@2x.png', 58), ('icon@3x.png', 87)):
         write_png(os.path.join(outdir, name), build(size))
