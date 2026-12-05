@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>QuickPrefs × SettingsRevamp 跳转兼容</string>
 			<key>footerText</key>
-			<string>v0.4.0 零干扰修复版：不再注销/重启设置，不闪退。修正 QuickPrefs 带 # 的跳转 ID（Tweaks#572 等）被编码成 %23 后卡在设置一级页的问题，自动还原为可跳转的页面 ID。开关可关闭日志。</string>
+			<string>v0.5.0 零干扰修复版：不再注销/重启设置。真机日志证实根因是设置进程刚启动时 Revamp 尚未就绪，跳转会卡一级页/电池页首次闪退；本版对启动后 3 秒内的跳转延迟放行，等就绪后再跳。稳定期零延迟。开关可关闭日志。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

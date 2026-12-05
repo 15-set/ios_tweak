@@ -43,6 +43,15 @@ Revamp 符号被 strip、hook 到系统类，静态逆向拿不到「改成了�
 运行时取证**：所有 URL 原样放行（不再闪退），同时 dump 出 Revamp 重组后的真实 identifier 列表；
 拿到日志后再做精确的路由代理修复（把 QuickPrefs 的旧 ID 映射到收纳后的新 ID）。
 
+> 变更（v0.5.0）：修复「Tweaks 跳转仍卡一级页」+「电池页首次闪退」。QPSRCompat-9.log 证实：
+> 同一个 `Prefs:root=Tweaks` 在 Preferences 进程刚启动时（491 行 CTOR 新进程 → 492-494 立刻跳转、
+> 497 行又崩出新进程）卡一级页，进程稳定时（179/442 行）却能正常进 TweakController；电池页首次闪退
+> 同理。根因是**启动瞬间 SettingsRevamp 尚未完成 specifier 注入/收纳**，此时 URL 到达即定位失败甚至崩溃。
+> 本版对进程启动后 3 秒内的 `prefs:` URL 延迟到窗口末尾再调用系统原始 `processURL:`（用
+> `MSHookMessageEx` 保存 orig IMP，保留全部参数与 completion），等 Revamp 就绪后再跳；稳定期零延迟。
+> `%23` 后缀清理扩展到 root 与 path 全部参数。日志新增 `DELAY ... hold` / `DELAY fire`。
+> 零干扰基线不变：不杀进程、不弹窗、不 hook viewDidAppear、不闪退。
+>
 > 变更（v0.4.0）：修复「QuickPrefs 跳转卡在设置一级页」。真机日志对比证实：
 > `Prefs:root=Tweaks` 能进 Tweaks 页，而 `prefs:root=Tweaks%23-85` 卡在一级页 —— 唯一变量是
 > `%23`。QuickPrefs 配置 ID 形如 `Tweaks#572`，`#` 被 URLFragmentAllowedCharacterSet 编码成
