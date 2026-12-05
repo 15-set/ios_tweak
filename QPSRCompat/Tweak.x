@@ -34,6 +34,9 @@
 #include <string.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <spawn.h>
+
+extern char **environ; // posix_spawn 需要
 
 // Preferences app 的 bundle id（仅用于日志与识别）
 #define QP_PREFS_BUNDLE  @"com.apple.Preferences"
@@ -143,21 +146,19 @@ static void QPKillPreferences(void) {
         QPLog(@"KILL Preferences not running (pid<0), skip");
     }
 
-    // 2) 兜底：killall（rootless / roothide 路径都试）
-    NSArray *tools = @[@"/var/jb/usr/bin/killall", @"/usr/bin/killall"];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *tool in tools) {
-        @try {
-            if (![fm isExecutableFileAtPath:tool]) continue;
-            NSTask *task = [[NSTask alloc] init];
-            [task setLaunchPath:tool];
-            [task setArguments:@[@"-9", @"Preferences"]];
-            [task launch]; // 不等待，继续
-            QPLog([NSString stringWithFormat:@"KILL fallback %@ launched", tool]);
+    // 2) 兜底：posix_spawn 调用 killall（rootless / roothide 路径都试）
+    //    iOS SDK 没有 NSTask，用 posix_spawn 更稳；无论结果如何都继续跳转。
+    const char *tools[] = {"/var/jb/usr/bin/killall", "/usr/bin/killall"};
+    for (int i = 0; i < 2; i++) {
+        if (access(tools[i], X_OK) != 0) continue;
+        pid_t spid = -1;
+        char *const argv[] = {(char *)tools[i], "-9", "Preferences", NULL};
+        int rc = posix_spawn(&spid, tools[i], NULL, NULL, argv, environ);
+        if (rc == 0) {
+            QPLog([NSString stringWithFormat:@"KILL fallback %s spawned pid=%d", tools[i], spid]);
             return;
-        } @catch (NSException *e) {
-            QPLog([NSString stringWithFormat:@"KILL fallback %@ error: %@", tool, e]);
         }
+        QPLog([NSString stringWithFormat:@"KILL fallback %s failed rc=%d", tools[i], rc]);
     }
     QPLog(@"KILL all failed -> continue jump anyway");
 }
