@@ -34,10 +34,15 @@
 Preferences 冷启动 → 导航栈全新构建 → Revamp 的收纳布局照常生效 → QuickPrefs 的目标页能正确进入。
 两个插件原有功能全部保留，互不覆盖、互不删除。
 
-> 变更（v0.2.3）：修复「设置内发起的跳转不弹窗」。QuickPrefs 的跳转有两处来源：桌面 3D Touch
-> （SpringBoard 进程）与设置 App 内点击/长按（Preferences 进程）。之前 filter 只注入 SpringBoard，
-> 设置内跳转根本没被 hook，所以不弹窗。现改为双进程注入：Preferences 拦到 URL 后经 Darwin 通知
-> 转交 SpringBoard 统一弹窗、杀进程、重开；并加 2.5 秒超时兜底防止跳转丢失。
+> 变更（v0.2.4）：修复「v0.2.3 仍不弹窗 + 删后台后进不去插件面板」。反汇编确认：QuickPrefs 自己
+> 也 hook 了 `_openURL:` 并保存原始 IMP 直接调用，把 v0.2.3 的 `_openURL:` hook 绕过了；设置内
+> 跳转真正走系统 `PSURLManager -processURL:animated:fromSearch:withCompletion:`（QuickPrefs 与
+> SettingsRevamp 都依赖它，绕不过）。现改为：Preferences 侧 hook `PSURLManager` 的该方法拦截，
+> **不再 hook `_openURL:`**（那会误拦打开偏好面板自身的 prefs: URL，导致进不去插件设置页）；
+> SpringBoard 侧保留 `_openURL:` 处理 3D Touch 跳转。日志 `psurl=YES` 表示原始 IMP 已保存。
+>
+> 变更（v0.2.3）：双进程注入，Preferences 拦到 URL 后经 Darwin 通知转交 SpringBoard 弹窗、
+> 杀进程、重开，并加 2.5 秒超时兜底防止跳转丢失。
 >
 > 变更（v0.2.0）：跳转不再自动注销，改为弹出确认框由用户确认。
 >
