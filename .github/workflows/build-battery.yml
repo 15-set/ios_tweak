@@ -37,15 +37,15 @@ jobs:
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 清空原版布局文件（独立插件不携带计时/面板/PreferenceLoader 入口）
+      - name: 清空原版布局文件（自包含插件不携带面板/PreferenceLoader 入口）
         run: |
           set -e
           rm -rf layout/Library/PreferenceBundles
           rm -rf layout/Library/PreferenceLoader
           mkdir -p layout
-          # 独立 filter：只注入 Preferences
+          # v29 自包含 filter：Preferences（显示三行）+ SpringBoard（后台计时）
           cat > BatteryCycleEmbeddedSettings.plist <<'PLIST'
-          { Filter = { Bundles = ( "com.apple.Preferences" ); }; }
+          { Filter = { Bundles = ( "com.apple.Preferences", "com.apple.springboard" ); }; }
           PLIST
 
       - name: 生成 Preferences.framework stub
@@ -78,6 +78,7 @@ jobs:
               "$LDID" -S "$TARGET" >/dev/null 2>&1
           fi
           killall -9 Preferences >/dev/null 2>&1
+          # v29：注入 SpringBoard 后台计时，安装后需 respring 才启动引擎；不自动注销，交由用户决定
           exit 0
           POSTINST
           chmod 0755 layout/DEBIAN/postinst
@@ -100,7 +101,7 @@ jobs:
           dpkg-deb -I "$deb"
           dpkg-deb -c "$deb"
 
-      - name: 校验（单 dylib 双切片 / filter / 无原版文件 / 无冲突标记）
+      - name: 校验（单 dylib 双切片 / 双进程 filter / 自包含引擎 / 无原版文件）
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
@@ -108,13 +109,21 @@ jobs:
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
           SD="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.dylib"
+          PLIST="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.plist"
           test -f "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64
           "$LIPO" -info "$SD" | grep -qw arm64e
-          grep -q "com.apple.Preferences" "$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/BatteryCycleEmbeddedSettings.plist"
-          # 独立插件不得携带原版的计时/面板/入口
+          # v29：必须同时注入 Preferences（显示）和 SpringBoard（后台计时）
+          grep -q "com.apple.Preferences" "$PLIST"
+          grep -q "com.apple.springboard" "$PLIST"
+          # 自包含：dylib 内必须含计时引擎日志字面量与按进程分流标记
+          strings "$SD" | grep -q "event=engine_start"
+          strings "$SD" | grep -q "role=ENGINE"
+          strings "$SD" | grep -q "role=UI"
+          strings "$SD" | grep -q "CTOR BCTEmbedded v29"
+          # 不得携带原版计时插件/面板/PreferenceLoader 入口
           if find "$RUNNER_TEMP/chk" \( -name "BatteryCycleTime.dylib" -o -name "*Settings.bundle" -o -path "*PreferenceLoader*" \) | grep -q .; then
-            echo "FATAL: 独立插件不应包含原版计时/面板/入口"; exit 1
+            echo "FATAL: 不应包含独立的原版计时插件/面板/入口"; exit 1
           fi
           if find "$RUNNER_TEMP/chk" -name "*.roothidepatch" | grep -q .; then
             echo "FATAL: 原生 roothide 包不应包含 .roothidepatch"; exit 1

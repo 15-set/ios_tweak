@@ -1,85 +1,33 @@
-// BatteryCycleEmbeddedSettings.xm v27 — 独立插件「手机亮屏」
+// BatteryCycleEmbeddedSettings.xm v29 — 自包含插件「手机亮屏」
 //
-// 作用：在「设置 → 电池 → 电池健康」下方插入一行纯文字入口「手机亮屏」，
-// 点开后显示本轮亮屏/熄屏/合计。统计数据来自主插件「电池周期」写入的
-// state.plist（本插件只读，不计时、不写、不覆盖主插件任何文件）。
+// v29（自包含）：把计时引擎并入本 dylib，不再依赖「电池周期」主插件。
+//   同一个 dylib 按进程分流：
+//     - SpringBoard：后台计时，写 state.plist（亮屏/熄屏/合计）
+//     - Preferences：在「设置 → 电池 → 电池健康」下方插入入口，点开只读显示三行
+//   这样用户只需装一个「手机亮屏」即可看到三行数字，无需再装「电池周期」。
+//   v29 附加：二级页顶部「本轮」标题去掉，其余显示不变。
 //
-// 机制（相对 v17 的根本改动）：
-//  v17 失败原因：电池页 BatteryUIController 覆盖了 didSelect 且走系统 specifier 映射，
-//    action 不被调用、detail push 一闪退回、insertContiguousSpecifiers 造成 indexPath 错位。
-//  v18 做法：
-//   1) hook 启动时就存在的 PSListController，viewDidLoad/viewWillAppear 里按类名抓到电池页；
-//   2) 此时类已加载，用 objc runtime 动态替换 BatteryUIController 的 -specifiers 和
-//      -tableView:didSelectRowAtIndexPath:，绕开「%ctor 时类未加载导致 hook 不注册」；
-//   3) -specifiers 直接在返回数组里插行（数据源级），数组顺序与 cell 顺序天然一致；
-//   4) 点击时按 cell 显示的文字判断，命中就手动 push 二级页并拦截系统默认处理，
-//      不再依赖 indexPath→specifier 映射，彻底避免点到「电池健康」；
-//   5) 插行前按 identifier 去重，杜绝重复入口。
+// 历史机制（v18~v28 保留）：
+//   电池页 BatteryUIController 覆盖 didSelect 且走系统 specifier 映射，
+//   故用 objc runtime 动态替换 -specifiers / -tableView:didSelectRowAtIndexPath:，
+//   数据源级插行 + 点击按 identifier/文字拦截手动 push，避免误触「电池健康」。
+//   二级页用原生 UITableViewController + Grouped 表格，全部 @try/@catch 防闪退。
 //
-// v20 修复（与原版「电池周期」同时安装时）：
-//   a) 原版 v11 与本插件此前用同一个 identifier：BCT_EMBEDDED_BATTERY_CYCLE，
-//      导致原版先插行后，本插件去重直接跳过 → 只看到原版那行且点不开。
-//      现改用独立 identifier：BCT_EMBEDDED_BATTERY_CYCLE_V20，两行可同时存在。
-//   b) 第一次进电池页不显示：安装 hook 后延迟强制 reloadSpecifiers/reloadData。
-//   c) 点击识别改为优先按 specifier identifier，其次按 cell 文字，避免indexPath错位/文字为空。
-//   d) 每次进入页面重新确认 didSelect 的 IMP 未被其他插件覆盖。
-//
-// v21 修复（BCTSettingsDebug-9.log：NEW SPECIFIERS inserted 但界面仍不显示）：
-//   PSLinkCell 没有 action/detail 时会被 Preferences 视为无效链接行，specifiers 数组里有，
-//   但表格不渲染。现给行补 action=bctOpenEmbedded: 并动态添加对应方法；
-//   点击仍优先由 didSelect 拦截，action 只作为 PSLinkCell 的合法性与兜底。
-//
-// v22 修复（BCTSettingsDebug-10.log：ADD ACTION YES + 插入 + 强刷仍不显示）：
-//   根因改为：直接修改 -specifiers 返回的数组不会影响 PSListController 内部缓存的
-//   _specifiers，表格仍按旧缓存渲染。改回系统认可的 insertContiguousSpecifiers:atIndex:animated:
-//   真正写入内部缓存并刷新表格；点击不再依赖映射，由 didSelect 按 specifier identifier 拦截。
-//
-// v23 修复（BCTSettingsDebug-11.log：INJECT V22 at 4 后FORCE RELOAD，仍不显示）：
-//   BCTForceReloadOnce 调用的 reloadSpecifiers 会从原始 -specifiers 重建数组，把刚插入的行清掉。
-//   现移除强制 reload；改为每次进入页面按当前 specifiers 实时判重，缺行就补插，不设永久标记。
-//
-// v24 修复（BCTSettingsDebug-12.log：行能显示但灰色不可点，第一遍不显示、多开几次才显示）：
-//   a) PSLinkCell 缺少 enabled=YES / detail 会被当作禁用链接行渲染成灰色且不可点；
-//      现补 enabled=YES、detail=BCTCycleTableController（告诉系统这是可 push 的链接行）。
-//   b) 第一遍不显示是因为系统随后 reloadSpecifiers 从原始 plist 重建数组，把插入行清掉；
-//      现 hook 电池页的 -reloadSpecifiers，在系统重建后延迟补插；
-//      并在 -viewDidAppear: 也注入一次，保证首次进入即显示。
-//   c) 若原版插件已注册同名 action，强制把该 selector 的实现覆盖为我们的实现，
-//      确保点击兜底可用。
-//
-// v25 修复（BCTSettingsDebug-13.log：能点开但二级页空白，每点一次多一行）：
-//   a) 日志 id=手机亮屏 / 手机亮屏.3 说明 preferenceSpecifierNamed 用 title 当
-//      identifier，系统又给重复项加 ".3"，旧判重按 BCT_ROW_ID 比较失效 → 重复插行。
-//      现按 identifier（含后缀）/ title 多重判重。
-//   b) 二级页原用 PSListController + 重写 -specifiers，内部 _specifiers 缓存不认，
-//      页面空白。现改为 UITableViewController + Grouped 表格直接显示三行。
-//
-// v26 优化（BCTSettingsDebug-14.log：功能 OK，但秒数不实时变化）：
-//   主插件为省电 30 秒才落盘一次 state.plist，页面每秒读 plist 自然不会秒秒变。
-//   现改为页面可见时以「读到的 plist 版本 + 进入时刻」为基准本地推算实时秒数，
-//   plist 更新即重新对齐；不写文件、不新增后台任务，页面离开立即停定时器。
-//   状态文件全部在 Library/Preferences/BatteryCycleTime，不在 Caches，
-//   清理缓存不会影响计时；本插件只读不写，不产生额外后台耗电。
-//
-// v27 修复（BCTSettingsDebug-15.log：点开二级页闪退）+ 改名：
-//   日志到 SECOND PAGE viewWillAppear 就重启进程，崩溃点在本插件新增的
-//   plist 读取/推算逻辑。现全部包 @try/@catch，plist 异常回退 00:00:00，
-//   并把 error 参数改为真实 NSError 指针，杜绝设置闪退。
-//   插件显示名与设置页入口文字统一改为「手机亮屏」（包名不变，避免覆盖冲突）。
-//
-// v28 修复（BCTSettingsDebug-16.log：点开全是 0）：
-//   日志 `REFRESH ERROR: -[__NSTaggedDate doubleValue]: unrecognized selector`
-//   说明原版/主插件把某个时间字段写成了 NSDate，直接 -doubleValue 抛异常，
-//   被 v27 的 @catch 捕获后整页回退 00:00:00。现统一用安全转换：
-//   NSNumber 取 doubleValue/boolValue，NSDate 取 timeIntervalSince1970，其余为 0。
+// 状态文件：/var/mobile/Library/Preferences/BatteryCycleTime/state.plist
 
+#import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <notify.h>
+#import <math.h>
+#import <sys/stat.h>
 #include <unistd.h>
 #include <dispatch/dispatch.h>
 
+@class PSSpecifier;
 @interface PSListController (BCTPrivate)
 - (void)pushController:(id)controller;
 - (void)reloadSpecifiers;
@@ -89,13 +37,28 @@
 - (PSSpecifier *)specifierForIndexPath:(NSIndexPath *)indexPath;
 @end
 
+// ---------------------------------------------------------------- 常量
+#define BCT_DIR        @"/var/mobile/Library/Preferences/BatteryCycleTime"
 #define BCT_STATE      @"/var/mobile/Library/Preferences/BatteryCycleTime/state.plist"
+#define BCT_CORRUPT    @"/var/mobile/Library/Preferences/BatteryCycleTime/state.corrupt.plist"
+#define BCT_LOG        @"/var/mobile/Library/Preferences/BatteryCycleTime/BatteryCycleTime.log"
+#define BCT_RESET_FILE @"/var/mobile/Library/Preferences/BatteryCycleTime/.reset_request"
+#define BCT_RESET_NOTI "com.netskao.batterycycletime.reset"
+#define BCT_LOG_MAX_BYTES   (128 * 1024)
+#define BCT_LOG_KEEP_LINES  300
+
 #define BCT_ROW_ID     @"BCT_EMBEDDED_BATTERY_CYCLE_V20"
 #define BCT_ROW_TITLE  @"手机亮屏"
 #define BCT_ACTION     @"bctOpenEmbedded:"
 static char kBCTForceReloadedKey;
 
-// ---------------- 日志 ----------------
+static const NSTimeInterval kBCTSaveThrottle      = 30.0;
+static const NSTimeInterval kBCTStartupCatchUp    = 600.0;
+static const NSTimeInterval kBCTAccumulateLimit   = 3600.0;
+static const NSTimeInterval kBCTStaleHeartbeat    = 86400.0;
+static const float          kBCTBacklightOnLevel  = 0.01f;
+
+// ---------------- 设置页调试日志（写 BCTSettingsDebug.log，多路径兜底）----------------
 static NSArray *BCTLogPaths(void) {
     return @[@"/var/mobile/Library/Caches/BCTSettingsDebug.log",
              @"/var/mobile/Media/BCTSettingsDebug.log",
@@ -124,31 +87,518 @@ static void BCTWriteDebug(NSString *text) {
     }
 }
 
-// 首次进入时 hook 可能晚于 specifiers 缓存，延迟强制刷新一次表格
-static void BCTForceReloadOnce(id ctrl) {
-    if (!ctrl) return;
-    if (objc_getAssociatedObject(ctrl, &kBCTForceReloadedKey)) return;
-    objc_setAssociatedObject(ctrl, &kBCTForceReloadedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// ---------------- 计时引擎日志（写 BatteryCycleTime.log）----------------
+static NSString *BCTTimestamp(void) {
+    static NSDateFormatter *fmt = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fmt = [[NSDateFormatter alloc] init];
+        fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS";
+        fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    });
+    @synchronized (fmt) {
+        return [fmt stringFromDate:[NSDate date]];
+    }
+}
 
-    __weak PSListController *weakCtrl = (PSListController *)ctrl;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        PSListController *c = weakCtrl;
-        if (!c) return;
-        if ([c respondsToSelector:@selector(reloadSpecifiers)]) {
-            [c reloadSpecifiers];
+static void BCTTrimLogIfNeeded(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attr = [fm attributesOfItemAtPath:BCT_LOG error:nil];
+    unsigned long long size = [attr[NSFileSize] unsignedLongLongValue];
+    if (size <= BCT_LOG_MAX_BYTES) return;
+    NSString *content = [NSString stringWithContentsOfFile:BCT_LOG
+                                                 encoding:NSUTF8StringEncoding error:nil];
+    if (!content) return;
+    NSArray *lines = [content componentsSeparatedByString:@"\n"];
+    if (lines.count <= BCT_LOG_KEEP_LINES) return;
+    NSRange keep = NSMakeRange(lines.count - BCT_LOG_KEEP_LINES, BCT_LOG_KEEP_LINES);
+    NSString *tail = [[lines subarrayWithRange:keep] componentsJoinedByString:@"\n"];
+    NSString *trimmed = [NSString stringWithFormat:@"=== log trimmed at %@ ===\n%@\n",
+                         BCTTimestamp(), tail];
+    [trimmed writeToFile:BCT_LOG atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void BCTLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSLog(@"[BCTEmbedded] %@", msg);
+    @synchronized (@"bct.log") {
+        BCTTrimLogIfNeeded();
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:BCT_DIR]) {
+            [fm createDirectoryAtPath:BCT_DIR withIntermediateDirectories:YES
+                            attributes:@{NSFilePosixPermissions: @0755} error:nil];
         }
-        if ([c respondsToSelector:@selector(tableView)]) {
-            [[c tableView] reloadData];
+        if (![fm fileExistsAtPath:BCT_LOG]) {
+            [fm createFileAtPath:BCT_LOG contents:nil attributes:nil];
         }
-        BCTWriteDebug(@"FORCE RELOAD done");
+        NSString *line = [NSString stringWithFormat:@"%@  %@\n", BCTTimestamp(), msg];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:BCT_LOG];
+        if (!fh) return;
+        @try { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; }
+        @catch (__unused NSException *e) { }
+        [fh closeFile];
+    }
+}
+
+// ---------------- 消息辅助 / 设备状态 ----------------
+static id BCTIdCall(id obj, SEL sel) {
+    if (!obj || ![obj respondsToSelector:sel]) return nil;
+    id (*fn)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    return fn(obj, sel);
+}
+static BOOL BCTBoolCall(id obj, SEL sel) {
+    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    BOOL (*fn)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+    return fn(obj, sel);
+}
+static float BCTFloatCall(id obj, SEL sel) {
+    if (!obj || ![obj respondsToSelector:sel]) return 0.0f;
+    float (*fn)(id, SEL) = (float (*)(id, SEL))objc_msgSend;
+    return fn(obj, sel);
+}
+
+static int gDisplayToken = 0;
+static int BCTScreenIsOn(NSString **source) {
+    Class blCls = NSClassFromString(@"SBBacklightController");
+    if (blCls) {
+        id ctl = BCTIdCall((id)blCls, @selector(sharedInstance));
+        id backlight = BCTIdCall(ctl, @selector(backlight));
+        if (backlight) {
+            float level = BCTFloatCall(backlight, @selector(backlightLevel));
+            if (source) *source = @"backlight";
+            return (level > kBCTBacklightOnLevel) ? 1 : 0;
+        }
+    }
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    if (lsCls) {
+        id mgr = BCTIdCall((id)lsCls, @selector(sharedInstance));
+        id lockstate = BCTIdCall(mgr, @selector(lockstate));
+        if (lockstate && [lockstate respondsToSelector:@selector(isLocked)]) {
+            if (source) *source = @"lockstate";
+            return BCTBoolCall(lockstate, @selector(isLocked)) ? 0 : 1;
+        }
+    }
+    if (gDisplayToken == 0) {
+        notify_register_check("com.apple.iokit.hid.displayStatus", &gDisplayToken);
+    }
+    if (gDisplayToken != 0) {
+        uint64_t value = 0;
+        if (notify_get_state(gDisplayToken, &value) == NOTIFY_STATUS_OK) {
+            if (source) *source = @"displayStatus";
+            return value != 0 ? 1 : 0;
+        }
+    }
+    if (source) *source = @"unknown";
+    return -1;
+}
+
+static NSInteger BCTBatteryStateRaw(void) {
+    UIDevice *dev = [UIDevice currentDevice];
+    if (!dev.batteryMonitoringEnabled) [dev setBatteryMonitoringEnabled:YES];
+    return (NSInteger)dev.batteryState;
+}
+static BOOL BCTIsPluggedRaw(void) {
+    return ((BCTBatteryStateRaw() & ~1) == 2);
+}
+static NSInteger BCTBatteryPercent(void) {
+    UIDevice *dev = [UIDevice currentDevice];
+    if (!dev.batteryMonitoringEnabled) [dev setBatteryMonitoringEnabled:YES];
+    float level = dev.batteryLevel;
+    if (level < 0.0f) return -1;
+    return (NSInteger)llroundf(level * 100.0f);
+}
+static NSDate *BCTDateFromValue(id value) {
+    if (![value isKindOfClass:[NSNumber class]]) return nil;
+    return [NSDate dateWithTimeIntervalSince1970:[value doubleValue]];
+}
+static BOOL BCTIsNumber(id value) {
+    return [value isKindOfClass:[NSNumber class]];
+}
+
+// ================================================================ 计时引擎
+@interface BCTEngine : NSObject {
+    NSMutableDictionary *_state;
+    dispatch_source_t _timer;
+    BOOL _plugged;
+    BOOL _dirty;
+    BOOL _started;
+    int _screen;
+    NSInteger _idleTicks;
+    NSTimeInterval _lastSave;
+    NSTimeInterval _lastExistCheck;
+}
++ (instancetype)shared;
+- (void)start;
+@end
+
+@implementation BCTEngine
+
++ (instancetype)shared {
+    static BCTEngine *engine = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ engine = [[BCTEngine alloc] init]; });
+    return engine;
+}
+
+- (void)prepareDirectory {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:BCT_DIR isDirectory:&isDir] || !isDir) {
+        NSError *err = nil;
+        [fm createDirectoryAtPath:BCT_DIR withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @0755} error:&err];
+        if (err) BCTLog(@"event=dir_create_failed path=%@ err=%@", BCT_DIR, err.localizedDescription);
+        else     BCTLog(@"event=dir_created path=%@", BCT_DIR);
+    }
+}
+
+- (NSMutableDictionary *)defaultStateWithReason:(NSString *)reason {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSInteger pct = BCTBatteryPercent();
+    BOOL plugged = BCTIsPluggedRaw();
+    NSString *src = @"unknown";
+    int screen = BCTScreenIsOn(&src);
+    NSMutableDictionary *s = [@{
+        @"active": @NO, @"hasStarted": @NO, @"cycleStart": @(now),
+        @"screenOnSeconds": @0, @"screenOffSeconds": @0, @"lastTick": @(now),
+        @"lastTickScreenOn": @(screen == 1),
+        @"waitingForFullCharge": @NO, @"waitingForUnplug": @NO, @"sawFull": @NO,
+        @"lastCharging": @(plugged), @"lastBatteryPercent": @(pct),
+        @"screenSource": src, @"screenOnNow": @(screen == 1), @"lastHeartbeat": @(now),
+    } mutableCopy];
+    BCTLog(@"event=state_init reason=%@ path=%@ plugged=%d battery=%ld screen=%d",
+           reason, BCT_STATE, plugged ? 1 : 0, (long)pct, screen);
+    return s;
+}
+
+- (NSMutableDictionary *)loadState:(BOOL *)rebuilt {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    *rebuilt = NO;
+    if (![fm fileExistsAtPath:BCT_STATE]) {
+        BCTLog(@"event=state_missing path=%@ action=create_default", BCT_STATE);
+        *rebuilt = YES;
+        return [self defaultStateWithReason:@"file_missing"];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
+    if (!data || data.length == 0) {
+        BCTLog(@"event=state_unreadable path=%@ size=%lu action=create_default",
+               BCT_STATE, (unsigned long)data.length);
+        *rebuilt = YES;
+        return [self defaultStateWithReason:@"file_empty"];
+    }
+    NSError *err = nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                        options:NSPropertyListMutableContainersAndLeaves
+                                                         format:NULL error:&err];
+    if (![plist isKindOfClass:[NSDictionary class]]) {
+        [fm removeItemAtPath:BCT_CORRUPT error:nil];
+        [fm copyItemAtPath:BCT_STATE toPath:BCT_CORRUPT error:nil];
+        BCTLog(@"event=state_corrupt path=%@ size=%lu err=%@ backup=%@ action=create_default",
+               BCT_STATE, (unsigned long)data.length,
+               err.localizedDescription ?: @"not_a_dictionary", BCT_CORRUPT);
+        *rebuilt = YES;
+        return [self defaultStateWithReason:@"parse_failed"];
+    }
+    NSMutableDictionary *s = [plist mutableCopy];
+    return [self repairState:s rebuilt:rebuilt];
+}
+
+- (NSMutableDictionary *)repairState:(NSMutableDictionary *)s rebuilt:(BOOL *)rebuilt {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSMutableArray *fixed = [NSMutableArray array];
+    if (!BCTIsNumber(s[@"active"]))             { s[@"active"] = @NO;        [fixed addObject:@"active"]; }
+    if (!BCTIsNumber(s[@"hasStarted"]))         { s[@"hasStarted"] = @NO;    [fixed addObject:@"hasStarted"]; }
+    if (!BCTIsNumber(s[@"cycleStart"]))         { s[@"cycleStart"] = @(now); [fixed addObject:@"cycleStart"]; }
+    if (!BCTIsNumber(s[@"screenOnSeconds"]))    { s[@"screenOnSeconds"] = @0; [fixed addObject:@"screenOnSeconds"]; }
+    if (!BCTIsNumber(s[@"screenOffSeconds"]))   { s[@"screenOffSeconds"] = @0; [fixed addObject:@"screenOffSeconds"]; }
+    if (!BCTIsNumber(s[@"lastTick"]))           { s[@"lastTick"] = @(now);   [fixed addObject:@"lastTick"]; }
+    if (!BCTIsNumber(s[@"lastTickScreenOn"]))   { s[@"lastTickScreenOn"] = @NO; [fixed addObject:@"lastTickScreenOn"]; }
+    if (!BCTIsNumber(s[@"waitingForFullCharge"]) || [s[@"waitingForFullCharge"] boolValue]) {
+        s[@"waitingForFullCharge"] = @NO; [fixed addObject:@"waitingForFullCharge"];
+    }
+    if (!BCTIsNumber(s[@"waitingForUnplug"]))   { s[@"waitingForUnplug"] = @NO; [fixed addObject:@"waitingForUnplug"]; }
+    if (!BCTIsNumber(s[@"sawFull"]) || [s[@"sawFull"] boolValue]) {
+        s[@"sawFull"] = @NO; [fixed addObject:@"sawFull"];
+    }
+    if (!BCTIsNumber(s[@"lastCharging"]))       { s[@"lastCharging"] = @NO; [fixed addObject:@"lastCharging"]; }
+    if (!BCTIsNumber(s[@"lastBatteryPercent"])) { s[@"lastBatteryPercent"] = @(-1); [fixed addObject:@"lastBatteryPercent"]; }
+    if (!BCTIsNumber(s[@"lastHeartbeat"]))      { s[@"lastHeartbeat"] = @(now); [fixed addObject:@"lastHeartbeat"]; }
+    if (![s[@"screenSource"] isKindOfClass:[NSString class]]) { s[@"screenSource"] = @"unknown"; [fixed addObject:@"screenSource"]; }
+    if (!BCTIsNumber(s[@"screenOnNow"]))        { s[@"screenOnNow"] = @NO; [fixed addObject:@"screenOnNow"]; }
+    if ([s[@"screenOnSeconds"] doubleValue] < 0)  { s[@"screenOnSeconds"] = @0; [fixed addObject:@"screenOnSeconds<0"]; }
+    if ([s[@"screenOffSeconds"] doubleValue] < 0) { s[@"screenOffSeconds"] = @0; [fixed addObject:@"screenOffSeconds<0"]; }
+    if (fixed.count > 0) {
+        *rebuilt = YES;
+        BCTLog(@"event=state_repaired path=%@ fields=%@ action=fix_in_place",
+               BCT_STATE, [fixed componentsJoinedByString:@","]);
+    } else {
+        BCTLog(@"event=state_loaded path=%@ active=%d hasStarted=%d on=%.0f off=%.0f",
+               BCT_STATE, [s[@"active"] boolValue] ? 1 : 0,
+               [s[@"hasStarted"] boolValue] ? 1 : 0,
+               [s[@"screenOnSeconds"] doubleValue], [s[@"screenOffSeconds"] doubleValue]);
+    }
+    return s;
+}
+
+- (void)save:(BOOL)force {
+    if (!_state) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (!force && !_dirty && (now - _lastSave) < kBCTSaveThrottle) return;
+    @autoreleasepool {
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:_state
+                                              format:NSPropertyListBinaryFormat_v1_0
+                                             options:0 error:nil];
+        if (!data) { BCTLog(@"event=save_failed step=serialize"); return; }
+        [self prepareDirectory];
+        BOOL ok = [data writeToFile:BCT_STATE atomically:YES];
+        if (!ok) { BCTLog(@"event=save_failed step=write path=%@", BCT_STATE); return; }
+        [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions: @0644}
+                                         ofItemAtPath:BCT_STATE error:nil];
+        if (getuid() == 0) {
+            chown(BCT_STATE.fileSystemRepresentation, 501, 501);
+            chown(BCT_DIR.fileSystemRepresentation, 501, 501);
+        }
+        _dirty = NO;
+        _lastSave = now;
+    }
+}
+
+- (void)accumulate:(NSDate *)now {
+    if (!_state) return;
+    NSDate *lastTick = BCTDateFromValue(_state[@"lastTick"]);
+    if (!lastTick) { _state[@"lastTick"] = @([now timeIntervalSince1970]); return; }
+    NSTimeInterval delta = [now timeIntervalSinceDate:lastTick];
+    if (delta <= 0) { _state[@"lastTick"] = @([now timeIntervalSince1970]); return; }
+    if (delta > kBCTAccumulateLimit) delta = 0;
+    if (delta <= 0) { _state[@"lastTick"] = @([now timeIntervalSince1970]); return; }
+    if (![_state[@"active"] boolValue]) { _state[@"lastTick"] = @([now timeIntervalSince1970]); return; }
+    if (_screen < 0) { _state[@"lastTick"] = @([now timeIntervalSince1970]); return; }
+    NSString *key = (_screen == 1) ? @"screenOnSeconds" : @"screenOffSeconds";
+    double value = [_state[key] doubleValue] + delta;
+    _state[key] = @(value);
+    _state[@"lastTick"] = @([now timeIntervalSince1970]);
+    _dirty = YES;
+}
+
+- (void)endCycle:(NSDate *)now {
+    if (![_state[@"active"] boolValue]) return;
+    [self accumulate:now];
+    _state[@"active"] = @NO;
+    _state[@"cycleEnd"] = @([now timeIntervalSince1970]);
+    _state[@"lastTick"] = @([now timeIntervalSince1970]);
+    _state[@"waitingForUnplug"] = @YES;
+    _dirty = YES;
+    BCTLog(@"event=cycle_end at=%.0f on=%.0f off=%.0f", [now timeIntervalSince1970],
+           [_state[@"screenOnSeconds"] doubleValue], [_state[@"screenOffSeconds"] doubleValue]);
+    [self save:YES];
+}
+
+- (void)startCycle:(NSDate *)now {
+    _state[@"active"] = @YES;
+    _state[@"hasStarted"] = @YES;
+    _state[@"cycleStart"] = @([now timeIntervalSince1970]);
+    [_state removeObjectForKey:@"cycleEnd"];
+    _state[@"screenOnSeconds"] = @0;
+    _state[@"screenOffSeconds"] = @0;
+    _state[@"lastTick"] = @([now timeIntervalSince1970]);
+    _state[@"lastTickScreenOn"] = @(_screen == 1);
+    _state[@"waitingForUnplug"] = @NO;
+    _state[@"waitingForFullCharge"] = @NO;
+    _state[@"screenOnNow"] = @(_screen == 1);
+    _dirty = YES;
+    BCTLog(@"event=cycle_start at=%.0f screen=%d", [now timeIntervalSince1970], _screen);
+    [self save:YES];
+}
+
+- (void)resetState:(NSString *)reason {
+    BCTLog(@"event=manual_reset reason=%@", reason ?: @"unknown");
+    [[NSFileManager defaultManager] removeItemAtPath:BCT_STATE error:nil];
+    _state = [self defaultStateWithReason:reason ?: @"manual_reset"];
+    _dirty = YES;
+    [self save:YES];
+    if (!BCTIsPluggedRaw()) [self startCycle:[NSDate date]];
+}
+
+- (void)tick {
+    if (!_state) return;
+    @autoreleasepool {
+        NSDate *now = [NSDate date];
+        NSString *source = @"unknown";
+        int screen = BCTScreenIsOn(&source);
+        _state[@"screenSource"] = source ?: @"unknown";
+        if (screen >= 0 && screen != _screen) {
+            [self accumulate:now];
+            BCTLog(@"event=screen screen=%d source=%@ on=%.0f off=%.0f", screen, source ?: @"unknown",
+                   [_state[@"screenOnSeconds"] doubleValue], [_state[@"screenOffSeconds"] doubleValue]);
+            _screen = screen;
+            _state[@"lastTick"] = @([now timeIntervalSince1970]);
+            _state[@"lastTickScreenOn"] = @(screen == 1);
+            _dirty = YES;
+        } else if (screen < 0) {
+            _screen = -1;
+        }
+        NSInteger batteryState = BCTBatteryStateRaw();
+        BOOL plugged = ((batteryState & ~1) == 2);
+        NSInteger percent = BCTBatteryPercent();
+        BOOL wasPlugged = _plugged;
+        if (plugged) {
+            BOOL full = (percent > 99) || (batteryState == 3);
+            if (full) {
+                BCTLog(@"event=charge_full battery=%ld state=%ld", (long)percent, (long)batteryState);
+                _state[@"sawFull"] = @YES;
+            }
+            if (!wasPlugged) {
+                BCTLog(@"event=plugged battery=%ld full=%d active=%d", (long)percent, full ? 1 : 0,
+                       [_state[@"active"] boolValue] ? 1 : 0);
+                [self endCycle:now];
+                _state[@"waitingForUnplug"] = @YES;
+            }
+        } else {
+            if (wasPlugged) {
+                BOOL hasStarted = [_state[@"hasStarted"] boolValue];
+                BCTLog(@"event=unplugged battery=%ld hasStarted=%d", (long)percent, hasStarted ? 1 : 0);
+                [self startCycle:now];
+                _idleTicks = 0;
+            } else if (![_state[@"active"] boolValue]) {
+                _idleTicks++;
+                if (_idleTicks >= 5) {
+                    BCTLog(@"event=self_heal reason=idle_unplugged ticks=%ld action=start_cycle", (long)_idleTicks);
+                    _idleTicks = 0;
+                    [self startCycle:now];
+                }
+            } else {
+                _idleTicks = 0;
+            }
+        }
+        _plugged = plugged;
+        if ([_state[@"active"] boolValue]) [self accumulate:now];
+        _state[@"lastCharging"] = @(plugged);
+        _state[@"lastBatteryPercent"] = @(percent);
+        _state[@"waitingForFullCharge"] = @NO;
+        _state[@"screenOnNow"] = @(_screen == 1);
+        _state[@"lastHeartbeat"] = @([now timeIntervalSince1970]);
+        [self save:NO];
+        NSTimeInterval t = [[NSDate date] timeIntervalSince1970];
+        if (t - _lastExistCheck > 15.0) {
+            _lastExistCheck = t;
+            if (![[NSFileManager defaultManager] fileExistsAtPath:BCT_STATE]) {
+                BCTLog(@"event=state_missing_runtime path=%@ action=recreate", BCT_STATE);
+                [self save:YES];
+            }
+        }
+        if ([[NSFileManager defaultManager] fileExistsAtPath:BCT_RESET_FILE]) {
+            [[NSFileManager defaultManager] removeItemAtPath:BCT_RESET_FILE error:nil];
+            [self resetState:@"reset_file"];
+        }
+    }
+}
+
+- (BOOL)isUsableCycle {
+    NSDate *start = BCTDateFromValue(_state[@"cycleStart"]);
+    if (!start) return NO;
+    NSDate *last = BCTDateFromValue(_state[@"lastTick"]);
+    if (!last) return NO;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ([start timeIntervalSince1970] > now + 60) return NO;
+    if (now - [last timeIntervalSince1970] > kBCTStaleHeartbeat) return NO;
+    return YES;
+}
+
+- (void)start {
+    if (_started) return;
+    _started = YES;
+    [self prepareDirectory];
+    BOOL rebuilt = NO;
+    _state = [self loadState:&rebuilt];
+    UIDevice *dev = [UIDevice currentDevice];
+    [dev setBatteryMonitoringEnabled:YES];
+    NSString *src = @"unknown";
+    _screen = BCTScreenIsOn(&src);
+    _plugged = BCTIsPluggedRaw();
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (!_plugged) {
+        BOOL active = [_state[@"active"] boolValue];
+        BOOL waitingUnplug = [_state[@"waitingForUnplug"] boolValue];
+        if (active || waitingUnplug) {
+            NSDate *last = BCTDateFromValue(_state[@"lastTick"]);
+            if (last && _screen >= 0) {
+                NSTimeInterval gap = now - [last timeIntervalSince1970];
+                if (gap > 0 && gap <= kBCTStartupCatchUp) {
+                    [self accumulate:[NSDate date]];
+                    BCTLog(@"event=startup_catchup gap=%.0f on=%.0f off=%.0f", gap,
+                           [_state[@"screenOnSeconds"] doubleValue], [_state[@"screenOffSeconds"] doubleValue]);
+                } else if (gap > kBCTStartupCatchUp) {
+                    _state[@"lastTick"] = @(now);
+                    BCTLog(@"event=startup_catchup_skipped gap=%.0f action=reset_lastTick", gap);
+                }
+            }
+        }
+    }
+    if (!_plugged && ![_state[@"active"] boolValue]) {
+        BCTLog(@"event=self_heal reason=startup_unplugged rebuilt=%d action=start_cycle", rebuilt ? 1 : 0);
+        [self startCycle:[NSDate date]];
+    } else if (rebuilt) {
+        [self save:YES];
+    }
+    if ([_state[@"active"] boolValue] && ![self isUsableCycle]) {
+        BCTLog(@"event=self_heal reason=stale_state action=reset_cycle");
+        [self startCycle:[NSDate date]];
+    }
+    [self registerNotifications];
+    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (_timer) {
+        dispatch_source_set_timer(_timer,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                                  (uint64_t)(1 * NSEC_PER_SEC), (uint64_t)(5 * NSEC_PER_SEC));
+        __weak typeof(self) weakSelf = self;
+        dispatch_source_set_event_handler(_timer, ^{
+            __strong typeof(self) strongSelf = weakSelf;
+            [strongSelf tick];
+        });
+        dispatch_resume(_timer);
+    }
+    BCTLog(@"event=engine_start path=%@ plugged=%d screen=%d active=%d",
+           BCT_STATE, _plugged ? 1 : 0, _screen, [_state[@"active"] boolValue] ? 1 : 0);
+    [self tick];
+}
+
+- (void)registerNotifications {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserverForName:@"UIDeviceBatteryStateDidChangeNotification" object:nil
+                         queue:[NSOperationQueue mainQueue]
+                     usingBlock:^(__unused NSNotification *note) {
+        __weak typeof(self) weakSelf = self; [weakSelf tick];
+    }];
+    [center addObserverForName:@"UIDeviceBatteryLevelDidChangeNotification" object:nil
+                         queue:[NSOperationQueue mainQueue]
+                     usingBlock:^(__unused NSNotification *note) {
+        __weak typeof(self) weakSelf = self; [weakSelf tick];
+    }];
+    int token = 0;
+    notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &token,
+                             dispatch_get_main_queue(), ^(int t) {
+        __weak typeof(self) weakSelf = self; [weakSelf tick];
+    });
+    notify_register_dispatch("com.apple.springboard.hasUnblankedScreen", &token,
+                             dispatch_get_main_queue(), ^(int t) {
+        __weak typeof(self) weakSelf = self; [weakSelf tick];
+    });
+    notify_register_dispatch("com.apple.iokit.hid.displayStatus", &token,
+                             dispatch_get_main_queue(), ^(int t) {
+        __weak typeof(self) weakSelf = self; [weakSelf tick];
+    });
+    notify_register_dispatch(BCT_RESET_NOTI, &token,
+                             dispatch_get_main_queue(), ^(int t) {
+        __weak typeof(self) weakSelf = self; [weakSelf resetState:@"darwin_notify"];
     });
 }
 
-// ---------------- 读主插件统计（只读） ----------------
-// v28：原版/主插件可能把时间字段写成 NSDate，直接调 -doubleValue 会抛
-// unrecognized selector（日志 REFRESH ERROR: __NSTaggedDate doubleValue），
-// 导致整页回退全 0。这里统一安全转换。
+@end
+
+// ================================================================ 设置页显示部分
 static double BCTSafeDouble(id v) {
     if ([v isKindOfClass:[NSNumber class]]) return [v doubleValue];
     if ([v isKindOfClass:[NSDate class]])   return [(NSDate *)v timeIntervalSince1970];
@@ -158,30 +608,12 @@ static BOOL BCTSafeBool(id v) {
     if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
     return NO;
 }
-
 static NSString *BCTFormatHMS(double sec) {
     if (sec < 0 || isnan(sec) || isinf(sec)) sec = 0;
     long t = (long)floor(sec);
     return [NSString stringWithFormat:@"%ld:%02ld:%02ld", t/3600, (t%3600)/60, t%60];
 }
 
-static double BCTSecondsForKey(NSString *key) {
-    NSData *data = [NSData dataWithContentsOfFile:BCT_STATE];
-    if (!data || data.length == 0) return 0;
-    NSError *err = nil;
-    id obj = [NSPropertyListSerialization propertyListWithData:data
-                                                      options:NSPropertyListImmutable
-                                                       format:NULL error:&err];
-    if (![obj isKindOfClass:[NSDictionary class]]) return 0;
-    id v = ((NSDictionary *)obj)[key];
-    if (![v isKindOfClass:[NSNumber class]]) return 0;
-    return [v doubleValue];
-}
-
-// ---------------- 二级页：本轮（亮屏/熄屏/合计） ----------------
-// v25：弃用 PSListController + PSSpecifier 自建二级页（PSListController 的
-// 内部 _specifiers 缓存不认我们重写的 -specifiers，导致页面空白）。
-// 改用原生 UITableViewController + Grouped 表格，直接显示三行，稳定可靠。
 @interface BCTCycleTableController : UITableViewController
 @property (nonatomic, strong) NSTimer *bctTimer;
 @property (nonatomic, strong) NSArray *bctValues;
@@ -218,10 +650,6 @@ static double BCTSecondsForKey(NSString *key) {
     }
 }
 
-// v27：v26 在这里崩溃（日志到 SECOND PAGE viewWillAppear 就重启进程）。
-// 全部包 @try/@catch，plist 异常时回退到 00:00:00，绝不让设置闪退。
-// 主插件为省电每 30 秒才落盘一次，这里仍以「读到的 plist 版本 + 进入时刻」
-// 为基准本地推算实时秒数；不写文件、不增加后台任务。
 - (void)bctRefreshValues {
     @try {
         NSDictionary *st = [self bctReadState];
@@ -231,16 +659,11 @@ static double BCTSecondsForKey(NSString *key) {
         NSTimeInterval tick = BCTSafeDouble([st objectForKey:@"lastTick"]);
         BOOL active = BCTSafeBool([st objectForKey:@"active"]);
         BOOL onNow  = BCTSafeBool([st objectForKey:@"screenOnNow"]);
-
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         if (!self.bctReady || tick != self.bctLastPlistTick) {
-            self.bctBaseOn = on;
-            self.bctBaseOff = off;
-            self.bctBaseTime = now;
-            self.bctLastPlistTick = tick;
-            self.bctFrozen = !active;
-            self.bctOnNow = onNow;
-            self.bctReady = YES;
+            self.bctBaseOn = on; self.bctBaseOff = off; self.bctBaseTime = now;
+            self.bctLastPlistTick = tick; self.bctFrozen = !active;
+            self.bctOnNow = onNow; self.bctReady = YES;
         }
         double delta = now - self.bctBaseTime;
         if (delta < 0 || delta > 3600) delta = 0;
@@ -262,7 +685,8 @@ static double BCTSecondsForKey(NSString *key) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec { return 3; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec { return @"本轮"; }
+// v29：去掉顶部「本轮」标题，其余显示不变
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec { return nil; }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     static NSString *iden = @"BCTCycleCell";
@@ -307,17 +731,14 @@ static double BCTSecondsForKey(NSString *key) {
 
 @end
 
-// ---------------- PSLinkCell 需要的 action（合法性与兜底） ----------------
+// ---------------- PSLinkCell action ----------------
 static void BCTEmbeddedOpen(id self, SEL _cmd, id spec) {
     BCTWriteDebug(@"ACTION bctOpenEmbedded fired");
     @try {
         BCTCycleTableController *vc = [[BCTCycleTableController alloc] init];
         UINavigationController *nav = [(UIViewController *)self navigationController];
-        if (nav) {
-            [nav pushViewController:vc animated:YES];
-        } else {
-            [(PSListController *)self pushController:vc];
-        }
+        if (nav) [nav pushViewController:vc animated:YES];
+        else     [(PSListController *)self pushController:vc];
         BCTWriteDebug(@"ACTION push done");
     } @catch (NSException *e) {
         BCTWriteDebug([NSString stringWithFormat:@"ACTION ERROR: %@", e]);
@@ -328,28 +749,18 @@ static void BCTEnsureActionMethod(Class cls) {
     if (!cls) return;
     SEL sel = NSSelectorFromString(BCT_ACTION);
     if ([cls instancesRespondToSelector:sel]) {
-        // 原版插件可能已注册同名 action；强制覆盖为我们的实现，保证兜底可 push
         Method m = class_getInstanceMethod(cls, sel);
-        if (m) {
-            method_setImplementation(m, (IMP)BCTEmbeddedOpen);
-            BCTWriteDebug([NSString stringWithFormat:@"SET ACTION %@ -> OVERRIDE",
-                           NSStringFromClass(cls)]);
-        }
+        if (m) method_setImplementation(m, (IMP)BCTEmbeddedOpen);
         return;
     }
-    BOOL ok = class_addMethod(cls, sel, (IMP)BCTEmbeddedOpen, "v@:@");
-    BCTWriteDebug([NSString stringWithFormat:@"ADD ACTION %@ -> %@",
-                   NSStringFromClass(cls), ok ? @"YES" : @"NO"]);
+    class_addMethod(cls, sel, (IMP)BCTEmbeddedOpen, "v@:@");
 }
 
-// ---------------- 运行时 hook（电池页类已加载后安装） ----------------
 static IMP BCTOrigSpecifiers = NULL;
 static IMP BCTOrigDidSelect  = NULL;
 static BOOL BCTHooksInstalled = NO;
+static Class BCTHookedClass = Nil;
 
-// v25：preferenceSpecifierNamed 会用 name（即 BCT_ROW_TITLE）当 identifier，
-// 且系统给重复 identifier 自动加 ".3" 后缀，所以必须多重判重，
-// 否则每点一次就多插一行「手机亮屏」。
 static BOOL BCTIsMyRow(PSSpecifier *s) {
     if (![s isKindOfClass:[PSSpecifier class]]) return NO;
     NSString *sid = [s identifier] ?: @"";
@@ -361,28 +772,17 @@ static BOOL BCTIsMyRow(PSSpecifier *s) {
     return NO;
 }
 
-// 替换 -specifiers：在返回数组里直接插行（数据源级，顺序天然一致）
 static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
     NSArray *orig = BCTOrigSpecifiers
         ? ((NSArray *(*)(id, SEL))BCTOrigSpecifiers)(self, _cmd) : nil;
     if (![orig isKindOfClass:[NSArray class]]) return orig;
-
     NSMutableArray *arr = [orig mutableCopy];
-
-    // 去重：已有我们的行就不再插
-    for (PSSpecifier *s in arr) {
-        if (BCTIsMyRow(s)) return arr;
-    }
-
-    // 精确定位「电池健康」的下一行
+    for (PSSpecifier *s in arr) if (BCTIsMyRow(s)) return arr;
     NSInteger at = -1;
     for (NSInteger i = 0; i < (NSInteger)arr.count; i++) {
         PSSpecifier *s = arr[i];
         if ([s isKindOfClass:[PSSpecifier class]] &&
-            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
-            at = i + 1;
-            break;
-        }
+            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) { at = i + 1; break; }
     }
     if (at >= 0 && at <= (NSInteger)arr.count) {
         PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:BCT_ROW_TITLE
@@ -398,14 +798,12 @@ static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
     return arr;
 }
 
-// 替换点击：优先按 specifier identifier 判断，其次按 cell 文字，避免indexPath错位/文字为空
 static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip) {
     NSString *txt = @"";
     @try {
         UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
         txt = cell.textLabel.text ?: @"";
     } @catch (NSException *e) { txt = @""; }
-
     NSString *sid = @"";
     @try {
         PSSpecifier *sp = nil;
@@ -416,36 +814,27 @@ static void BCTNewDidSelect(id self, SEL _cmd, UITableView *tv, NSIndexPath *ip)
         }
         if ([sp isKindOfClass:[PSSpecifier class]]) sid = [sp identifier] ?: @"";
     } @catch (NSException *e) { sid = @""; }
-
     BCTWriteDebug([NSString stringWithFormat:@"DIDSELECT text=%@ id=%@ sec=%ld row=%ld",
                    txt, sid, (long)ip.section, (long)ip.row]);
-
     BOOL mine = [sid isEqualToString:BCT_ROW_ID] || [txt isEqualToString:BCT_ROW_TITLE];
     if (mine) {
         BCTWriteDebug(@"DIDSELECT matched -> push");
         @try {
             BCTCycleTableController *vc = [[BCTCycleTableController alloc] init];
             UINavigationController *nav = [(UIViewController *)self navigationController];
-            if (nav) {
-                [nav pushViewController:vc animated:YES];
-            } else {
-                [(PSListController *)self pushController:vc];
-            }
+            if (nav) [nav pushViewController:vc animated:YES];
+            else     [(PSListController *)self pushController:vc];
             BCTWriteDebug(@"PUSH done");
         } @catch (NSException *e) {
             BCTWriteDebug([NSString stringWithFormat:@"PUSH ERROR: %@", e]);
         }
-        // 拦截：不再调用原实现，避免系统按错位的 specifier 打开「电池健康」
         return;
     }
-
     if (BCTOrigDidSelect) {
         ((void (*)(id, SEL, id, id))BCTOrigDidSelect)(self, _cmd, tv, ip);
     }
 }
 
-// 只在 cls 自身实现该方法时替换；若继承自父类则给 cls 单独 addMethod，
-// 避免 method_setImplementation 改到父类 PSListController 影响所有设置页。
 static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const char *types) {
     BOOL own = NO;
     unsigned int count = 0;
@@ -454,7 +843,6 @@ static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const
         if (sel_isEqual(method_getName(list[i]), sel)) { own = YES; break; }
     }
     free(list);
-
     if (own) {
         Method m = class_getInstanceMethod(cls, sel);
         *origOut = method_getImplementation(m);
@@ -466,18 +854,11 @@ static void BCTReplaceMethod(Class cls, SEL sel, IMP newIMP, IMP *origOut, const
     }
 }
 
-static Class BCTHookedClass = Nil;
-
-// 前置声明：reload 后需要重新调用注入
 static void BCTTryInjectBatteryPage(PSListController *ctrl);
 
-// v24：系统 reloadSpecifiers 会从原始 plist 重建数组，把插入的「手机亮屏」行清掉。
-//      在原实现完成后延迟补插，解决「第一遍不显示」。
 static IMP BCTOrigReloadSpecifiers = NULL;
 static void BCTNewReloadSpecifiers(id self, SEL _cmd) {
-    if (BCTOrigReloadSpecifiers) {
-        ((void (*)(id, SEL))BCTOrigReloadSpecifiers)(self, _cmd);
-    }
+    if (BCTOrigReloadSpecifiers) ((void (*)(id, SEL))BCTOrigReloadSpecifiers)(self, _cmd);
     NSString *cls = NSStringFromClass([self class]);
     if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
     if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
@@ -491,26 +872,20 @@ static void BCTNewReloadSpecifiers(id self, SEL _cmd) {
 
 static void BCTInstallDynamicHooks(Class cls) {
     if (!cls) return;
-
     if (!BCTHooksInstalled) {
         BCTEnsureActionMethod(cls);
-
         BCTReplaceMethod(cls, @selector(reloadSpecifiers),
                          (IMP)BCTNewReloadSpecifiers, &BCTOrigReloadSpecifiers, "v@:");
         BCTWriteDebug(@"HOOK -reloadSpecifiers installed");
-
         BCTReplaceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:),
                          (IMP)BCTNewDidSelect, &BCTOrigDidSelect, "v@:@@");
         BCTWriteDebug(@"HOOK -didSelect installed");
-
         BCTHooksInstalled = (BCTOrigDidSelect != NULL);
         BCTHookedClass = cls;
         BCTWriteDebug([NSString stringWithFormat:@"DYNAMIC HOOKS %@",
                        BCTHooksInstalled ? @"READY" : @"PARTIAL"]);
         return;
     }
-
-    // 每次重新进入页面，确认 didSelect 没有被后来加载的其他插件覆盖
     if (cls == BCTHookedClass && BCTOrigDidSelect) {
         Method m = class_getInstanceMethod(cls, @selector(tableView:didSelectRowAtIndexPath:));
         if (m && method_getImplementation(m) != (IMP)BCTNewDidSelect) {
@@ -520,34 +895,21 @@ static void BCTInstallDynamicHooks(Class cls) {
     }
 }
 
-// 用系统认可的 insertContiguousSpecifiers 写入 PSListController 内部缓存并刷新表格
 static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     NSString *cls = NSStringFromClass([ctrl class]);
     if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
     if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
-
     BCTInstallDynamicHooks([ctrl class]);
-
     NSArray *specs = [ctrl specifiers];
     if (![specs isKindOfClass:[NSArray class]]) return;
-
-    // 实时判重：当前数组里已有我们的行就不再插（不用永久标记，
-    // 因为 reloadSpecifiers 或其他插件可能把行清掉，下次进入要能补回来）
-    for (PSSpecifier *s in specs) {
-        if (BCTIsMyRow(s)) return;
-    }
-
+    for (PSSpecifier *s in specs) if (BCTIsMyRow(s)) return;
     NSInteger at = -1;
     for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
         PSSpecifier *s = specs[i];
         if ([s isKindOfClass:[PSSpecifier class]] &&
-            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) {
-            at = i + 1;
-            break;
-        }
+            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) { at = i + 1; break; }
     }
     if (at < 0 || at > (NSInteger)specs.count) return;
-
     PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:BCT_ROW_TITLE
                                                       target:ctrl set:NULL get:NULL
                                                       detail:nil cell:PSLinkCell edit:nil];
@@ -555,20 +917,19 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     [row setProperty:BCT_ROW_ID forKey:@"identifier"];
     [row setTarget:ctrl];
     [row setProperty:BCT_ACTION forKey:@"action"];
-    // v24：PSLinkCell 必须显式 enabled，并给出 detail 类名，否则渲染成灰色禁用行且不可点
     [row setProperty:@YES forKey:@"enabled"];
     [row setProperty:@"BCTCycleTableController" forKey:@"detail"];
-
     if (![ctrl respondsToSelector:@selector(insertContiguousSpecifiers:atIndex:animated:)]) return;
     [ctrl insertContiguousSpecifiers:@[row] atIndex:at animated:NO];
     if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
         [ctrl prepareSpecifiersMetadata];
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V28 at %ld", (long)at]);
+    BCTWriteDebug([NSString stringWithFormat:@"INJECT V29 at %ld", (long)at]);
 }
 
+// ================================================================ hook：仅 Preferences 安装
+%group BCTPreferences
 %hook PSListController
-
 - (void)viewDidLoad {
     %orig;
     @try { BCTTryInjectBatteryPage(self); }
@@ -577,7 +938,6 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                        NSStringFromClass([self class]), e]);
     }
 }
-
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     @try { BCTTryInjectBatteryPage(self); }
@@ -586,7 +946,6 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                        NSStringFromClass([self class]), e]);
     }
 }
-
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try { BCTTryInjectBatteryPage(self); }
@@ -595,13 +954,25 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
                        NSStringFromClass([self class]), e]);
     }
 }
-
+%end
 %end
 
+// ================================================================ 入口：按进程分流
 %ctor {
-    %init;
     @autoreleasepool {
-        BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v28 loaded pid=%d bundle=%@",
-                       getpid(), [[NSBundle mainBundle] bundleIdentifier] ?: @"-"]);
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            %init(BCTPreferences);
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v29 loaded pid=%d bundle=%@ role=UI",
+                           getpid(), bid]);
+        } else {
+            // SpringBoard（及任何非 Preferences 注入目标）：只启动计时引擎
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v29 loaded pid=%d bundle=%@ role=ENGINE",
+                           getpid(), bid]);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @autoreleasepool { [[BCTEngine shared] start]; }
+            });
+        }
     }
 }
