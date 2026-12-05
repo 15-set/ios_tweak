@@ -170,6 +170,8 @@ jobs:
           # v2.3.0：权威目标优先，大写页降级为兜底（TARGET lock upper fallback），
           #         防止后到的 Revamp 恢复页 supersede 掉真正的存储/电池目标
           grep -q "TARGET lock upper fallback" "$SD"
+          # v2.4.0：拦无标记大写电池恢复页（粘页闭环），专属日志字面量 DROP upper battery replay
+          grep -q "DROP upper battery replay" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 偏好面板必须有真实可执行文件（否则设置里不显示入口 / 报找不到可执行文件）
           PB=$(find "$ROOT" -path "*QPSRCompatPrefs.bundle/QPSRCompatPrefs" | head -1)

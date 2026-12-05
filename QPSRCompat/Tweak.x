@@ -1,4 +1,19 @@
-// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.3.0 · 权威目标优先，修复乱跳）
+// QPSRCompat.xm — QuickPrefs × SettingsRevamp 跳转兼容补丁（v2.4.0 · 拦大写电池恢复页，修粘页）
+//
+// ===== QPSRCompat-29.log 的回归（v2.4.0）=====
+//   现象：多次杀后台、反复跳转后，最后怎么都跳到电池页。
+//   证据：v2.3 段所有带小写 %23 标记的快捷指令全部跳对——
+//     pid=86440 点 Tweaks→rain的返回 → fire Tweaks ✅；pid=86442/43/45/47/50 点电池 → fire
+//     BATTERY_USAGE ✅（后到的存储/Tweaks 恢复页均被 SKIP replay）。
+//   唯一坏序列 pid=86449（粘页元凶）：
+//     prefs: → SKIP_BARE → AUTO_OPEN intent=NO → Prefs:root=BATTERY_USAGE（无 %23）
+//     → KEEP upper system target → TARGET lock upper fallback → fire 电池。
+//   根因：大写无标记 Prefs:root=BATTERY_USAGE 是 Revamp 恢复的上一页，不是跳转目标。
+//     一旦 fire 电池，电池页又成恢复页，形成闭环 → 「怎么跳都回电池」。
+//     真实电池快捷指令一律小写 prefs:root=BATTERY_USAGE%23-N（带 %23），走 isQuick 权威分支。
+//   v2.4 修复：新增 QPIsUpperBatteryReplay 判据（大写 Prefs: + root=BATTERY_USAGE + 无 %23），
+//     在 AUTO_OPEN 分支与核心判定块两处 DROP 该恢复页（日志 DROP upper battery replay），
+//     不 KEEP、不 fire；不影响小写 %23 电池目标，也不影响大写 Tweaks 放行。
 //
 // ===== QPSRCompat-28.log 的回归（v2.3.0）=====
 //   v2.2 放行大写 Tweaks 后引入新回归：大写页被当成与小写 %23 同级的「真实目标」参与
@@ -349,6 +364,30 @@ static BOOL QPIsUpperTweaks(NSURL *url) {
     NSString *abs = [url absoluteString] ?: @"";
     NSRange r = [abs rangeOfString:@"root=Tweaks" options:NSCaseInsensitiveSearch];
     return r.location != NSNotFound;
+}
+
+// v2.4.0：大写 Prefs:root=BATTERY_USAGE 是「粘页」恢复噪音，不是本次跳转目标。
+// 决定性证据（29.log）：真实电池快捷指令一律是小写 prefs:root=BATTERY_USAGE%23-85/%2317，
+//   带 %23 数字标记，走 isQuick 权威分支、全部跳对；而无标记的大写 Prefs:root=BATTERY_USAGE
+//   只在「裸 prefs: → AUTO_OPEN intent=NO」的杀后台冷启序列里出现（pid=86449），
+//   是 Revamp 恢复的上一页。它在窗口内被 KEEP 成目标 → fire 电池 → 电池页又成恢复页，
+//   形成「怎么跳都回到电池」的粘页闭环。
+// 判据：大写 Prefs: + root=BATTERY_USAGE + 无 %23 数字标记。word-boundary 限制 root 值，
+//   不误伤 root=BATTERY_USAGEXXX 之类；path 分支（存储）在别处处理，不受影响。
+static BOOL QPIsUpperBatteryReplay(NSURL *url) {
+    if (!QPIsUpperSystemTarget(url)) return NO;
+    NSString *abs = [url absoluteString] ?: @"";
+    // 带 %23 数字标记的是真实 QuickPrefs 目标（虽然理论上是小写，这里仍保守排除）
+    if ([abs rangeOfString:@"%23"].location != NSNotFound) return NO;
+    NSRange r = [abs rangeOfString:@"root=BATTERY_USAGE" options:NSCaseInsensitiveSearch];
+    if (r.location == NSNotFound) return NO;
+    NSUInteger end = r.location + @"root=BATTERY_USAGE".length;
+    if (end < [abs length]) {
+        unichar c = [abs characterAtIndex:end];
+        // 只允许 & 或字符串结尾，防止 root=BATTERY_USAGE2 之类误匹配
+        if (c != '&') return NO;
+    }
+    return YES;
 }
 
 static NSURL *QPStripHashSuffix(NSURL *url) {
@@ -790,6 +829,16 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                                    elapsed, absStr,
                                    QPExternalIntentURL ? [QPExternalIntentURL absoluteString] : @"-"]);
                             QPConsumeIntent();
+                        } else if (QPIsUpperBatteryReplay(url)) {
+                            // v2.4.0：杀后台冷启后，裸 prefs: 紧跟的无标记大写电池页是 Revamp
+                            // 恢复的上一页（29.log pid=86449），不是跳转目标。直接 DROP，
+                            // 否则会被 KEEP→fire 电池，电池页又成恢复页，形成粘页闭环。
+                            // 真实的电池快捷指令带小写 %23 标记，走 isQuick 权威分支，不受影响。
+                            QPLog([NSString stringWithFormat:@"DROP upper battery replay t=%.3f %@",
+                                   elapsed, absStr]);
+                            QPLogStack(@"upper-battery-replay");
+                            if (!QPWindowHasRealTarget) QPStartupSeq++;
+                            return;
                         } else if (QPIsUpperSystemTarget(url)) {
                             // v2.2：大写 Prefs:root=<pane> 是快捷指令真实目标（电池 / Tweaks 插件页），
                             // 不是自动重放。放行并锁定，走下面的 DELAY hold/fire。
@@ -837,6 +886,14 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                     QPWindowHasRealTarget = YES;
                     QPLog([NSString stringWithFormat:@"TARGET lock t=%.3f %@ (has %%23 marker)",
                            elapsed, [url absoluteString] ?: @"-"]);
+                } else if (QPIsUpperBatteryReplay(url)) {
+                    // v2.4.0：无前置裸 prefs: 时，大写电池恢复页不能走下面的「兜底目标」分支
+                    // 被当成跳转目标（否则同样粘页）。AUTO_OPEN 场景已在上方分支 DROP。
+                    QPLog([NSString stringWithFormat:@"DROP upper battery replay t=%.3f %@ (no-bare)",
+                           elapsed, [url absoluteString] ?: @"-"]);
+                    QPLogStack(@"upper-battery-replay");
+                    if (!QPWindowHasRealTarget) QPStartupSeq++;
+                    return;
                 } else if (keptNow || (isUpper && !QPWindowHasRealTarget)) {
                     // 权威 KEEP（path/大写页）或兜底大写页：窗口内尚无真实目标时的跳转目标
                     QPWindowHasRealTarget = YES;
@@ -970,7 +1027,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
                 id existing = [[UIApplication sharedApplication] delegate];
                 if (existing) QPInstallDelegateHooks(existing);
             } @catch (NSException *e) { }
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.3.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.4.0 state-based pid=%d bundle=%@ enabled=%@ orig=%@ delegateHooks=%d/%d",
                    getpid(), bid, QPEnabled() ? @"YES" : @"NO", QPOrigProcessURL ? @"YES" : @"NO",
                    QPOrigDidFinish ? 1 : 0, QPOrigOpenURLOptions ? 1 : 0]);
         } else {
@@ -1022,7 +1079,7 @@ static void QPHookedProcessURL(id self, SEL _cmd, NSURL *url, BOOL animated, BOO
             QPLogURLSelectors(ws, @"LSApplicationWorkspace");
             hooks += QPInstallURLHooks(app, @"UIApplication");
             hooks += QPInstallURLHooks(ws, @"LSApplicationWorkspace");
-            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.3.0 pid=%d bundle=%@ role=SB intentHooks=%d",
+            QPLog([NSString stringWithFormat:@"CTOR QPSRCompat v2.4.0 pid=%d bundle=%@ role=SB intentHooks=%d",
                    getpid(), bid, hooks]);
         }
     }
