@@ -120,6 +120,26 @@ Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装�
 Name: 手机亮屏
 Author: Ntonia, King
 
+Package: com.sharehotspotvpn.tweak
+Architecture: iphoneos-arm64e
+Version: 1.3.1
+Maintainer: zhuifeng
+Installed-Size: 556
+Depends: preferenceloader, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/热点分享_1.3.1_arm64e.deb
+Size: 81076
+MD5sum: 39f57c237e955c8be2c8f25175b5aab1
+SHA1: 5e4eb418a31c2a3d6e764f89d5ec3205b1430ed4
+SHA256: 4db63ebf05a5eda179c3f1455eeaa7d82c3a3212fa5d7f91ce3927e59bb23277
+SHA512: 2038753292d59c87ba529746389fd87999532e769d0f45d76e918790ef327f8ca7e30252aa40160ac9896be24034a8d3af60d79faac99810915b974883345535
+Section: Tweaks
+Description: 一键通过个人热点共享本机 Wi-Fi、移动数据或 Shadowrocket/VPN（支持无卡/关蜂窝/飞行模式共享 Wi-Fi 与 Wi-Fi+VPN 叠加、状态栏保留 Wi-Fi 图标），连入设备零配置，控制中心支持轻点开关与长按 5 模式菜单切换，事件驱动超省电，兼容 iOS 15–17 Rootless/RootHide。
+Name: VPN热点共享
+Author: zhuifeng
+Icon: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn/icon.png
+SileoDepiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.json
+Depiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.html
+
 Package: byg.iosios.net.smartbatteryios15
 Architecture: iphoneos-arm64
 Version: 1.6
