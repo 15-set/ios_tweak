@@ -11,8 +11,25 @@
 #import <Preferences/PSViewController.h>
 #import <objc/runtime.h>
 
-// 前向声明（使用在类定义之前）
-@class ACAppsVC, ACRulesVC, ACRuleEditVC, ACLogVC;
+// 完整接口前置声明（使用在 @implementation 之前，必须含用到的属性）
+@interface ACAppsVC : UITableViewController
+@property (nonatomic, strong) NSArray *apps;
+@end
+@interface ACRuleEditVC : UITableViewController
+@property (nonatomic, assign) NSInteger ruleIndex;
+@property (nonatomic, strong) NSMutableDictionary *rule;
+@property (nonatomic, strong) NSArray *fieldKeys;
+@property (nonatomic, strong) UISwitch *enabledSwitch;
+@property (nonatomic, strong) UISlider *delaySlider;
+@property (nonatomic, strong) UILabel *delayLabel;
+@property (nonatomic, strong) UISegmentedControl *modeSeg;
+@end
+@interface ACRulesVC : UITableViewController
+@property (nonatomic, strong) NSArray *rules;
+@end
+@interface ACLogVC : UITableViewController
+@property (nonatomic, strong) NSArray *lines;
+@end
 
 // 前置声明：文本输入 block 回调分类（实现在文件末尾）
 @interface UITextField (ACBlock)
@@ -143,9 +160,6 @@ static void ACNotifyChanged(void) {
 // ===========================================================================
 // App 白名单编辑
 // ===========================================================================
-@interface ACAppsVC : UITableViewController
-@property (nonatomic, strong) NSArray *apps;
-@end
 @implementation ACAppsVC
 
 - (void)viewDidLoad {
@@ -200,9 +214,6 @@ static void ACNotifyChanged(void) {
 // ===========================================================================
 // 规则列表
 // ===========================================================================
-@interface ACRulesVC : UITableViewController
-@property (nonatomic, strong) NSArray *rules;
-@end
 @implementation ACRulesVC
 
 - (void)viewDidLoad {
@@ -250,15 +261,6 @@ static void ACNotifyChanged(void) {
 // ===========================================================================
 // 规则编辑（全部字段）
 // ===========================================================================
-@interface ACRuleEditVC : UITableViewController
-@property (nonatomic, assign) NSInteger ruleIndex;
-@property (nonatomic, strong) NSMutableDictionary *rule;
-@property (nonatomic, strong) NSArray *fieldKeys;      // 每行 text field 的 key
-@property (nonatomic, strong) UISwitch *enabledSwitch;
-@property (nonatomic, strong) UISlider *delaySlider;
-@property (nonatomic, strong) UILabel *delayLabel;
-@property (nonatomic, strong) UISegmentedControl *modeSeg;
-@end
 @implementation ACRuleEditVC
 
 - (void)viewDidLoad {
@@ -378,9 +380,6 @@ static char kACTextKey;
 // ===========================================================================
 // 日志页
 // ===========================================================================
-@interface ACLogVC : UITableViewController
-@property (nonatomic, strong) NSArray *lines;
-@end
 @implementation ACLogVC
 
 - (void)viewDidLoad {
