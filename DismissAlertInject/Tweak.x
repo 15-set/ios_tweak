@@ -2,14 +2,13 @@
 #import <UIKit/UIKit.h>
 #include <objc/runtime.h>
 
-// DismissAlert 扩展：屏蔽「注入插件在 App 内弹的自定义营销弹窗」
-// v1.0.8：
-//   日志证明弹窗文字完全抓不到（attributedText 也没有 HIT），且弹窗极可能是
-//   SpringBoard 里 level>=900 的裸 UIWindow 悬浮窗（系统窗口都有专名）。
-//   本版：1) 检测并直接隐藏这类可疑悬浮窗；
-//         2) 命中时把完整视图树（class/frame/文字/图片/WebView）dump 到日志，
-//            一次就能抓到弹窗真身，不再猜文案。
-//   保留 v1.0.7 全部 hook 与 v1.0.6 的 prerm 卸载清理。
+// DismissAlert 扩展：屏蔽「注入插件在 App 启动时弹的营销弹窗」
+// v1.1.0（修复误伤评论区）：
+//   1) 只在 App 启动后 10 秒窗口期内拦截，窗口期一过立即停止所有 hook 的拦截；
+//   2) 移除「温馨提示+进入应用」「学习和研究+商业用途+非法用途」组合判定——
+//      这类免责声明在评论区极常见，是「评论区点不开」的直接原因；
+//   3) 高层级 UIWindow 不再因层级高就被隐藏：只有视图树含独有营销文案才处理，
+//      且只 hidden、不 removeFromSuperview，避免破坏正常视图层级。
 
 static NSString * const DAInjectTag = @"[DismissAlertInject]";
 static NSString * const DALogPath  = @"/var/mobile/Media/DismissAlertInject.log";
@@ -17,6 +16,16 @@ static char DADiagKey;
 static NSInteger DATickCount = 0;
 static NSInteger DADiagCount = 0;
 static NSInteger DATextLogCount = 0;
+
+// 启动窗口期：只有这段时间内才拦截，之后彻底放行，保证正常界面不受影响
+static CFAbsoluteTime DABootTime = 0;
+static BOOL DAStopped = NO;
+static const NSTimeInterval DAWindowSeconds = 10.0;
+
+static BOOL DAActive(void) {
+    if (DAStopped || DABootTime <= 0) return NO;
+    return (CFAbsoluteTimeGetCurrent() - DABootTime) <= DAWindowSeconds;
+}
 
 // 日志写两处：主路径 + /tmp 备份。
 // 「日志没更新」时，/tmp 备份能区分：是 dylib 没加载，还是主路径写不进去。
@@ -52,7 +61,9 @@ static BOOL DAStringContains(NSString *s, NSString *sub) {
     return s.length > 0 && sub.length > 0 && [s rangeOfString:sub].location != NSNotFound;
 }
 
-// 只有这些独有强特征才拦截，避免误删 Sileo/iCleaner 正常界面
+// 只有这些独有强特征才拦截，避免误删 Sileo/iCleaner/评论区正常界面
+// v1.1.0：只保留注入插件独有的营销文案；移除了「温馨提示+进入应用」和
+// 「学习和研究+商业用途+非法用途」这两组组合判定（评论区免责声明会命中）。
 static NSArray *DAUniquePhrases(void) {
     static NSArray *a;
     static dispatch_once_t once;
@@ -69,25 +80,18 @@ static NSArray *DAUniquePhrases(void) {
     return a;
 }
 
-// 组合特征：必须同时出现多条才算，单条绝不删除
+// 只认独有强特征；且只在 App 启动窗口期内生效
 static BOOL DAIsInjectPopupText(NSString *text) {
-    if (text.length == 0) return NO;
+    if (!DAActive() || text.length == 0) return NO;
     for (NSString *p in DAUniquePhrases()) {
         if (DAStringContains(text, p)) return YES;
     }
-    BOOL warm = DAStringContains(text, @"温馨提示");
-    BOOL enter = DAStringContains(text, @"进入应用");
-    BOOL study = DAStringContains(text, @"学习和研究");
-    BOOL biz = DAStringContains(text, @"商业用途");
-    BOOL illegal = DAStringContains(text, @"非法用途");
-    if (warm && enter) return YES;
-    if (study && biz && illegal) return YES;
     return NO;
 }
 
 // 按钮上出现的独有文字：命中即认为其所属 view 是营销弹窗，直接隐藏整块容器
 static BOOL DAIsPopupButtonTitle(NSString *t) {
-    if (t.length == 0) return NO;
+    if (!DAActive() || t.length == 0) return NO;
     return DAStringContains(t, @"TG资源交流群") ||
            DAStringContains(t, @"TG资源频道文件群") ||
            DAStringContains(t, @"白嫖哥");
@@ -134,7 +138,7 @@ static NSString *DACollectText(UIView *view) {
 }
 
 static BOOL DAIsInjectPopupView(UIView *view) {
-    if (!view || [view isHidden]) return NO;
+    if (!DAActive() || !view || [view isHidden]) return NO;
     NSString *text = DACollectText(view);
     if (DAIsInjectPopupText(text)) return YES;
     if (DADiagCount < 20 &&
@@ -149,18 +153,19 @@ static BOOL DAIsInjectPopupView(UIView *view) {
 }
 
 static void DARemovePopup(UIView *view, NSString *where) {
-    if (!view) return;
+    if (!DAActive() || !view) return;
     DALog([NSString stringWithFormat:@"REMOVE %@ class=%@", where, NSStringFromClass([view class])]);
+    // v1.1.0：只隐藏不移除。removeFromSuperview 会破坏正常视图层级，可能让评论区等界面点不动。
     view.hidden = YES;
     view.userInteractionEnabled = NO;
-    [view removeFromSuperview];
 }
 
 // 从一个命中独有文字的按钮/标签向上找到弹窗容器并整体隐藏。
 // 优先找接近全屏的遮罩容器，其次找居中的白色卡片。
 static void DAHidePopupFromAnchor(UIView *anchor, NSString *where) {
-    if (!anchor) return;
+    if (!DAActive() || !anchor) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!DAActive()) return;
         UIView *v = anchor;
         UIView *card = nil;
         UIView *container = nil;
@@ -236,7 +241,7 @@ static NSString *DALongTrunc(NSString *s, NSUInteger lim) {
 // 日志里 SpringBoard 出现两个 `UIWindow level=999 hidden=0 subs=UIView text=`，
 // 系统自身窗口绝不会用裸 UIWindow + 999，判定为注入插件弹窗。
 static BOOL DAIsFloatingPopupWindow(UIWindow *w, NSString **reasonOut) {
-    if (!w || [w isHidden]) return NO;
+    if (!DAActive() || !w || [w isHidden]) return NO;
     NSString *cls = NSStringFromClass([w class]);
     // 必须是裸 UIWindow，放过所有系统专名窗口（SBWindow/_SB.../UITextEffectsWindow...）
     if (![cls isEqualToString:@"UIWindow"]) return NO;
@@ -248,9 +253,11 @@ static BOOL DAIsFloatingPopupWindow(UIWindow *w, NSString **reasonOut) {
 
 static char DAFloatHandledKey;
 
-// 命中可疑悬浮窗：先 dump 完整结构，再整体隐藏（窗口不销毁，避免 SpringBoard 黑屏）
+// v1.1.0：悬浮窗不再「层级高就隐藏」。
+// 评论区浮层、输入框、分享面板都可能是高层级裸 UIWindow，直接隐藏会让界面点不动。
+// 现在必须同时满足：启动窗口期内 + 窗口视图树里抓到独有营销文案，才隐藏；否则只 dump 日志。
 static void DAHandleFloatingWindow(UIWindow *w) {
-    if (!w) return;
+    if (!DAActive() || !w) return;
     if ([objc_getAssociatedObject(w, &DAFloatHandledKey) boolValue]) return;
     objc_setAssociatedObject(w, &DAFloatHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
@@ -262,10 +269,17 @@ static void DAHandleFloatingWindow(UIWindow *w) {
     DALog([NSString stringWithFormat:@"FLOATWIN %@ nodes=%ld tree=%@",
            reason, (long)nodes, DALongTrunc(tree, 3000)]);
 
+    // 关键：只有含独有营销文案才真正隐藏，其余一律放行
+    NSString *wtxt = DACollectText(w);
+    if (!DAIsInjectPopupText(wtxt)) {
+        DALog(@"FLOATWIN skip (no unique phrase)");
+        return;
+    }
+    DALog(@"FLOATWIN hidden (marketing text)");
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!DAActive()) return;
         w.hidden = YES;
         w.userInteractionEnabled = NO;
-        DALog(@"FLOATWIN hidden");
     });
 }
 
@@ -306,6 +320,14 @@ static void DADiagnoseWindow(UIWindow *w) {
     }
 }
 + (void)tick {
+    // 窗口期结束：停止定时器，之后所有扫描与拦截都不再发生
+    if (!DAActive()) {
+        if (!DAStopped) {
+            DAStopped = YES;
+            DALog(@"WINDOW CLOSED - all injection blocking disabled from now on");
+        }
+        return;
+    }
     DATickCount++;
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
@@ -343,7 +365,7 @@ static void DADiagnoseWindow(UIWindow *w) {
 
 // 只读诊断：文字被设置时若含可疑词就记录，方便确认弹窗真实内容
 static void DALogSuspiciousText(NSString *t, NSString *kind) {
-    if (t.length == 0) return;
+    if (!DAActive() || t.length == 0) return;
     if (DATextLogCount >= 60) return;
     if (DAStringContains(t, @"免费") || DAStringContains(t, @"进入应用") ||
         DAStringContains(t, @"TG") || DAStringContains(t, @"温馨提示") ||
@@ -483,9 +505,11 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
 
 %ctor {
     %init;
+    // 启动窗口期从这里开始计时：只在 App 刚打开的 10 秒内拦截
+    DABootTime = CFAbsoluteTimeGetCurrent();
     // 同步写：不依赖 runloop/timer，dylib 一加载必留痕，用于确认「到底注入没注入」
     NSString *bid0 = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    DALog([NSString stringWithFormat:@"BOOT v1.0.9 bundle=%@", bid0]);
+    DALog([NSString stringWithFormat:@"BOOT v1.1.0 bundle=%@", bid0]);
     dispatch_async(dispatch_get_main_queue(), ^{
         [DAInjectScanner start];
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
