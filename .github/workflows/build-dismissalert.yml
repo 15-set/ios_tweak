@@ -37,7 +37,7 @@ jobs:
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 写入 postinst（只重签本包 dylib，不注销 SpringBoard）
+      - name: 写入 postinst / prerm（重签本包 dylib；卸载前主动清理注入拦截文件）
         run: |
           set -e
           mkdir -p layout/DEBIAN
@@ -49,13 +49,25 @@ jobs:
           if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
           elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
           fi
-          F="$PREFIX/Library/MobileSubstrate/DynamicLibraries/DismissAlertInject.dylib"
-          if [ -n "$LDID" ] && [ -f "$F" ]; then
-            "$LDID" -S "$F" >/dev/null 2>&1
-          fi
+          for T in dismissalert.dylib DismissAlertInject.dylib; do
+            F="$PREFIX/Library/MobileSubstrate/DynamicLibraries/$T"
+            if [ -n "$LDID" ] && [ -f "$F" ]; then
+              "$LDID" -S "$F" >/dev/null 2>&1
+            fi
+          done
           exit 0
           POSTINST
           chmod 0755 layout/DEBIAN/postinst
+          # 卸载/升级前清理：dpkg 只删它自己记录的文件，旧版残留需手动兜底删除
+          cat > layout/DEBIAN/prerm <<'PRERM'
+          #!/bin/sh
+          PREFIX=""
+          [ -d /var/jb ] && PREFIX="/var/jb"
+          rm -f "$PREFIX/Library/MobileSubstrate/DynamicLibraries/DismissAlertInject.dylib"
+          rm -f "$PREFIX/Library/MobileSubstrate/DynamicLibraries/DismissAlertInject.plist"
+          exit 0
+          PRERM
+          chmod 0755 layout/DEBIAN/prerm
 
       - name: 编译
         run: |
@@ -85,10 +97,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ctrl"
           dpkg-deb -e "$deb" "$RUNNER_TEMP/ctrl"
           ROOT="$RUNNER_TEMP/chk"
-          # 独立包：不得夹带原 DismissAlert 的任何文件，确保可单独卸载
-          if find "$ROOT" -iname "dismissalert*" | grep -q .; then
-            echo "FATAL: 独立包不应包含原 dismissalert 文件"; exit 1
-          fi
+          # 原包文件全部保留
+          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.dylib"
+          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.plist"
+          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/dismissalert"
+          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/Root.plist"
+          test -f "$ROOT/Library/PreferenceLoader/Preferences/dismissalert.plist"
           # 本包 dylib + filter
           SD=$(find "$ROOT" -name "DismissAlertInject.dylib" | head -1)
           test -n "$SD"
@@ -112,15 +126,20 @@ jobs:
           grep -q "TEXT %@ %@" "$SD"
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
-          # 包版本与独立包名
-          dpkg-deb -f "$deb" Version | grep -q "1.0.0"
-          dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.injectpopupblocker"
+          # 包版本与原包名
+          dpkg-deb -f "$deb" Version | grep -q "1.0.6"
+          dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)
           test -n "$PI"
           if grep -q "killall.*SpringBoard" "$PI"; then
             echo "FATAL: postinst 不应强制注销"; exit 1
           fi
+          # prerm 必须主动清理注入拦截 dylib（保证卸载不残留）
+          PR=$(find "$RUNNER_TEMP/ctrl" -name "prerm" | head -1)
+          test -n "$PR"
+          grep -q "DismissAlertInject.dylib" "$PR"
+          grep -q "DismissAlertInject.plist" "$PR"
           echo "校验通过"
 
       - name: 上传 deb 到构建分支
