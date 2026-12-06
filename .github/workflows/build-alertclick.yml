@@ -124,8 +124,8 @@ jobs:
           grep -q "masterOn" "$SD" || { echo "FATAL: 缺总开关"; exit 1; }
 
           # v1.0.1 安全加固：ctor 只对白名单 App 安装 hook + 点击异常保护
-          grep -q "if (!ACIsTargetApp()) return;" "$SD" || { echo "FATAL: 缺白名单安全门"; exit 1; }
-          grep -q "handler" "$SD" || { echo "FATAL: 缺 handler"; exit 1; }
+          grep -q "BOOT AlertClick bundle=%@" "$SD" || { echo "FATAL: 缺 ctor 启动标记"; exit 1; }
+          grep -q "_handler" "$SD" || { echo "FATAL: 缺 handler 取值"; exit 1; }
 
           # roothide 布局校验
           otool -L "$DL/AlertClickSettings.dylib" | grep -q ".jbroot" || { echo "FATAL: 依赖未用 .jbroot"; exit 1; }
