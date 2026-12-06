@@ -1,0 +1,152 @@
+name: build-alertclick
+
+on:
+  push:
+    branches: [alertclick-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: AlertClick
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链（Xcode SDK / Apple clang）
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+
+      - name: 安装依赖（ldid / xz / dpkg）
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
+
+      - name: 安装 roothide/theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 生成 Preferences.framework stub（链接期绑定类符号）
+        run: |
+          set -e
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CLANG="$(xcrun --sdk iphoneos -f clang)"
+          mkdir -p stubs/Preferences.framework
+          rm -f stubs/Preferences.framework/Preferences
+          "$CLANG" -isysroot "$SDK" -miphoneos-version-min=15.0 \
+            -arch arm64 -arch arm64e -fobjc-arc -dynamiclib \
+            -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
+            -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
+            -framework Foundation
+          "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          echo "scheme=roothide"
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -30 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包
+        run: |
+          set -e
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          set +e
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          set -e
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          if [ -z "$deb" ] || ! dpkg-deb -I "$deb" >/dev/null 2>&1; then
+            echo "FATAL: 打包失败"; exit 1
+          fi
+          echo "产物: $deb"
+          dpkg-deb -I "$deb"
+
+      - name: 校验产物（双 dylib / filter / 关键字符串 / 白名单逻辑）
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          deb=$(ls -t packages/*.deb | head -1)
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries"
+
+          # 包信息与架构
+          dpkg-deb -f "$deb" Package | grep -q "com.king.alertclick"
+          dpkg-deb -f "$deb" Architecture | grep -q "iphoneos-arm64e"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.0"
+
+          # 两个 dylib 必须是 arm64+arm64e 双切片
+          for n in AlertClick AlertClickSettings; do
+            test -f "$DL/$n.dylib" || { echo "FATAL: 缺 $n.dylib"; exit 1; }
+            "$LIPO" -info "$DL/$n.dylib"
+            "$LIPO" -info "$DL/$n.dylib" | grep -qw arm64 || { echo "FATAL: $n 缺 arm64"; exit 1; }
+            "$LIPO" -info "$DL/$n.dylib" | grep -qw arm64e || { echo "FATAL: $n 缺 arm64e"; exit 1; }
+          done
+
+          # filter：主 tweak 全局注入；设置面板只注入 Preferences
+          test -f "$DL/AlertClick.plist" || { echo "FATAL: 缺主 filter"; exit 1; }
+          grep -q "Any" "$DL/AlertClick.plist"
+          test -f "$DL/AlertClickSettings.plist" || { echo "FATAL: 缺设置 filter"; exit 1; }
+          grep -q "com.apple.Preferences" "$DL/AlertClickSettings.plist"
+
+          # PreferenceLoader 入口
+          test -f "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/AlertClick.plist" || { echo "FATAL: 缺设置入口"; exit 1; }
+          grep -q "ACRootListController" "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/AlertClick.plist"
+
+          # 主逻辑关键字符串（校验白名单/三模式/双命中/限制注释都在二进制里）
+          SD="$DL/AlertClick.dylib"
+          grep -q "com.king.alertclick.prefs" "$SD" || { echo "FATAL: 缺偏好域"; exit 1; }
+          grep -q "白名单" "$SD" || { echo "FATAL: 缺白名单逻辑"; exit 1; }
+          grep -q "featureText" "$SD" || { echo "FATAL: 缺特征文字"; exit 1; }
+          grep -q "targetButton" "$SD" || { echo "FATAL: 缺目标按钮"; exit 1; }
+          grep -q "UIAlertController" "$SD" || { echo "FATAL: 缺 Alert hook"; exit 1; }
+          grep -q "SwiftUI" "$SD" || { echo "FATAL: 缺限制注释"; exit 1; }
+
+          # roothide 布局校验
+          otool -L "$DL/AlertClickSettings.dylib" | grep -q ".jbroot" || { echo "FATAL: 依赖未用 .jbroot"; exit 1; }
+          echo "校验全部通过"
+
+      - name: 上传 deb 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          deb=$(ls -t AlertClick/packages/*.deb | head -1)
+          name=$(basename "$deb")
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$deb" "$RUNNER_TEMP/art/$name"
+          git -C "$RUNNER_TEMP/art" init -q
+          git -C "$RUNNER_TEMP/art" add "$name"
+          git -C "$RUNNER_TEMP/art" -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build $name"
+          git -C "$RUNNER_TEMP/art" push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-alertclick
+          echo "已上传 $name 到 artifacts-alertclick"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alertclick-roothide
+          path: AlertClick/packages/*.deb
+          if-no-files-found: error

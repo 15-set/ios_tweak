@@ -1,0 +1,16 @@
+Package: com.king.alertclick
+Name: 弹窗自动点击
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: 自动点击匹配的弹窗按钮（如"取消"），支持自定义规则。
+ 总开关一键启停；只在加入白名单的 App 内运行，其余 App 完全不处理。
+ 规则字段全部可编辑：Alert标题/消息、特征文字、目标按钮、延时(0.3~1.5s)、匹配模式(仅Alert/仅UI遍历/自动)。
+ 自动模式优先 Hook UIAlertController 匹配标题+消息并点击目标按钮；失败后遍历 UIView，
+ 同时命中"特征文字"和"目标按钮文字"才点击，绝不误关评论区等正常界面。
+ 设置面板含总开关、App白名单、规则管理与诊断日志（可抓取弹窗文字补规则）。
+ 限制：标准匹配仅支持 UIAlertController；UI遍历为兜底，界面布局更新/SwiftUI/网页弹窗可能识别失败。
+ 适配 Dopamine RootHide（隐根） iOS 15.3.1。
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
