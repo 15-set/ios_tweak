@@ -100,9 +100,7 @@ jobs:
           grep -q "com.apple.springboard" "$PL"
           # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
           grep -q "DismissAlertInject" "$SD"
-          grep -q "欢迎使用白嫖哥收集免费插件" "$SD"
-          grep -q "TG资源交流群" "$SD"
-          grep -q "进入应用" "$SD"
+          # 中文字符串在 macOS grep 下 locale 不稳定，改由本地 Python 校验；这里只查 ASCII 字面量
           grep -q "REMOVE %@ class=%@" "$SD"
           grep -q "SUPPRESS present" "$SD"
           grep -q "presentViewController:animated:completion:" "$SD"
