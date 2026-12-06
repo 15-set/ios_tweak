@@ -15,6 +15,9 @@
 - (void)setSpecifier:(PSSpecifier *)specifier;
 @end
 @implementation PSViewController
+// 空实现仅为消除 incomplete-implementation 警告；stub 不打包进 deb。
+- (instancetype)initWithSpecifier:(PSSpecifier *)specifier { return [super init]; }
+- (void)setSpecifier:(PSSpecifier *)specifier { }
 @end
 
 @interface PSListController : PSViewController

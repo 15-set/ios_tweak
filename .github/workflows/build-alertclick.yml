@@ -48,7 +48,7 @@ jobs:
             -arch arm64 -arch arm64e -fobjc-arc -dynamiclib \
             -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
-            -framework Foundation
+            -framework Foundation -framework UIKit
           "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
 
       - name: 编译
