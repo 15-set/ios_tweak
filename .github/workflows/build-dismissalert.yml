@@ -1,0 +1,139 @@
+name: build-dismissalert-inject
+
+on:
+  push:
+    branches: [dismissalert-inject-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: DismissAlertInject
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          path: DismissAlertInject
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version | head -3
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v xz; command -v dpkg-deb
+
+      - name: 安装 roothide/theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 写入 postinst（只重签本包两个 dylib，不注销 SpringBoard）
+        run: |
+          set -e
+          mkdir -p layout/DEBIAN
+          cat > layout/DEBIAN/postinst <<'POSTINST'
+          #!/bin/sh
+          PREFIX=""
+          [ -d /var/jb ] && PREFIX="/var/jb"
+          LDID=""
+          if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
+          elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
+          fi
+          for T in dismissalert.dylib DismissAlertInject.dylib; do
+            F="$PREFIX/Library/MobileSubstrate/DynamicLibraries/$T"
+            if [ -n "$LDID" ] && [ -f "$F" ]; then
+              "$LDID" -S "$F" >/dev/null 2>&1
+            fi
+          done
+          exit 0
+          POSTINST
+          chmod 0755 layout/DEBIAN/postinst
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: 打包
+        run: |
+          set -e
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb | head -1)
+          echo "产物: $deb"
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb"
+
+      - name: 校验（原功能保留 + 新增全局注入弹窗拦截）
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          deb=$(ls -t packages/*.deb | head -1)
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          ROOT="$RUNNER_TEMP/chk"
+          # 原包文件全部保留
+          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.dylib"
+          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.plist"
+          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/dismissalert"
+          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/Root.plist"
+          test -f "$ROOT/Library/PreferenceLoader/Preferences/dismissalert.plist"
+          # 新 dylib + filter
+          SD=$(find "$ROOT" -name "DismissAlertInject.dylib" | head -1)
+          test -n "$SD"
+          PL=$(find "$ROOT" -name "DismissAlertInject.plist" | head -1)
+          test -n "$PL"
+          grep -q "com.apple.UIKit" "$PL"
+          grep -q "com.apple.springboard" "$PL"
+          # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
+          grep -q "DismissAlertInject" "$SD"
+          grep -q "欢迎使用白嫖哥收集免费插件" "$SD"
+          grep -q "TG资源交流群" "$SD"
+          grep -q "进入应用" "$SD"
+          grep -q "REMOVE window" "$SD"
+          grep -q "SUPPRESS present" "$SD"
+          grep -q "presentViewController:animated:completion:" "$SD"
+          grep -q "addSubview:" "$SD"
+          "$LIPO" -info "$SD" | grep -qw arm64e
+          # 包版本
+          dpkg-deb -f "$deb" Version | grep -q "1.0.1"
+          dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
+          # postinst 不得强制注销 SpringBoard
+          PI=$(find "$ROOT" -path "*DEBIAN/postinst" | head -1)
+          test -n "$PI"
+          if grep -q "killall.*SpringBoard" "$PI"; then
+            echo "FATAL: postinst 不应强制注销"; exit 1
+          fi
+          echo "校验通过"
+
+      - name: 上传 deb 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          deb=$(ls -t DismissAlertInject/packages/*.deb | head -1)
+          name=$(basename "$deb")
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$deb" "$RUNNER_TEMP/art/$name"
+          git -C "$RUNNER_TEMP/art" init -q
+          git -C "$RUNNER_TEMP/art" add "$name"
+          git -C "$RUNNER_TEMP/art" -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build $name"
+          git -C "$RUNNER_TEMP/art" push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-dismissalert-inject
+          echo "已上传 $name 到 artifacts-dismissalert-inject"
