@@ -84,6 +84,8 @@ jobs:
           deb=$(ls -t packages/*.deb | head -1)
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          mkdir -p "$RUNNER_TEMP/ctrl"
+          dpkg-deb -e "$deb" "$RUNNER_TEMP/ctrl"
           ROOT="$RUNNER_TEMP/chk"
           # 原包文件全部保留
           test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.dylib"
@@ -110,7 +112,7 @@ jobs:
           dpkg-deb -f "$deb" Version | grep -q "1.0.1"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
-          PI=$(find "$ROOT" -path "*DEBIAN/postinst" | head -1)
+          PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)
           test -n "$PI"
           if grep -q "killall.*SpringBoard" "$PI"; then
             echo "FATAL: postinst 不应强制注销"; exit 1
