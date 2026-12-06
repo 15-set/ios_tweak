@@ -108,9 +108,9 @@ jobs:
           test -n "$SD"
           PL=$(find "$ROOT" -name "DismissAlertInject.plist" | head -1)
           test -n "$PL"
-          grep -q "com.apple.UIKit" "$PL"
-          grep -q "com.apple.springboard" "$PL"
-          # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
+          grep -q "<key>Any</key>" "$PL"
+          grep -q "<true/>" "$PL"
+                    # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
           grep -q "DismissAlertInject" "$SD"
           # 中文字符串在 macOS grep 下 locale 不稳定，改由本地 Python 校验；这里只查 ASCII 字面量
           grep -q "REMOVE %@ class=%@" "$SD"
@@ -124,10 +124,14 @@ jobs:
           grep -q "WINDOW class=" "$SD"
           grep -q "TICK windows=" "$SD"
           grep -q "TEXT %@ %@" "$SD"
+          grep -q "setAttributedText:" "$SD"
+          grep -q "setAttributedTitle:forState:" "$SD"
+          grep -q "HIT button" "$SD"
+          grep -q "DAHidePopupFromAnchor" "$SD"
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本与原包名
-          dpkg-deb -f "$deb" Version | grep -q "1.0.6"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.7"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)

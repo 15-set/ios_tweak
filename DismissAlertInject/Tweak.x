@@ -3,14 +3,20 @@
 #include <objc/runtime.h>
 
 // DismissAlert 扩展：屏蔽「注入插件在 App 内弹的自定义营销弹窗」
-// v1.0.5：修复误删（去掉「免费插件」等宽泛词，只保留独有强特征），
-//         增加 TEXT 只读诊断（UILabel/UIButton 设置时记录可疑文案），抓弹窗真实内容。
+// v1.0.7：
+//   1) filter 加入 com.google.ios.youtube（此前日志证明 YouTube 进程从未被注入）；
+//   2) 弹窗文字是 attributedText 渲染的紫红艺术字，此前只 hook setText:/setTitle:，
+//      所以一个字都抓不到。本版 hook setAttributedText:/setAttributedTitle:forState:；
+//   3) 一旦出现独有按钮文字（TG资源交流群/TG资源频道文件群/白嫖哥），
+//      直接隐藏它所在的整个弹窗容器（含黑色遮罩）。
+//   4) 保留 v1.0.6 的 prerm 卸载清理，仍可正常卸载。
 
 static NSString * const DAInjectTag = @"[DismissAlertInject]";
 static NSString * const DALogPath  = @"/var/mobile/Media/DismissAlertInject.log";
 static char DADiagKey;
 static NSInteger DATickCount = 0;
 static NSInteger DADiagCount = 0;
+static NSInteger DATextLogCount = 0;
 
 static void DALog(NSString *msg) {
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", DAInjectTag, msg];
@@ -37,10 +43,7 @@ static BOOL DAStringContains(NSString *s, NSString *sub) {
     return s.length > 0 && sub.length > 0 && [s rangeOfString:sub].location != NSNotFound;
 }
 
-// 只保留「注入插件营销弹窗」独有的强特征文案。
-// 注意：像「免费插件」「禁止售卖」「进入应用」这类词在 Sileo / iCleaner 的正常
-// 页面里也会出现（v1.0.4 就是这样把 UITransitionView/UICollectionView 误删的），
-// 因此一律不再作为单独命中条件。
+// 只有这些独有强特征才拦截，避免误删 Sileo/iCleaner 正常界面
 static NSArray *DAUniquePhrases(void) {
     static NSArray *a;
     static dispatch_once_t once;
@@ -71,6 +74,14 @@ static BOOL DAIsInjectPopupText(NSString *text) {
     if (warm && enter) return YES;
     if (study && biz && illegal) return YES;
     return NO;
+}
+
+// 按钮上出现的独有文字：命中即认为其所属 view 是营销弹窗，直接隐藏整块容器
+static BOOL DAIsPopupButtonTitle(NSString *t) {
+    if (t.length == 0) return NO;
+    return DAStringContains(t, @"TG资源交流群") ||
+           DAStringContains(t, @"TG资源频道文件群") ||
+           DAStringContains(t, @"白嫖哥");
 }
 
 static void DACollectTextFromView(UIView *view, NSMutableString *out, NSInteger depth, NSInteger *nodes) {
@@ -117,7 +128,6 @@ static BOOL DAIsInjectPopupView(UIView *view) {
     if (!view || [view isHidden]) return NO;
     NSString *text = DACollectText(view);
     if (DAIsInjectPopupText(text)) return YES;
-    // 诊断：命中可疑词但不满足判定规则时，只记录少量样本
     if (DADiagCount < 20 &&
         (DAStringContains(text, @"进入应用") || DAStringContains(text, @"TG") ||
          DAStringContains(text, @"免费") || DAStringContains(text, @"温馨提示"))) {
@@ -135,6 +145,38 @@ static void DARemovePopup(UIView *view, NSString *where) {
     view.hidden = YES;
     view.userInteractionEnabled = NO;
     [view removeFromSuperview];
+}
+
+// 从一个命中独有文字的按钮/标签向上找到弹窗容器并整体隐藏。
+// 优先找接近全屏的遮罩容器，其次找居中的白色卡片。
+static void DAHidePopupFromAnchor(UIView *anchor, NSString *where) {
+    if (!anchor) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *v = anchor;
+        UIView *card = nil;
+        UIView *container = nil;
+        NSInteger steps = 0;
+        CGFloat sw = [UIScreen mainScreen].bounds.size.width;
+        CGFloat sh = [UIScreen mainScreen].bounds.size.height;
+        while (v && steps++ < 12) {
+            if ([v isKindOfClass:[UIWindow class]]) break;
+            CGRect f = [v frame];
+            if (f.size.width >= sw * 0.5 && f.size.width <= sw * 1.05 &&
+                f.size.height >= 150 && f.size.height <= sh * 0.92 && !card) {
+                card = v;
+            }
+            if (f.size.width >= sw * 0.85 && f.size.height >= sh * 0.85) {
+                container = v;
+            }
+            v = [v superview];
+        }
+        UIView *target = container ?: (card ?: nil);
+        if (!target) {
+            DALog([NSString stringWithFormat:@"HIT %@ no container, class=%@", where, NSStringFromClass([anchor class])]);
+            return;
+        }
+        DARemovePopup(target, where);
+    });
 }
 
 static NSString *DATrunc(NSString *s) {
@@ -208,32 +250,64 @@ static void DADiagnoseWindow(UIWindow *w) {
 }
 @end
 
-// 只读诊断：任何文字被设置时，若含可疑词就记录。这样即使弹窗 view 不在 window 列表里、
-// 或文字是后设置的，也能看到它到底写了什么。不做任何修改。
+// 只读诊断：文字被设置时若含可疑词就记录，方便确认弹窗真实内容
 static void DALogSuspiciousText(NSString *t, NSString *kind) {
     if (t.length == 0) return;
-    static NSInteger logged = 0;
-    if (logged >= 60) return;
+    if (DATextLogCount >= 60) return;
     if (DAStringContains(t, @"免费") || DAStringContains(t, @"进入应用") ||
         DAStringContains(t, @"TG") || DAStringContains(t, @"温馨提示") ||
         DAStringContains(t, @"白嫖") || DAStringContains(t, @"群")) {
-        logged++;
+        DATextLogCount++;
         DALog([NSString stringWithFormat:@"TEXT %@ %@", kind, DATrunc(t)]);
     }
 }
 
 %hook UILabel
+
 - (void)setText:(NSString *)text {
     %orig;
     DALogSuspiciousText(text, @"UILabel");
 }
+
+// 关键新增：艺术字弹窗用 attributedText 渲染，旧版完全抓不到
+- (void)setAttributedText:(NSAttributedString *)attributedText {
+    %orig;
+    NSString *t = [attributedText string];
+    DALogSuspiciousText(t, @"UILabel.attr");
+    if (DAIsPopupButtonTitle(t) || DAIsInjectPopupText(t)) {
+        DALog([NSString stringWithFormat:@"HIT label.attr text=%@", DATrunc(t)]);
+        DAHidePopupFromAnchor(self, @"label.attr");
+    }
+}
+
 %end
 
 %hook UIButton
+
 - (void)setTitle:(NSString *)title forState:(UIControlState)state {
     %orig;
-    if (state == UIControlStateNormal) DALogSuspiciousText(title, @"UIButton");
+    if (state == UIControlStateNormal) {
+        DALogSuspiciousText(title, @"UIButton");
+        if (DAIsPopupButtonTitle(title)) {
+            DALog([NSString stringWithFormat:@"HIT button text=%@", DATrunc(title)]);
+            DAHidePopupFromAnchor(self, @"button");
+        }
+    }
 }
+
+// 关键新增：紫色按钮很可能是 attributedTitle
+- (void)setAttributedTitle:(NSAttributedString *)title forState:(UIControlState)state {
+    %orig;
+    if (state == UIControlStateNormal) {
+        NSString *t = [title string];
+        DALogSuspiciousText(t, @"UIButton.attr");
+        if (DAIsPopupButtonTitle(t)) {
+            DALog([NSString stringWithFormat:@"HIT button.attr text=%@", DATrunc(t)]);
+            DAHidePopupFromAnchor(self, @"button.attr");
+        }
+    }
+}
+
 %end
 
 %hook UIViewController

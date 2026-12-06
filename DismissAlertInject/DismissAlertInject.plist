@@ -4,11 +4,8 @@
 <dict>
 	<key>Filter</key>
 	<dict>
-		<key>Bundles</key>
-		<array>
-			<string>com.apple.UIKit</string>
-			<string>com.apple.springboard</string>
-		</array>
+		<key>Any</key>
+		<true/>
 	</dict>
 </dict>
 </plist>
