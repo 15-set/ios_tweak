@@ -9,6 +9,10 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <Preferences/PSViewController.h>
+#import <objc/runtime.h>
+
+// 前向声明（使用在类定义之前）
+@class ACAppsVC, ACRulesVC, ACRuleEditVC, ACLogVC;
 
 // 前置声明：文本输入 block 回调分类（实现在文件末尾）
 @interface UITextField (ACBlock)
