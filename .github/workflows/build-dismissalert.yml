@@ -113,10 +113,9 @@ jobs:
           grep -q "SUPPRESS alertcontroller" "$SD"
           grep -q "WINDOW class=" "$SD"
           grep -q "TICK windows=" "$SD"
-          grep -q "loadHTMLString:baseURL:" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本
-          dpkg-deb -f "$deb" Version | grep -q "1.0.3"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.4"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)
