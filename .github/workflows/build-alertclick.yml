@@ -135,8 +135,8 @@ jobs:
           grep -q "BOOT AlertClick bundle=%@" "$SD" || { echo "FATAL: 缺 ctor 启动标记"; exit 1; }
           grep -q "_handler" "$SD" || { echo "FATAL: 缺 handler 取值"; exit 1; }
 
-          # roothide 布局校验
-          otool -L "$PB/AlertClickSettings" | grep -q ".jbroot" || { echo "FATAL: 面板依赖未用 .jbroot"; exit 1; }
+          # 面板必须链接系统 Preferences.framework（否则 NSPrincipalClass 的父类符号找不到）
+          otool -L "$PB/AlertClickSettings" | grep -q "Preferences.framework" || { echo "FATAL: 面板未链接 Preferences.framework"; exit 1; }
           echo "校验全部通过"
 
       - name: 上传 deb 到构建分支
