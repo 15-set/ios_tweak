@@ -17,8 +17,6 @@ jobs:
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
-        with:
-          path: DismissAlertInject
 
       - name: 准备工具链
         run: |
