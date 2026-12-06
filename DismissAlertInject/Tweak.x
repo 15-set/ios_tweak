@@ -109,7 +109,10 @@ static void DARemovePopup(UIView *view, NSString *where) {
 + (void)tick {
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     NSArray *windows = [app windows];
+#pragma clang diagnostic pop
     for (UIWindow *w in windows) {
         for (UIView *v in [[w subviews] copy]) {
             if (DAIsInjectPopupView(v)) {
