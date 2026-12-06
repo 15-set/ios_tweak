@@ -37,7 +37,7 @@ jobs:
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
-      - name: 写入 postinst（只重签本包两个 dylib，不注销 SpringBoard）
+      - name: 写入 postinst（只重签本包 dylib，不注销 SpringBoard）
         run: |
           set -e
           mkdir -p layout/DEBIAN
@@ -49,12 +49,10 @@ jobs:
           if [ -x "$PREFIX/usr/bin/ldid" ]; then LDID="$PREFIX/usr/bin/ldid"
           elif [ -x /usr/bin/ldid ]; then LDID=/usr/bin/ldid
           fi
-          for T in dismissalert.dylib DismissAlertInject.dylib; do
-            F="$PREFIX/Library/MobileSubstrate/DynamicLibraries/$T"
-            if [ -n "$LDID" ] && [ -f "$F" ]; then
-              "$LDID" -S "$F" >/dev/null 2>&1
-            fi
-          done
+          F="$PREFIX/Library/MobileSubstrate/DynamicLibraries/DismissAlertInject.dylib"
+          if [ -n "$LDID" ] && [ -f "$F" ]; then
+            "$LDID" -S "$F" >/dev/null 2>&1
+          fi
           exit 0
           POSTINST
           chmod 0755 layout/DEBIAN/postinst
@@ -87,13 +85,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ctrl"
           dpkg-deb -e "$deb" "$RUNNER_TEMP/ctrl"
           ROOT="$RUNNER_TEMP/chk"
-          # 原包文件全部保留
-          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.dylib"
-          test -f "$ROOT/Library/MobileSubstrate/DynamicLibraries/dismissalert.plist"
-          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/dismissalert"
-          test -f "$ROOT/Library/PreferenceBundles/dismissalert.bundle/Root.plist"
-          test -f "$ROOT/Library/PreferenceLoader/Preferences/dismissalert.plist"
-          # 新 dylib + filter
+          # 独立包：不得夹带原 DismissAlert 的任何文件，确保可单独卸载
+          if find "$ROOT" -iname "dismissalert*" | grep -q .; then
+            echo "FATAL: 独立包不应包含原 dismissalert 文件"; exit 1
+          fi
+          # 本包 dylib + filter
           SD=$(find "$ROOT" -name "DismissAlertInject.dylib" | head -1)
           test -n "$SD"
           PL=$(find "$ROOT" -name "DismissAlertInject.plist" | head -1)
@@ -116,9 +112,9 @@ jobs:
           grep -q "TEXT %@ %@" "$SD"
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
-          # 包版本
-          dpkg-deb -f "$deb" Version | grep -q "1.0.5"
-          dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
+          # 包版本与独立包名
+          dpkg-deb -f "$deb" Version | grep -q "1.0.0"
+          dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.injectpopupblocker"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)
           test -n "$PI"
