@@ -114,7 +114,7 @@ jobs:
                     # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
           grep -q "DismissAlertInject" "$SD"
           # 中文字符串在 macOS grep 下 locale 不稳定，改由本地 Python 校验；这里只查 ASCII 字面量
-          grep -q "REMOVE-SKIP %@ class=%@" "$SD"
+          grep -q "SUPPRESS alertcontroller" "$SD"
           grep -q "SUPPRESS present" "$SD"
           grep -q "SUPPRESS present" "$SD"
           grep -q "addSubview:" "$SD"
