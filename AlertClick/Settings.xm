@@ -11,6 +11,9 @@
 #import <Preferences/PSViewController.h>
 #import <objc/runtime.h>
 
+// PSSpecifier 在 PSViewController.h 里未必声明，这里前向声明保证方法签名可编译
+@class PSSpecifier;
+
 // 完整接口前置声明（使用在 @implementation 之前，必须含用到的属性）
 @interface ACAppsVC : UITableViewController
 @property (nonatomic, strong) NSArray *apps;
@@ -420,23 +423,60 @@ static char kACTextKey;
 @end
 
 // ===========================================================================
-// 根控制器：PreferenceLoader 的 detail 类，承载主菜单导航
+// 根控制器：PreferenceLoader 的 detail 类（isController=true）
+//
+// v1.0.3 修复「点进去就闪退」：
+//   1) 实现 initWithSpecifier: / setSpecifier:。PreferenceLoader 加载面板时
+//      会调用 initWithSpecifier:，旧版没有实现 → unrecognized selector → 崩溃。
+//   2) 不再创建嵌套 UINavigationController。PreferenceLoader 本身已经把本控制器
+//      放进设置 App 的导航栈，再嵌一层导航控制器会造成 view 层级冲突崩溃。
+//      现在只用普通容器 view + 子控制器，子页面直接复用设置 App 的导航栈。
+//   3) 所有步骤加 @try/@catch，任何异常都不让设置 App 崩溃（最多显示错误文字）。
 // ===========================================================================
 @interface ACRootListController : PSViewController
-@property (nonatomic, strong) UINavigationController *nav;
+@property (nonatomic, strong) ACMainVC *mainVC;
 @end
 @implementation ACRootListController
 
+// PreferenceLoader 的标准入口：只调 [super init]，不假设父类实现了 initWithSpecifier:
+- (instancetype)initWithSpecifier:(PSSpecifier *)specifier {
+    self = [super init];
+    return self;
+}
+// 部分 PreferenceLoader 版本用 setter 注入 specifier，这里安全接住
+- (void)setSpecifier:(PSSpecifier *)specifier { }
+
 - (void)loadView {
-    ACMainVC *main = [[ACMainVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:main];
-    self.nav = n;
-    // 显式给 nav.view 一个合法 frame + 自适应，避免容器未设 frame 时视图为 0 导致设置面板空白
-    n.view.frame = [UIScreen mainScreen].bounds;
-    n.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.view = n.view;
-    [self addChildViewController:n];
-    [n didMoveToParentViewController:self];
+    // 普通容器 view；绝不再把 self.view 设成 UINavigationController.view
+    UIView *v = [[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    v.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.view = v;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.title = @"弹窗自动点击";
+    @try {
+        ACMainVC *main = [[ACMainVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        self.mainVC = main;
+        [self addChildViewController:main];
+        main.view.frame = self.view.bounds;
+        main.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:main.view];
+        [main didMoveToParentViewController:self];
+    } @catch (NSException *e) {
+        // 兜底：任何异常都不让设置 App 崩溃，显示可读错误
+        UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, [UIScreen mainScreen].bounds.size.width - 32, 120)];
+        l.text = [NSString stringWithFormat:@"面板加载异常：%@", e.reason ?: @"未知错误"];
+        l.numberOfLines = 0; l.textColor = [UIColor redColor];
+        [self.view addSubview:l];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.mainVC) self.mainVC.view.frame = self.view.bounds;
 }
 
 @end
