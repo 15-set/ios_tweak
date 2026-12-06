@@ -129,10 +129,13 @@ jobs:
           grep -q "setAttributedTitle:forState:" "$SD"
           grep -q "HIT button" "$SD"
           grep -q "no container, class=" "$SD"
+          grep -q "FLOATWIN %@ nodes=%ld tree=%@" "$SD"
+          grep -q "FLOATWIN hidden" "$SD"
+          grep -q "DADumpTree" "$SD" || true
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本与原包名
-          dpkg-deb -f "$deb" Version | grep -q "1.0.7"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.8"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)

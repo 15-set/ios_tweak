@@ -3,13 +3,13 @@
 #include <objc/runtime.h>
 
 // DismissAlert 扩展：屏蔽「注入插件在 App 内弹的自定义营销弹窗」
-// v1.0.7：
-//   1) filter 加入 com.google.ios.youtube（此前日志证明 YouTube 进程从未被注入）；
-//   2) 弹窗文字是 attributedText 渲染的紫红艺术字，此前只 hook setText:/setTitle:，
-//      所以一个字都抓不到。本版 hook setAttributedText:/setAttributedTitle:forState:；
-//   3) 一旦出现独有按钮文字（TG资源交流群/TG资源频道文件群/白嫖哥），
-//      直接隐藏它所在的整个弹窗容器（含黑色遮罩）。
-//   4) 保留 v1.0.6 的 prerm 卸载清理，仍可正常卸载。
+// v1.0.8：
+//   日志证明弹窗文字完全抓不到（attributedText 也没有 HIT），且弹窗极可能是
+//   SpringBoard 里 level>=900 的裸 UIWindow 悬浮窗（系统窗口都有专名）。
+//   本版：1) 检测并直接隐藏这类可疑悬浮窗；
+//         2) 命中时把完整视图树（class/frame/文字/图片/WebView）dump 到日志，
+//            一次就能抓到弹窗真身，不再猜文案。
+//   保留 v1.0.7 全部 hook 与 v1.0.6 的 prerm 卸载清理。
 
 static NSString * const DAInjectTag = @"[DismissAlertInject]";
 static NSString * const DALogPath  = @"/var/mobile/Media/DismissAlertInject.log";
@@ -183,6 +183,83 @@ static NSString *DATrunc(NSString *s) {
     return s.length > 220 ? [s substringToIndex:220] : (s ?: @"");
 }
 
+// 递归 dump 整个视图树：类名 / frame / 可见性 / 所有文字 / 图片 / WebView
+// 目标：弹窗文字抓不到时，靠结构（class 名、尺寸、层级）识别它
+static void DADumpTree(UIView *v, NSString *pad, NSMutableString *out,
+                       NSInteger depth, NSInteger *nodes) {
+    if (!v || depth > 16 || *nodes > 300) return;
+    (*nodes)++;
+    CGRect f = [v frame];
+    [out appendFormat:@"\n%@%@ [%.0f,%.0f %.0fx%.0f] hid=%d alpha=%.1f",
+     pad, NSStringFromClass([v class]), f.origin.x, f.origin.y,
+     f.size.width, f.size.height, [v isHidden], [v alpha]];
+
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)v;
+        if (l.text.length) [out appendFormat:@" text=%@", DATrunc(l.text)];
+        if (l.attributedText.string.length) [out appendFormat:@" attr=%@", DATrunc(l.attributedText.string)];
+    } else if ([v isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)v;
+        if (b.currentTitle.length) [out appendFormat:@" title=%@", DATrunc(b.currentTitle)];
+        if (b.currentAttributedTitle.string.length) [out appendFormat:@" attrTitle=%@", DATrunc(b.currentAttributedTitle.string)];
+    } else if ([v isKindOfClass:[UIImageView class]]) {
+        UIImageView *iv = (UIImageView *)v;
+        [out appendFormat:@" imgSize=%@", NSStringFromCGSize(iv.image.size)];
+    }
+
+    NSString *cls = NSStringFromClass([v class]);
+    if ([cls rangeOfString:@"WebView"].location != NSNotFound) {
+        [out appendString:@" <<WEBVIEW>>"];
+    }
+
+    NSString *nextPad = [pad stringByAppendingString:@"  "];
+    for (UIView *sub in [v subviews]) {
+        DADumpTree(sub, nextPad, out, depth + 1, nodes);
+    }
+}
+
+static NSString *DALongTrunc(NSString *s, NSUInteger lim) {
+    if (!s) return @"";
+    return s.length > lim ? [s substringToIndex:lim] : s;
+}
+
+// 可疑悬浮营销窗：裸 UIWindow + 高层级（系统窗口都有 SB*/_* 专名，不会命中）
+// 日志里 SpringBoard 出现两个 `UIWindow level=999 hidden=0 subs=UIView text=`，
+// 系统自身窗口绝不会用裸 UIWindow + 999，判定为注入插件弹窗。
+static BOOL DAIsFloatingPopupWindow(UIWindow *w, NSString **reasonOut) {
+    if (!w || [w isHidden]) return NO;
+    NSString *cls = NSStringFromClass([w class]);
+    // 必须是裸 UIWindow，放过所有系统专名窗口（SBWindow/_SB.../UITextEffectsWindow...）
+    if (![cls isEqualToString:@"UIWindow"]) return NO;
+    CGFloat level = [w windowLevel];
+    if (level < 900) return NO;
+    if (reasonOut) *reasonOut = [NSString stringWithFormat:@"level=%.0f", level];
+    return YES;
+}
+
+static char DAFloatHandledKey;
+
+// 命中可疑悬浮窗：先 dump 完整结构，再整体隐藏（窗口不销毁，避免 SpringBoard 黑屏）
+static void DAHandleFloatingWindow(UIWindow *w) {
+    if (!w) return;
+    if ([objc_getAssociatedObject(w, &DAFloatHandledKey) boolValue]) return;
+    objc_setAssociatedObject(w, &DAFloatHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSMutableString *tree = [NSMutableString string];
+    NSInteger nodes = 0;
+    DADumpTree(w, @"", tree, 0, &nodes);
+    NSString *reason = @"";
+    DAIsFloatingPopupWindow(w, &reason);
+    DALog([NSString stringWithFormat:@"FLOATWIN %@ nodes=%ld tree=%@",
+           reason, (long)nodes, DALongTrunc(tree, 3000)]);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        w.hidden = YES;
+        w.userInteractionEnabled = NO;
+        DALog(@"FLOATWIN hidden");
+    });
+}
+
 // 只读诊断：每个 window 第一次被扫到时记录类、层级、子视图与文字，不修改任何视图
 static void DADiagnoseWindow(UIWindow *w) {
     if (!w) return;
@@ -232,6 +309,11 @@ static void DADiagnoseWindow(UIWindow *w) {
     }
     for (UIWindow *w in windows) {
         DADiagnoseWindow(w);
+        NSString *floatReason = nil;
+        if (DAIsFloatingPopupWindow(w, &floatReason)) {
+            DAHandleFloatingWindow(w);
+            continue;
+        }
         for (UIView *v in [[w subviews] copy]) {
             if (DAIsInjectPopupView(v)) {
                 DARemovePopup(v, @"window");
