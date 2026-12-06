@@ -103,7 +103,7 @@ jobs:
           grep -q "欢迎使用白嫖哥收集免费插件" "$SD"
           grep -q "TG资源交流群" "$SD"
           grep -q "进入应用" "$SD"
-          grep -q "REMOVE window" "$SD"
+          grep -q "REMOVE %@ class=%@" "$SD"
           grep -q "SUPPRESS present" "$SD"
           grep -q "presentViewController:animated:completion:" "$SD"
           grep -q "addSubview:" "$SD"
