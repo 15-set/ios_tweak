@@ -3,8 +3,8 @@
 #include <objc/runtime.h>
 
 // DismissAlert 扩展：屏蔽「注入插件在 App 内弹的自定义营销弹窗」
-// v1.0.4：在 v1.0.2 稳定 hook 基础上只加只读诊断（WINDOW/TICK 日志），
-//         不 hook UIWindow 初始化、不 hook WKWebView，避免 Sileo 黑屏。
+// v1.0.5：修复误删（去掉「免费插件」等宽泛词，只保留独有强特征），
+//         增加 TEXT 只读诊断（UILabel/UIButton 设置时记录可疑文案），抓弹窗真实内容。
 
 static NSString * const DAInjectTag = @"[DismissAlertInject]";
 static NSString * const DALogPath  = @"/var/mobile/Media/DismissAlertInject.log";
@@ -37,57 +37,40 @@ static BOOL DAStringContains(NSString *s, NSString *sub) {
     return s.length > 0 && sub.length > 0 && [s rangeOfString:sub].location != NSNotFound;
 }
 
-// 这类弹窗的独有文案：命中任意一条即可判定
+// 只保留「注入插件营销弹窗」独有的强特征文案。
+// 注意：像「免费插件」「禁止售卖」「进入应用」这类词在 Sileo / iCleaner 的正常
+// 页面里也会出现（v1.0.4 就是这样把 UITransitionView/UICollectionView 误删的），
+// 因此一律不再作为单独命中条件。
 static NSArray *DAUniquePhrases(void) {
     static NSArray *a;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         a = @[
             @"欢迎使用白嫖哥收集免费插件",
+            @"白嫖哥收集免费插件",
             @"白嫖哥",
             @"TG资源交流群",
             @"TG资源频道文件群",
-            @"TG资源群",
-            @"资源交流群",
-            @"本功能完全免费",
-            @"软件请勿售卖",
-            @"免费插件",
-            @"收集免费插件",
-            @"禁止售卖"
+            @"TG资源群"
         ];
     });
     return a;
 }
 
-// 辅助文案：凑够 2 条，或「进入应用」+ 任意 1 条即判定
-static NSArray *DAWeakPhrases(void) {
-    static NSArray *a;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        a = @[
-            @"进入应用", @"温馨提示", @"学习和研究", @"商业用途",
-            @"非法用途", @"一切后果", @"版权争议", @"法律责任",
-            @"谢谢理解", @"本程序免费使用", @"免责声明", @"立即进入",
-            @"点击进群", @"免费使用", @"仅供学习"
-        ];
-    });
-    return a;
-}
-
+// 组合特征：必须同时出现多条才算，单条绝不删除
 static BOOL DAIsInjectPopupText(NSString *text) {
     if (text.length == 0) return NO;
     for (NSString *p in DAUniquePhrases()) {
         if (DAStringContains(text, p)) return YES;
     }
-    NSInteger weak = 0;
-    BOOL hasEnter = NO;
-    for (NSString *p in DAWeakPhrases()) {
-        if (DAStringContains(text, p)) {
-            weak++;
-            if ([p isEqualToString:@"进入应用"]) hasEnter = YES;
-        }
-    }
-    return weak >= 2 || (hasEnter && weak >= 1);
+    BOOL warm = DAStringContains(text, @"温馨提示");
+    BOOL enter = DAStringContains(text, @"进入应用");
+    BOOL study = DAStringContains(text, @"学习和研究");
+    BOOL biz = DAStringContains(text, @"商业用途");
+    BOOL illegal = DAStringContains(text, @"非法用途");
+    if (warm && enter) return YES;
+    if (study && biz && illegal) return YES;
+    return NO;
 }
 
 static void DACollectTextFromView(UIView *view, NSMutableString *out, NSInteger depth, NSInteger *nodes) {
@@ -224,6 +207,34 @@ static void DADiagnoseWindow(UIWindow *w) {
     }
 }
 @end
+
+// 只读诊断：任何文字被设置时，若含可疑词就记录。这样即使弹窗 view 不在 window 列表里、
+// 或文字是后设置的，也能看到它到底写了什么。不做任何修改。
+static void DALogSuspiciousText(NSString *t, NSString *kind) {
+    if (t.length == 0) return;
+    static NSInteger logged = 0;
+    if (logged >= 60) return;
+    if (DAStringContains(t, @"免费") || DAStringContains(t, @"进入应用") ||
+        DAStringContains(t, @"TG") || DAStringContains(t, @"温馨提示") ||
+        DAStringContains(t, @"白嫖") || DAStringContains(t, @"群")) {
+        logged++;
+        DALog([NSString stringWithFormat:@"TEXT %@ %@", kind, DATrunc(t)]);
+    }
+}
+
+%hook UILabel
+- (void)setText:(NSString *)text {
+    %orig;
+    DALogSuspiciousText(text, @"UILabel");
+}
+%end
+
+%hook UIButton
+- (void)setTitle:(NSString *)title forState:(UIControlState)state {
+    %orig;
+    if (state == UIControlStateNormal) DALogSuspiciousText(title, @"UIButton");
+}
+%end
 
 %hook UIViewController
 
