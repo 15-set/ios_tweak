@@ -4,14 +4,18 @@
 <dict>
 	<key>entry</key>
 	<dict>
+		<key>bundle</key>
+		<string>AlertClickSettings</string>
 		<key>cell</key>
 		<string>PSLinkCell</string>
-		<key>label</key>
-		<string>弹窗自动点击</string>
 		<key>detail</key>
 		<string>ACRootListController</string>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>isController</key>
 		<true/>
+		<key>label</key>
+		<string>弹窗自动点击</string>
 	</dict>
 </dict>
 </plist>

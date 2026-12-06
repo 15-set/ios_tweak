@@ -2,28 +2,30 @@ export ARCHS = arm64 arm64e
 export TARGET = iphone:clang:latest:15.0
 
 # Dopamine RootHide（隐根） / iOS 15.3.1 / iphoneos-arm64e
-# 使用 roothide/theos，构建时由 workflow 导出 THEOS_PACKAGE_SCHEME=roothide，
-# Theos 会把 dylib 依赖改成 @loader_path/.jbroot/... 并生成 .roothidepatch 标记。
+# THEOS_PACKAGE_SCHEME=roothide 由 workflow 导出。
 
 INSTALL_TARGET_PROCESSES = Preferences
 
 include $(THEOS)/makefiles/common.mk
 
-# 两个 tweak:
-#   AlertClick          -> filter Any=true，注入所有进程，运行时按白名单决定是否工作
-#   AlertClickSettings  -> 注入 com.apple.Preferences，提供独立设置面板
-TWEAK_NAME = AlertClick AlertClickSettings
+# 1) 主 tweak：filter Any，运行时按白名单决定是否 hook
+TWEAK_NAME = AlertClick
 
 AlertClick_FILES = Tweak.xm
 AlertClick_CFLAGS = -fobjc-arc -Wall -Wno-unused-function -Wno-unused-variable
 AlertClick_FRAMEWORKS = UIKit Foundation
 AlertClick_LDFLAGS += -Wl,-undefined,dynamic_lookup
 
+# 2) 设置面板：编译成真正的 PreferenceBundle（可执行文件 + Info.plist），
+#    而不是靠 tweak 注入类。PreferenceLoader 必须有 bundle 可执行文件
+#    才能加载 detail 类，否则设置里报 "There appears to be an error with these preferences!"。
+BUNDLE_NAME = AlertClickSettings
 AlertClickSettings_FILES = Settings.xm
 AlertClickSettings_CFLAGS = -fobjc-arc -Wall -Wno-unused-function -Wno-unused-variable
 AlertClickSettings_FRAMEWORKS = UIKit Foundation
-# 必须真正链接 Preferences.framework（用仓库自带 tbd stub），否则 iOS 15 上
-# PSListController/PSSpecifier 符号无法解析，dylib 加载失败。
+# 用仓库 tbd stub 提供 Preferences 类符号（install_name 指向真实系统路径）
 AlertClickSettings_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences
+AlertClickSettings_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+include $(THEOS_MAKE_PATH)/bundle.mk

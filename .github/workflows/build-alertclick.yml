@@ -94,25 +94,33 @@ jobs:
           # 包信息与架构
           dpkg-deb -f "$deb" Package | grep -q "com.king.alertclick"
           dpkg-deb -f "$deb" Architecture | grep -q "iphoneos-arm64e"
-          dpkg-deb -f "$deb" Version | grep -q "1.0.1"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.2"
 
-          # 两个 dylib 必须是 arm64+arm64e 双切片
-          for n in AlertClick AlertClickSettings; do
-            test -f "$DL/$n.dylib" || { echo "FATAL: 缺 $n.dylib"; exit 1; }
-            "$LIPO" -info "$DL/$n.dylib"
-            "$LIPO" -info "$DL/$n.dylib" | grep -qw arm64 || { echo "FATAL: $n 缺 arm64"; exit 1; }
-            "$LIPO" -info "$DL/$n.dylib" | grep -qw arm64e || { echo "FATAL: $n 缺 arm64e"; exit 1; }
-          done
+          # 主 tweak dylib 必须 arm64+arm64e 双切片
+          test -f "$DL/AlertClick.dylib" || { echo "FATAL: 缺 AlertClick.dylib"; exit 1; }
+          "$LIPO" -info "$DL/AlertClick.dylib"
+          "$LIPO" -info "$DL/AlertClick.dylib" | grep -qw arm64 || { echo "FATAL: 主 tweak 缺 arm64"; exit 1; }
+          "$LIPO" -info "$DL/AlertClick.dylib" | grep -qw arm64e || { echo "FATAL: 主 tweak 缺 arm64e"; exit 1; }
 
-          # filter：主 tweak 全局注入；设置面板只注入 Preferences
+          # 设置面板：标准 PreferenceBundle（可执行文件 + Info.plist + 图标）
+          PB="$RUNNER_TEMP/chk/Library/PreferenceBundles/AlertClickSettings.bundle"
+          test -f "$PB/AlertClickSettings" || { echo "FATAL: 缺面板可执行文件"; exit 1; }
+          "$LIPO" -info "$PB/AlertClickSettings" | grep -qw arm64 || { echo "FATAL: 面板缺 arm64"; exit 1; }
+          "$LIPO" -info "$PB/AlertClickSettings" | grep -qw arm64e || { echo "FATAL: 面板缺 arm64e"; exit 1; }
+          test -f "$PB/Info.plist" || { echo "FATAL: 缺面板 Info.plist"; exit 1; }
+          grep -q "ACRootListController" "$PB/Info.plist" || { echo "FATAL: NSPrincipalClass 不对"; exit 1; }
+          test -f "$PB/icon.png" || { echo "FATAL: 缺图标"; exit 1; }
+
+          # 主 filter
           test -f "$DL/AlertClick.plist" || { echo "FATAL: 缺主 filter"; exit 1; }
           grep -q "Any" "$DL/AlertClick.plist"
-          test -f "$DL/AlertClickSettings.plist" || { echo "FATAL: 缺设置 filter"; exit 1; }
-          grep -q "com.apple.Preferences" "$DL/AlertClickSettings.plist"
 
-          # PreferenceLoader 入口
-          test -f "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/AlertClick.plist" || { echo "FATAL: 缺设置入口"; exit 1; }
-          grep -q "ACRootListController" "$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/AlertClick.plist"
+          # PreferenceLoader 入口（bundle + icon + detail）
+          ENTRY="$RUNNER_TEMP/chk/Library/PreferenceLoader/Preferences/AlertClick.plist"
+          test -f "$ENTRY" || { echo "FATAL: 缺设置入口"; exit 1; }
+          grep -q "ACRootListController" "$ENTRY"
+          grep -q "AlertClickSettings" "$ENTRY"
+          grep -q "icon.png" "$ENTRY"
 
           # 主逻辑关键字符串（校验白名单/三模式/双命中/限制注释都在二进制里）
           SD="$DL/AlertClick.dylib"
@@ -128,7 +136,7 @@ jobs:
           grep -q "_handler" "$SD" || { echo "FATAL: 缺 handler 取值"; exit 1; }
 
           # roothide 布局校验
-          otool -L "$DL/AlertClickSettings.dylib" | grep -q ".jbroot" || { echo "FATAL: 依赖未用 .jbroot"; exit 1; }
+          otool -L "$PB/AlertClickSettings" | grep -q ".jbroot" || { echo "FATAL: 面板依赖未用 .jbroot"; exit 1; }
           echo "校验全部通过"
 
       - name: 上传 deb 到构建分支

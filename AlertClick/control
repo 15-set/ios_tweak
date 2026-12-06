@@ -1,6 +1,6 @@
 Package: com.king.alertclick
 Name: 弹窗自动点击
-Version: 1.0.1
+Version: 1.0.2
 Architecture: iphoneos-arm64e
 Description: 自动点击匹配的弹窗按钮（如"取消"），支持自定义规则。
  总开关一键启停；只在加入白名单的 App 内运行，其余 App 完全不处理。
