@@ -3,12 +3,12 @@
 #include <objc/runtime.h>
 
 // DismissAlert 扩展：屏蔽「注入插件在 App 启动时弹的营销弹窗」
-// v1.1.0（修复误伤评论区）：
-//   1) 只在 App 启动后 10 秒窗口期内拦截，窗口期一过立即停止所有 hook 的拦截；
-//   2) 移除「温馨提示+进入应用」「学习和研究+商业用途+非法用途」组合判定——
-//      这类免责声明在评论区极常见，是「评论区点不开」的直接原因；
-//   3) 高层级 UIWindow 不再因层级高就被隐藏：只有视图树含独有营销文案才处理，
-//      且只 hidden、不 removeFromSuperview，避免破坏正常视图层级。
+// v1.2.0（彻底修复误伤评论区）：
+//   不再修改任何已存在的视图（不 hidden、不 remove、不 dismiss）。
+//   弹窗只在「添加到 window / present / show」之前被拦掉，根本不会出现在界面上。
+//   根因：v1.0.x 的 DAHidePopupFromAnchor 从命中按钮向上找"全屏容器"并隐藏，
+//   而 ins 里那个容器就是评论区根视图——弹窗没了，评论区也一起点不开。
+//   保留 v1.1.0 的启动 10 秒窗口期与独有文案判定。
 
 static NSString * const DAInjectTag = @"[DismissAlertInject]";
 static NSString * const DALogPath  = @"/var/mobile/Media/DismissAlertInject.log";
@@ -152,45 +152,20 @@ static BOOL DAIsInjectPopupView(UIView *view) {
     return NO;
 }
 
+// v1.2.0：不再修改任何已存在的视图。
+// hidden / userInteractionEnabled=NO 会让评论区等正常界面永久不可交互。
+// 弹窗一律在「添加到 window / present 之前」拦掉，绝不碰已显示的层级。
 static void DARemovePopup(UIView *view, NSString *where) {
     if (!DAActive() || !view) return;
-    DALog([NSString stringWithFormat:@"REMOVE %@ class=%@", where, NSStringFromClass([view class])]);
-    // v1.1.0：只隐藏不移除。removeFromSuperview 会破坏正常视图层级，可能让评论区等界面点不动。
-    view.hidden = YES;
-    view.userInteractionEnabled = NO;
+    DALog([NSString stringWithFormat:@"REMOVE-SKIP %@ class=%@ (view untouched)", where, NSStringFromClass([view class])]);
 }
 
-// 从一个命中独有文字的按钮/标签向上找到弹窗容器并整体隐藏。
-// 优先找接近全屏的遮罩容器，其次找居中的白色卡片。
+// v1.2.0：删除「向上找容器并隐藏」的整段逻辑。
+// 这是 ins 评论区打不开的直接原因：弹窗按钮向上找到的全屏容器就是评论区根视图，
+// hidden 后弹窗没了、评论区也一起不能交互。弹窗改由 addSubview / present 在显示前拦掉。
 static void DAHidePopupFromAnchor(UIView *anchor, NSString *where) {
     if (!DAActive() || !anchor) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!DAActive()) return;
-        UIView *v = anchor;
-        UIView *card = nil;
-        UIView *container = nil;
-        NSInteger steps = 0;
-        CGFloat sw = [UIScreen mainScreen].bounds.size.width;
-        CGFloat sh = [UIScreen mainScreen].bounds.size.height;
-        while (v && steps++ < 12) {
-            if ([v isKindOfClass:[UIWindow class]]) break;
-            CGRect f = [v frame];
-            if (f.size.width >= sw * 0.5 && f.size.width <= sw * 1.05 &&
-                f.size.height >= 150 && f.size.height <= sh * 0.92 && !card) {
-                card = v;
-            }
-            if (f.size.width >= sw * 0.85 && f.size.height >= sh * 0.85) {
-                container = v;
-            }
-            v = [v superview];
-        }
-        UIView *target = container ?: (card ?: nil);
-        if (!target) {
-            DALog([NSString stringWithFormat:@"HIT %@ no container, class=%@", where, NSStringFromClass([anchor class])]);
-            return;
-        }
-        DARemovePopup(target, where);
-    });
+    DALog([NSString stringWithFormat:@"HIT %@ class=%@ (no view modified)", where, NSStringFromClass([anchor class])]);
 }
 
 static NSString *DATrunc(NSString *s) {
@@ -275,12 +250,8 @@ static void DAHandleFloatingWindow(UIWindow *w) {
         DALog(@"FLOATWIN skip (no unique phrase)");
         return;
     }
-    DALog(@"FLOATWIN hidden (marketing text)");
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!DAActive()) return;
-        w.hidden = YES;
-        w.userInteractionEnabled = NO;
-    });
+    // v1.2.0：只记录，绝不隐藏 UIWindow（window 常承载正常界面，隐藏会连坐评论区）。
+    DALog(@"FLOATWIN detected (marketing text) - window left untouched");
 }
 
 // 只读诊断：每个 window 第一次被扫到时记录类、层级、子视图与文字，不修改任何视图
@@ -345,20 +316,7 @@ static void DADiagnoseWindow(UIWindow *w) {
             DAHandleFloatingWindow(w);
             continue;
         }
-        for (UIView *v in [[w subviews] copy]) {
-            if (DAIsInjectPopupView(v)) {
-                DARemovePopup(v, @"window");
-            }
-        }
-        UIViewController *rv = [w rootViewController];
-        UIView *rvView = [rv view];
-        if (rvView) {
-            for (UIView *v in [[rvView subviews] copy]) {
-                if (DAIsInjectPopupView(v)) {
-                    DARemovePopup(v, @"rootvc");
-                }
-            }
-        }
+        // v1.2.0：扫描只做 DADiagnoseWindow 诊断，不再修改任何已存在视图
     }
 }
 @end
@@ -431,7 +389,7 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
         UIView *v = [vc view];
         if (DAIsInjectPopupView(v)) {
             DALog([NSString stringWithFormat:@"SUPPRESS present class=%@", NSStringFromClass([vc class])]);
-            v.hidden = YES;
+            // 不 present、不改任何视图；弹窗根本不会出现在界面上
             if (completion) completion();
             return;
         }
@@ -445,21 +403,11 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
         UIAlertController *ac = (UIAlertController *)self;
         NSString *text = [NSString stringWithFormat:@"%@ %@", [ac title] ?: @"", [ac message] ?: @""];
         if (DAIsInjectPopupText(text)) {
-            DALog(@"SUPPRESS alertcontroller appear");
-            self.view.hidden = YES;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self dismissViewControllerAnimated:NO completion:nil];
-            });
+            DALog(@"SUPPRESS alertcontroller appear (no view modified)");
             return;
         }
     }
-    UIView *v = [self view];
-    if (!v) return;
-    for (UIView *sub in [[v subviews] copy]) {
-        if (DAIsInjectPopupView(sub)) {
-            DARemovePopup(sub, @"viewDidAppear");
-        }
-    }
+    // v1.2.0：移除 viewDidAppear 的子视图扫描隐藏，避免误伤评论区等正常界面
 }
 
 %end
@@ -470,8 +418,7 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
     %orig;
     NSString *text = [NSString stringWithFormat:@"%@ %@", [self title] ?: @"", [self message] ?: @""];
     if (DAIsInjectPopupText(text)) {
-        DALog(@"SUPPRESS alertcontroller load");
-        self.view.hidden = YES;
+        DALog(@"SUPPRESS alertcontroller load (no view modified)");
     }
 }
 
@@ -483,8 +430,7 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
     NSString *text = [NSString stringWithFormat:@"%@ %@", [self title] ?: @"", [self message] ?: @""];
     if (DAIsInjectPopupText(text)) {
         DALog(@"SUPPRESS alertview");
-        [self setHidden:YES];
-        return;
+        return;  // 不调 %orig，弹窗不显示
     }
     %orig;
 }
@@ -495,7 +441,8 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
 
 - (void)addSubview:(UIView *)view {
     if (DAIsInjectPopupView(view)) {
-        DARemovePopup(view, @"addSubview");
+        // 不调用 %orig：弹窗不会被加到 window，界面层级完全不受影响
+        DALog([NSString stringWithFormat:@"BLOCK addSubview class=%@", NSStringFromClass([view class])]);
         return;
     }
     %orig;
@@ -509,7 +456,7 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
     DABootTime = CFAbsoluteTimeGetCurrent();
     // 同步写：不依赖 runloop/timer，dylib 一加载必留痕，用于确认「到底注入没注入」
     NSString *bid0 = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    DALog([NSString stringWithFormat:@"BOOT v1.1.0 bundle=%@", bid0]);
+    DALog([NSString stringWithFormat:@"BOOT v1.2.0 bundle=%@", bid0]);
     dispatch_async(dispatch_get_main_queue(), ^{
         [DAInjectScanner start];
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";

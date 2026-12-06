@@ -131,16 +131,19 @@ jobs:
           grep -q "no container, class=" "$SD"
           grep -q "FLOATWIN %@ nodes=%ld tree=%@" "$SD"
           grep -q "FLOATWIN hidden" "$SD"
-          grep -q "BOOT v1.1.0 bundle=%@" "$SD"
+          grep -q "BOOT v1.2.0 bundle=%@" "$SD"
           grep -q "DAWindowSeconds" "$SD" || true
           grep -q "WINDOW CLOSED" "$SD"
           grep -q "FLOATWIN skip (no unique phrase)" "$SD"
+          grep -q "BLOCK addSubview" "$SD"
+          grep -q "no view modified" "$SD"
+          grep -q "window left untouched" "$SD"
           grep -q "/tmp/DismissAlertInject.log" "$SD"
           grep -q "DADumpTree" "$SD" || true
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本与原包名
-          dpkg-deb -f "$deb" Version | grep -q "1.1.0"
+          dpkg-deb -f "$deb" Version | grep -q "1.2.0"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)

@@ -1,11 +1,11 @@
 Package: com.yourepo.lly.dismissalert-rootless
 Name: DismissAlert-Rootless【屏蔽弹窗】
 Author: lenglengyu
-Description: 强制取消系统弹窗（授权弹窗、app签名到期弹窗等），并自动拦截注入插件弹窗（欢迎使用/进入应用/TG群等营销提示）。v1.1.0 起只在 App 启动后 10 秒内拦截，之后完全放行，不影响评论区等正常界面。原按 App 选择功能保留；卸载本插件即一并移除。
+Description: 强制取消系统弹窗（授权弹窗、app签名到期弹窗等），并自动拦截注入插件弹窗（欢迎使用/进入应用/TG群等营销提示）。v1.2.0：只在 App 启动后 10 秒内、在弹窗显示之前拦掉，不修改任何已存在视图，评论区等正常界面不受影响。原按 App 选择功能保留；卸载本插件即一并移除。
 Depends: mobilesubstrate, preferenceloader
 Maintainer: lenglengyu <lenglengyu@126.com>
 Section: Tweaks
 Depiction: https://repo.lenglengyu.top/packageInfo/dismissalert.html
 Sileodepiction: https://repo.lenglengyu.top/packageInfo/dismissalertsileo
 Architecture: iphoneos-arm64e
-Version: 1.1.0
+Version: 1.2.0
