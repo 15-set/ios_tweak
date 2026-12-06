@@ -108,8 +108,9 @@ jobs:
           test -n "$SD"
           PL=$(find "$ROOT" -name "DismissAlertInject.plist" | head -1)
           test -n "$PL"
-          grep -q "<key>Any</key>" "$PL"
-          grep -q "<true/>" "$PL"
+          # Theos 打包后 filter 是二进制 plist，需 plutil 转 XML 再校验
+          plutil -convert xml1 -o - "$PL" | grep -q "<key>Any</key>"
+          plutil -convert xml1 -o - "$PL" | grep -q "<true/>"
                     # 新 dylib 关键逻辑字符串（UTF-8 中文可直接 grep）
           grep -q "DismissAlertInject" "$SD"
           # 中文字符串在 macOS grep 下 locale 不稳定，改由本地 Python 校验；这里只查 ASCII 字面量
