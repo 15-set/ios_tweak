@@ -79,7 +79,7 @@ jobs:
 
       - name: 校验（原功能保留 + 新增全局注入弹窗拦截）
         run: |
-          set -e
+          set -ex
           LIPO=$(xcrun -f lipo)
           deb=$(ls -t packages/*.deb | head -1)
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
