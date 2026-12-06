@@ -128,7 +128,7 @@ jobs:
           grep -q "setAttributedText:" "$SD"
           grep -q "setAttributedTitle:forState:" "$SD"
           grep -q "HIT button" "$SD"
-          grep -q "DAHidePopupFromAnchor" "$SD"
+          grep -q "no container, class=" "$SD"
           grep -q "白嫖哥收集免费插件" "$SD" || true
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本与原包名
