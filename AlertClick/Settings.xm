@@ -226,7 +226,8 @@ static void ACNotifyChanged(void) {
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec { return self.rules.count; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"cell" forIndexPath:ip];
+    // 用 subtitle 样式现场创建，保证 detailTextLabel 存在（默认样式下为 nil，副标题不显示）
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     NSDictionary *r = self.rules[ip.row];
     c.textLabel.text = r[@"name"] ?: @"(未命名)";
     c.detailTextLabel.text = [NSString stringWithFormat:@"%@ | 按钮:%@", ACModeName([r[@"mode"] integerValue]), r[@"targetButton"] ?: @"-"];
@@ -430,8 +431,11 @@ static char kACTextKey;
     ACMainVC *main = [[ACMainVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *n = [[UINavigationController alloc] initWithRootViewController:main];
     self.nav = n;
-    [self addChildViewController:n];
+    // 显式给 nav.view 一个合法 frame + 自适应，避免容器未设 frame 时视图为 0 导致设置面板空白
+    n.view.frame = [UIScreen mainScreen].bounds;
+    n.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.view = n.view;
+    [self addChildViewController:n];
     [n didMoveToParentViewController:self];
 }
 

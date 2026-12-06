@@ -200,11 +200,17 @@ static void ACClickAlertAction(UIAlertController *alert, NSString *targetText, N
                 void (^handler)(UIAlertAction *) = nil;
                 @try { handler = [a valueForKey:@"_handler"]; } @catch (NSException *e) { }
                 if (handler) {
-                    handler(a);
-                    ACLog(@"点击结果=成功(action handler) action='%@'", title);
+                    @try {
+                        handler(a);
+                        ACLog(@"点击结果=成功(action handler) action='%@'", title);
+                    } @catch (NSException *ex) {
+                        // 私有 _handler 签名若在系统更新后变化，直接调用可能抛异常；
+                        // 这里兜住，绝不让异常冒到主线程导致 App 闪退。
+                        ACLog(@"点击结果=handler异常(%@) -> 降级关闭 action='%@'", ex.reason ?: @"?", title);
+                        @try { [alert dismissViewControllerAnimated:YES completion:nil]; } @catch (NSException *ignored) { }
+                    }
                 } else {
-                    // 退而求其次：直接关闭弹窗
-                    [alert dismissViewControllerAnimated:YES completion:nil];
+                    @try { [alert dismissViewControllerAnimated:YES completion:nil]; } @catch (NSException *ignored) { }
                     ACLog(@"点击结果=降级关闭弹窗(未取到 handler) action='%@'", title);
                 }
             });
@@ -298,8 +304,12 @@ static void ACScanWindowsForRule(NSDictionary *rule) {
             NSTimeInterval delay = ACRuleDelay(rule);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
-                ACLog(@"点击结果=成功(UI按钮) 规则='%@' 延时=%.2fs", ACRuleName(rule), delay);
+                @try {
+                    [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
+                    ACLog(@"点击结果=成功(UI按钮) 规则='%@' 延时=%.2fs", ACRuleName(rule), delay);
+                } @catch (NSException *ex) {
+                    ACLog(@"点击结果=UI按钮异常(%@) 规则='%@'", ex.reason ?: @"?", ACRuleName(rule));
+                }
             });
             return;
         } else if (texts && texts.length) {
@@ -401,7 +411,16 @@ static void ACEnsureDefaults(void) {
 %end
 
 %ctor {
+    // 默认规则只在首次写入（initialized 标记），任何进程执行都安全、无副作用。
     ACEnsureDefaults();
+
+    // ★ 安全门（防白苹果/黑屏/Sileo 崩溃）：
+    // 只给「用户白名单里的 App」安装 hook。SpringBoard、Sileo、Preferences
+    // 以及其它所有非白名单进程直接返回 —— 连 hook 都不安装，
+    // 从根本上杜绝 tweak 影响系统关键进程。
+    // 加入白名单后需重启该 App 才会安装 hook（tweak 常规行为）。
+    if (!ACIsTargetApp()) return;
+
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
     ACLog(@"BOOT AlertClick bundle=%@", bid);
     %init;

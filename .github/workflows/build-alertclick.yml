@@ -94,7 +94,7 @@ jobs:
           # 包信息与架构
           dpkg-deb -f "$deb" Package | grep -q "com.king.alertclick"
           dpkg-deb -f "$deb" Architecture | grep -q "iphoneos-arm64e"
-          dpkg-deb -f "$deb" Version | grep -q "1.0.0"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.1"
 
           # 两个 dylib 必须是 arm64+arm64e 双切片
           for n in AlertClick AlertClickSettings; do
@@ -122,6 +122,10 @@ jobs:
           grep -q "targetButton" "$SD" || { echo "FATAL: 缺目标按钮"; exit 1; }
           grep -q "UIAlertController" "$SD" || { echo "FATAL: 缺 Alert hook"; exit 1; }
           grep -q "masterOn" "$SD" || { echo "FATAL: 缺总开关"; exit 1; }
+
+          # v1.0.1 安全加固：ctor 只对白名单 App 安装 hook + 点击异常保护
+          grep -q "if (!ACIsTargetApp()) return;" "$SD" || { echo "FATAL: 缺白名单安全门"; exit 1; }
+          grep -q "handler" "$SD" || { echo "FATAL: 缺 handler"; exit 1; }
 
           # roothide 布局校验
           otool -L "$DL/AlertClickSettings.dylib" | grep -q ".jbroot" || { echo "FATAL: 依赖未用 .jbroot"; exit 1; }
