@@ -107,9 +107,13 @@ jobs:
           grep -q "SUPPRESS present" "$SD"
           grep -q "presentViewController:animated:completion:" "$SD"
           grep -q "addSubview:" "$SD"
+          grep -q "viewDidAppear:" "$SD"
+          grep -q "DismissAlertInject.log" "$SD"
+          grep -q "SUPPRESS alertview" "$SD"
+          grep -q "SUPPRESS alertcontroller" "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64e
           # 包版本
-          dpkg-deb -f "$deb" Version | grep -q "1.0.1"
+          dpkg-deb -f "$deb" Version | grep -q "1.0.2"
           dpkg-deb -f "$deb" Package | grep -q "com.yourepo.lly.dismissalert-rootless"
           # postinst 不得强制注销 SpringBoard
           PI=$(find "$RUNNER_TEMP/ctrl" -name "postinst" | head -1)
