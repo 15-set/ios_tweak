@@ -18,25 +18,34 @@ static NSInteger DATickCount = 0;
 static NSInteger DADiagCount = 0;
 static NSInteger DATextLogCount = 0;
 
-static void DALog(NSString *msg) {
-    NSString *line = [NSString stringWithFormat:@"%@ %@\n", DAInjectTag, msg];
-    NSLog(@"%@", line);
+// 日志写两处：主路径 + /tmp 备份。
+// 「日志没更新」时，/tmp 备份能区分：是 dylib 没加载，还是主路径写不进去。
+static NSString * const DABakLogPath = @"/tmp/DismissAlertInject.log";
+
+static void DAWriteLine(NSString *path, NSString *line) {
     @try {
         NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:DALogPath]) {
-            [fm createFileAtPath:DALogPath contents:nil attributes:nil];
+        if (![fm fileExistsAtPath:path]) {
+            [fm createFileAtPath:path contents:nil attributes:nil];
         }
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:DALogPath];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
         if (fh) {
             [fh seekToEndOfFile];
             unsigned long long off = [fh offsetInFile];
-            if (off > 200000) { [fh truncateFileAtOffset:0]; off = 0; }
+            if (off > 200000) { [fh truncateFileAtOffset:0]; }
             [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
             [fh closeFile];
         }
     } @catch (NSException *e) {
         // 日志失败不影响拦截
     }
+}
+
+static void DALog(NSString *msg) {
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", DAInjectTag, msg];
+    NSLog(@"%@", line);
+    DAWriteLine(DALogPath, line);
+    DAWriteLine(DABakLogPath, line);
 }
 
 static BOOL DAStringContains(NSString *s, NSString *sub) {
@@ -474,6 +483,9 @@ static void DALogSuspiciousText(NSString *t, NSString *kind) {
 
 %ctor {
     %init;
+    // 同步写：不依赖 runloop/timer，dylib 一加载必留痕，用于确认「到底注入没注入」
+    NSString *bid0 = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+    DALog([NSString stringWithFormat:@"BOOT v1.0.9 bundle=%@", bid0]);
     dispatch_async(dispatch_get_main_queue(), ^{
         [DAInjectScanner start];
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
