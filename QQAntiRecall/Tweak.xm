@@ -369,6 +369,8 @@ static void QARHookSideAccount(Class cls) {
     if ([QARV5Installed containsObject:key]) return;
     [QARV5Installed addObject:key];
 
+    IMP orig = method_getImplementation(m);
+    if (!orig) return;
     SEL capSel = sel;
     IMP newImp = imp_implementationWithBlock(^id(__unused id self, const void *buf, int len, int subcmd, unsigned long long bindUin, BOOL *flag) {
         QARSideHits++;
