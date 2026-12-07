@@ -82,7 +82,7 @@ jobs:
           fi
           otool -L "$RUNNER_TEMP/FullScreenBack.dylib" | grep -m1 -q '@rpath/FullScreenBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
           # 关键逻辑字符串必须在二进制里
-          for s in "UINavigationController" "interactivePopGestureRecognizer" "handleNavigationTransition:" "_targets" "viewDidLoad" "[FSB]" "FSBFGestureDelegate" "FSBInstall" "FullScreenBack v1.0.0"; do
+          for s in "UINavigationController" "interactivePopGestureRecognizer" "handleNavigationTransition:" "_targets" "viewDidLoad" "[FSB]" "FSBFGestureDelegate" "fsb_installed_v1" "FullScreenBack v1.0.0"; do
             grep -q "$s" "$RUNNER_TEMP/FullScreenBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
