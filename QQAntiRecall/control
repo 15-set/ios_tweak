@@ -1,0 +1,9 @@
+Package: com.king.qqantirecall
+Name: QQAntiRecall
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: QQ (NTQQ 9.x) 数据层防撤回，前后台均生效。运行时保守扫描 + 经典 hook 点双路径，可开关，可卸载。
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000) | libellekit, preferenceloader

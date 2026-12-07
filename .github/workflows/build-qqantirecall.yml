@@ -1,0 +1,103 @@
+name: build-qqantirecall
+
+on:
+  push:
+    branches: [qqantirecall-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: QQAntiRecall
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
+
+      - name: 安装 roothide/theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          echo "scheme=roothide"
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -40 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 定位并校验 dylib
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          DL=$(find .theos -type f -name 'QQAntiRecall.dylib' | head -1)
+          echo "dylib=$DL"
+          test -n "$DL" || { echo "FATAL: 未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/QQAntiRecall.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          # 关键逻辑字符串必须在二进制里
+          for s in "QQMessageRecallModule" "recvC2CRecallNotify" "recvGroupRecallNotify" "dynamicScan" "qq_antirecall.log" "BOOT QQAntiRecall"; do
+            grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "校验通过"
+
+      - name: 打包 deb（附带产物）
+        run: |
+          set -e
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 >/dev/null 2>&1 || true
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          if [ -n "$deb" ]; then echo "deb=$deb"; dpkg-deb -I "$deb"; fi
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/QQAntiRecall.dylib" "$RUNNER_TEMP/art/QQAntiRecall.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add QQAntiRecall.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build QQAntiRecall.dylib"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-qqantirecall
+          echo "已上传 QQAntiRecall.dylib"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qqantirecall-dylib
+          path: ${{ runner.temp }}/QQAntiRecall.dylib
+          if-no-files-found: error
