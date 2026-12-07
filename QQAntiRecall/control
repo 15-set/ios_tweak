@@ -1,8 +1,8 @@
 Package: com.king.qqantirecall
 Name: QQAntiRecall
-Version: 3.0.0
+Version: 4.0.0
 Architecture: iphoneos-arm64e
-Description: QQ (NTQQ 9.x) 防撤回通知总线+缓存还原版。hook 通知总线抓撤回通知，hook cell 渲染按 indexPath 缓存原文遇到撤回提示自动还原。零外部依赖，注入 IPA 用。
+Description: QQ (NTQQ 9.x) 防撤回精确探针版。基于 9.2.70 逆向结果 hook 真实撤回类，dump 全部 recall 方法并记录触发点，保留通知总线+cell 缓存还原兜底。零外部依赖，注入 IPA 用。
 Maintainer: King
 Author: King
 Section: Tweaks

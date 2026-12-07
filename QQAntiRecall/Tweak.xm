@@ -3,23 +3,32 @@
 #import <objc/runtime.h>
 
 /*
- QQAntiRecall v3 - notification bus + cell text cache restore (self-contained injection).
+ QQAntiRecall v4 - precise probe on the CORRECT recall classes (route A).
 
  Why v1 failed: empty IMP on downstream UI handlers, never hit.
- Why v2 failed: hooks installed but ZERO HOOK-HIT during recall tests.
-   The NTAIOChat handlers are edge-screen UI branches, not the recall path.
+ Why v2 failed: hooks installed but ZERO HOOK-HIT. The NTAIOChat handlers are
+   edge-screen UI branches, not the recall path.
+ Why v3 inconclusive: notification bus + cell cache, but no confirmation of
+   which recall method actually fires.
 
- v3 strategy (does NOT depend on catching the recall event itself):
-   1) Hook NSNotificationCenter post methods. Every recall UI handler
-      (receiveRecallNotification / onRecvRecallMsg) is driven by a notification,
-      so the recall notice MUST pass through here. Dump name + userInfo, harvest
-      every readable string into a persistent text pool.
-   2) Hook table/collection view cell display methods on chat-like classes.
-      Cache the longest text label per indexPath when a normal message renders;
-      when a cell shows a recall hint ("...撤回..."), replace that label with the
-      cached original text. This is the same approach LiteLoaderQQNT uses.
+ v4 strategy (static analysis of QQ 9.2.70 binary already done):
+   1) Discover the real recall classes found in the binary:
+      QQMessageRecallModule / QQMessageRecallNetEngine /
+      QQMessageRecallPackageHandler / FARecallMgr / OCIKernelMsgService /
+      OCMsgRecallInfo / FARecallC2C / FARecallDiscuss.
+   2) Dump every method whose selector contains recall/revoke, with its IMP
+      and type encoding. This tells us the exact runtime surface.
+   3) Install SAFE forwarding hooks on those methods (original IMP always
+      called, arguments never inspected) -> EXACT-HIT log proves which one
+      fires on recall. No float/struct-arg methods are hooked.
+   4) Swallow the gray-tip insert method (insertRecallGrayTips2AioIfneed)
+      which only shows the "message recalled" hint - low risk, may help.
+   5) Keep v3 notification bus (notice name) + cell text cache restore as a
+      foreground fallback so this build is useful even before the next pass.
 
- SAFE: original IMP always called. No BOOL setter swallowing. All reflection guarded.
+ Version guard: only installs exact hooks on 9.2.70 (dump still runs on any
+   version). SAFE: no arg dereference, original IMP always called except the
+   deliberate gray-tip swallow. No substrate/jbroot/ellekit dependency.
  Log:   ~/Documents/qq_antirecall.log
  Pool:  ~/Documents/qq_antirecall_msgs.plist
 */
@@ -39,7 +48,7 @@ static void QARLog(NSString *fmt, ...) {
     va_end(ap);
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     [df setDateFormat:@"MM-dd HH:mm:ss"];
-    NSString *line = [NSString stringWithFormat:@"[QQAR3 %@] %@\n", [df stringFromDate:[NSDate date]], msg];
+    NSString *line = [NSString stringWithFormat:@"[QQAR4 %@] %@\n", [df stringFromDate:[NSDate date]], msg];
     @try {
         NSString *path = QARLogPath();
         NSFileManager *fm = [NSFileManager defaultManager];
@@ -133,17 +142,13 @@ static UIView *QARLongestTextLabel(UIView *v) {
     return best;
 }
 
-#pragma mark - cell processing
-
 static void QARProcessCell(id cell, NSIndexPath *ip, NSString *vc) {
     if (!cell || ![cell isKindOfClass:[UIView class]] || !ip) return;
     UIView *view = (UIView *)cell;
     UIView *label = QARLongestTextLabel(view);
     NSString *text = QARTextOfView(label);
     if (!text || text.length < 1) return;
-
     NSString *key = [NSString stringWithFormat:@"%@|%ld|%ld", vc ?: @"?", (long)ip.section, (long)ip.row];
-
     if (QARIsRecallHint(text)) {
         NSString *orig = [QARCellCache objectForKey:key];
         if (orig.length && ![orig isEqualToString:text]) {
@@ -208,8 +213,6 @@ static void QAROnNotificationName(NSString *name, id obj, NSDictionary *ui) {
     QARHarvest(obj, @"obj", 0);
     QARHarvest(ui, @"info", 0);
 }
-
-#pragma mark - notification bus hooks
 
 static int QARNotifyHooks = 0;
 static void QARHookNCName(id cls, SEL sel, NSString *tag) {
@@ -333,18 +336,276 @@ static void QARHookCells(void) {
     QARLog(@"CELL-HOOK classes=%d matched=%d hooks=%d", n, matched, QARCellHooks);
 }
 
+#pragma mark - precise recall-class probe (route A)
+
+// Real recall classes located by static analysis of QQ 9.2.70 binary.
+static NSArray *QARRecallClassNames(void) {
+    return @[
+        @"QQMessageRecallModule",
+        @"QQMessageRecallNetEngine",
+        @"QQMessageRecallPackageHandler",
+        @"FARecallMgr",
+        @"FARecallC2C",
+        @"FARecallDiscuss",
+        @"OCIKernelMsgService",
+        @"OCMsgRecallInfo",
+        @"IQQMessageRecallModuleService",
+        @"NTAIOChatRecallService",
+    ];
+}
+
+static BOOL QARSelIsRecall(SEL sel) {
+    if (!sel) return NO;
+    NSString *s = NSStringFromSelector(sel) ?: @"";
+    NSString *l = [s lowercaseString];
+    return [l rangeOfString:@"recall"].location != NSNotFound
+        || [l rangeOfString:@"revoke"].location != NSNotFound
+        || [s rangeOfString:@"撤回"].location != NSNotFound;
+}
+
+// Strip quoted class names from a type encoding so we can test for real
+// float/double/struct argument codes without false positives.
+static BOOL QARHasRiskyArgTypes(const char *types) {
+    if (!types) return NO;
+    NSMutableString *clean = [NSMutableString string];
+    BOOL inQuote = NO;
+    for (const char *p = types; *p; p++) {
+        char c = *p;
+        if (c == '"') { inQuote = !inQuote; continue; }
+        if (!inQuote) [clean appendFormat:@"%c", c];
+    }
+    const char *t = [clean UTF8String];
+    // digits are offsets; skip them. Flag f/d (float/double), { ( struct.
+    for (const char *p = t; *p; p++) {
+        char c = *p;
+        if (c >= '0' && c <= '9') continue;
+        if (c == 'f' || c == 'd' || c == '{' || c == '(' || c == 'b') return YES;
+    }
+    return NO;
+}
+
+// Track hooked (class,selector) pairs so repeated passes never double-hook.
+static NSMutableSet *QARHookedPairs = nil;
+static NSString *QARPairKey(Class cls, SEL sel) {
+    return [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls) ?: @"?", NSStringFromSelector(sel) ?: @"?"];
+}
+
+// Forwarding hooks, one per argument count. Arguments are NEVER dereferenced;
+// we only log the method identity. Original IMP is always called.
+// Each helper keeps a fixed number of id-typed args. The class name inside the
+// block is resolved dynamically from self (a captured autoreleased NSString
+// would dangle after the install-time autorelease pool drains).
+static IMP QARForward0(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL))orig)(self, sel);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=0", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward1(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id))orig)(self, sel, a);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=1", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward2(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id, id))orig)(self, sel, a, b);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=2", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward3(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b, id c) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id, id, id))orig)(self, sel, a, b, c);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=3", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward4(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b, id c, id d) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id, id, id, id))orig)(self, sel, a, b, c, d);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=4", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward5(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b, id c, id d, id e) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id, id, id, id, id))orig)(self, sel, a, b, c, d, e);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=5", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+static IMP QARForward6(Class cls, SEL sel, NSString *cn) {
+    Method m = class_getInstanceMethod(cls, sel); if (!m) return NULL;
+    IMP orig = method_getImplementation(m); if (!orig) return NULL;
+    NSString *pair = QARPairKey(cls, sel); if ([QARHookedPairs containsObject:pair]) return NULL;
+    [QARHookedPairs addObject:pair];
+    IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b, id c, id d, id e, id f) {
+        QARLog(@"EXACT-HIT %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+        ((void (*)(id, SEL, id, id, id, id, id, id))orig)(self, sel, a, b, c, d, e, f);
+    });
+    method_setImplementation(m, nimp);
+    QARLog(@"EXACT-HOOK %@ %@ n=6", cn, NSStringFromSelector(sel));
+    return nimp;
+}
+
+static int QARExactHooks = 0;
+static int QARDumpedMethods = 0;
+
+// Dump all recall-related methods for a class; install forwarding hooks.
+static void QARProbeClass(Class cls, NSString *cn, BOOL installHooks) {
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    if (!methods) return;
+    for (unsigned int i = 0; i < count; i++) {
+        Method m = methods[i];
+        SEL sel = method_getName(m);
+        if (!QARSelIsRecall(sel)) continue;
+        IMP imp = method_getImplementation(m);
+        const char *types = method_getTypeEncoding(m);
+        unsigned int nargs = method_getNumberOfArguments(m);
+        int extra = (int)nargs - 2;
+        BOOL risky = QARHasRiskyArgTypes(types);
+        QARDumpedMethods++;
+        QARLog(@"METHOD %@ %@ imp=%p n=%d risky=%d types=%@", cn,
+                NSStringFromSelector(sel), (void *)imp, extra, risky ? 1 : 0,
+                types ? [NSString stringWithUTF8String:types] : @"-");
+        if (!installHooks || risky || extra < 0 || extra > 6) continue;
+        IMP applied = NULL;
+        switch (extra) {
+            case 0: applied = QARForward0(cls, sel, cn); break;
+            case 1: applied = QARForward1(cls, sel, cn); break;
+            case 2: applied = QARForward2(cls, sel, cn); break;
+            case 3: applied = QARForward3(cls, sel, cn); break;
+            case 4: applied = QARForward4(cls, sel, cn); break;
+            case 5: applied = QARForward5(cls, sel, cn); break;
+            case 6: applied = QARForward6(cls, sel, cn); break;
+        }
+        if (applied) QARExactHooks++;
+    }
+    free(methods);
+}
+
+// Also find classes at runtime whose NAME contains Recall (catches ones the
+// static list missed), then probe them.
+static void QARProbeAllRecallClasses(BOOL installHooks) {
+    int n = objc_getClassList(NULL, 0);
+    if (n <= 0) return;
+    Class *buf = (Class *)malloc(sizeof(Class) * (n + 1));
+    objc_getClassList(buf, n);
+    for (int i = 0; i < n; i++) {
+        Class cls = buf[i];
+        NSString *cn = NSStringFromClass(cls) ?: @"";
+        NSString *l = [cn lowercaseString];
+        if ([l rangeOfString:@"recall"].location == NSNotFound) continue;
+        QARLog(@"DYNAMIC-CLASS %@", cn);
+        QARProbeClass(cls, cn, installHooks);
+    }
+    free(buf);
+}
+
+// Swallow the gray-tip insert only. It just renders the "message recalled"
+// hint; dropping it is low risk and may immediately hide the recall notice.
+static int QARSwallowHooks = 0;
+static void QARSwallowGrayTip(void) {
+    SEL sel = @selector(insertRecallGrayTips2AioIfneed:isGroup:);
+    int n = objc_getClassList(NULL, 0);
+    if (n <= 0) return;
+    Class *buf = (Class *)malloc(sizeof(Class) * (n + 1));
+    objc_getClassList(buf, n);
+    for (int i = 0; i < n; i++) {
+        Class cls = buf[i];
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) continue;
+        unsigned int nargs = method_getNumberOfArguments(m);
+        if (nargs - 2 != 2) continue;
+        NSString *pair = QARPairKey(cls, sel);
+        if ([QARHookedPairs containsObject:pair]) continue;
+        [QARHookedPairs addObject:pair];
+        IMP nimp = imp_implementationWithBlock(^(__unused id self, id a, id b) {
+            QARLog(@"SWALLOW gray-tip %@", NSStringFromClass([self class]));
+        });
+        method_setImplementation(m, nimp);
+        QARSwallowHooks++;
+        QARLog(@"SWALLOW-HOOK %@", NSStringFromClass(cls));
+    }
+    free(buf);
+}
+
+static void QARProbeRecallClasses(void) {
+    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    BOOL isTarget = [ver isEqualToString:@"9.2.70"];
+    QARLog(@"PROBE-START ver=%@ target=%d", ver, isTarget ? 1 : 0);
+    // Swallow the gray-tip FIRST so its pair is reserved; the probe dump below
+    // will still log it but will not install a forwarding hook on the same SEL.
+    if (isTarget) QARSwallowGrayTip();
+    for (NSString *name in QARRecallClassNames()) {
+        Class cls = objc_getClass([name UTF8String]);
+        if (!cls) { QARLog(@"CLASS-MISS %@", name); continue; }
+        QARLog(@"CLASS-FOUND %@", name);
+        QARProbeClass(cls, name, isTarget);
+    }
+    QARProbeAllRecallClasses(isTarget);
+    QARLog(@"PROBE-DONE dumped=%d hooks=%d swallow=%d", QARDumpedMethods, QARExactHooks, QARSwallowHooks);
+}
+
 #pragma mark - init
 
 __attribute__((constructor)) static void QARInit(void) {
     @autoreleasepool {
         QARPoolLoad();
         QARCellCache = [NSMutableDictionary dictionary];
-        QARLog(@"BOOT QQAntiRecall v3 notify+cache pool=%lu", (unsigned long)QARPool.count);
+        QARHookedPairs = [NSMutableSet set];
+        QARLog(@"BOOT QQAntiRecall v4 precise-probe pool=%lu", (unsigned long)QARPool.count);
         QARHookNotificationBus();
         QARLog(@"NOTIFY-HOOK total=%d", QARNotifyHooks);
         QARHookCells();
+        QARProbeRecallClasses();
+        // A second pass after 3s catches lazily-registered classes.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            @autoreleasepool { QARHookCells(); QARHookNotificationBus(); }
+            @autoreleasepool {
+                QARHookCells();
+                QARHookNotificationBus();
+                QARProbeRecallClasses();
+            }
         });
     }
 }
