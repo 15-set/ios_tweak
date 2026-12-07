@@ -35,8 +35,8 @@ jobs:
         run: |
           set -e
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+          echo "== available SDKs =="; ls "$HOME/theos/sdks" 2>/dev/null || echo "no bundled sdks (use Xcode SDK)"
 
       - name: 编译
         run: |
