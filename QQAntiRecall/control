@@ -1,8 +1,8 @@
 Package: com.king.qqantirecall
 Name: QQAntiRecall
-Version: 4.3.0
+Version: 5.0.0
 Architecture: iphoneos-arm64e
-Description: QQ (NTQQ 9.x) 防撤回签名探测版。回归v2稳定框架(7个固定hook)，仅新增撤回类的只读完整签名dump，用于下次精确hook。零外部依赖，注入 IPA 用。
+Description: QQ (NTQQ 9.2.70) 防撤回精确拦截版。基于v4.3真实签名：标志位强制(OCMsgRecallInfo setIsRecallNotify强制NO)+C2C撤回包源头吞掉(parseC2CRecallNotify)+副账号撤回探针。仅9.2.70生效，运行时签名校验，零外部依赖，注入IPA用。
 Maintainer: King
 Author: King
 Section: Tweaks

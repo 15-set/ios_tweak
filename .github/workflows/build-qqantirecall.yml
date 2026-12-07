@@ -83,7 +83,7 @@ jobs:
           fi
           otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -m1 -q '@rpath/QQAntiRecall.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
           # 关键逻辑字符串必须在二进制里
-          for s in "BOOT QQAntiRecall v4.3 v2stable+sigdump" "INSTALL-DONE" "onRecvMsgRecallResult:" "QQMessageRecallModule" "FARecallMgr" "OCIKernelMsgService" "CLASSMETHODS " "SIG " "CLASS-MISS"; do
+          for s in "BOOT QQAntiRecall v5.0.0 precise-intercept" "INSTALL-DONE" "V5-INSTALL begin" "V5-PHASE-DONE" "onRecvMsgRecallResult:" "QQMessageRecallModule" "QQMessageRecallNetEngine" "OCMsgRecallInfo" "setIsRecallNotify:" "parseC2CRecallNotify:bufferLen:subcmd:model:" "HOOK-FLAG" "HOOK-SWALLOW" "HOOK-SIDE" "SWALLOW-C2C" "FLAG-OFF" "SIDE-HIT" "CLASSMETHODS " "SIG " "CLASS-MISS"; do
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
