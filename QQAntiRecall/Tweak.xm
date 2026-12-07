@@ -188,11 +188,13 @@ static void QARHookOne(Class cls, NSString *selName) {
     if ([QAROrig objectForKey:key]) return;
     IMP orig = method_getImplementation(m);
     if (!orig) return;
-    [QAROrig setObject:[NSValue valueWithPointer:orig] forKey:key];
+    void *origPtr = (void *)orig;
+    [QAROrig setObject:[NSValue valueWithPointer:origPtr] forKey:key];
 
-    NSValue *origVal = [NSValue valueWithPointer:orig];
+    NSValue *origVal = [NSValue valueWithPointer:origPtr];
     NSString *capturedKey = [key copy];
     NSString *capturedSel = [selName copy];
+    SEL capturedSelRef = sel;
     IMP newImp = imp_implementationWithBlock(^(__unused id self, id arg1) {
         @autoreleasepool {
             if (!QARBusy) {
@@ -201,9 +203,9 @@ static void QARHookOne(Class cls, NSString *selName) {
             }
         }
         // Always call the original implementation: QQ behavior stays normal.
-        IMP o = [origVal pointerValue];
+        IMP o = (IMP)[origVal pointerValue];
         void (*fn)(id, SEL, id) = (void (*)(id, SEL, id))o;
-        fn(self, sel, arg1);
+        fn(self, capturedSelRef, arg1);
     });
     method_setImplementation(m, newImp);
     QARLog(@"HOOKED %@", key);
@@ -219,18 +221,18 @@ static Class QARResolveClass(NSString *name) {
 
 static void QARInstallObserved(void) {
     // Exact classes/selectors from the real device log. BOOL setters excluded.
-    NSString *pairs[][2] = {
-        { "FARecallMgr", "onRecvMsgRecallResult:" },
-        { "NTAIOChat.NTAIOMultiSelectToHereHandlerBuilder", "onReceiveRecallMsgNotification:" },
-        { "NTAIOChat.NTAIOEGPetHandlerBuilder", "receiveRecallNotification:" },
-        { "NTAIOChat.NTAIOReplyMsgHandlerBuilder", "receiveRecallNotificationAt:" },
-        { "NTAIOChat.NTStreamMsgAIOHandler", "receiveRecallNotification:" },
-        { "NTAIOChat.NTAIOFloatEarManager", "onRecvRecallMsg:" },
-        { "MultForwardAIOChat.NTAIOMultForwardViewController", "receiveRecallNotification:" }
-    };
-    for (int i = 0; i < (int)(sizeof(pairs)/sizeof(pairs[0])); i++) {
-        NSString *cn = [NSString stringWithUTF8String:pairs[i][0]];
-        NSString *sn = [NSString stringWithUTF8String:pairs[i][1]];
+    NSArray *pairs = @[
+        @[ @"FARecallMgr", @"onRecvMsgRecallResult:" ],
+        @[ @"NTAIOChat.NTAIOMultiSelectToHereHandlerBuilder", @"onReceiveRecallMsgNotification:" ],
+        @[ @"NTAIOChat.NTAIOEGPetHandlerBuilder", @"receiveRecallNotification:" ],
+        @[ @"NTAIOChat.NTAIOReplyMsgHandlerBuilder", @"receiveRecallNotificationAt:" ],
+        @[ @"NTAIOChat.NTStreamMsgAIOHandler", @"receiveRecallNotification:" ],
+        @[ @"NTAIOChat.NTAIOFloatEarManager", @"onRecvRecallMsg:" ],
+        @[ @"MultForwardAIOChat.NTAIOMultForwardViewController", @"receiveRecallNotification:" ]
+    ];
+    for (NSArray *pair in pairs) {
+        NSString *cn = pair[0];
+        NSString *sn = pair[1];
         Class cls = QARResolveClass(cn);
         if (cls) {
             QARDumpClassMethods(cls);
