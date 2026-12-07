@@ -77,6 +77,10 @@ jobs:
           for s in "QQMessageRecallModule" "recvC2CRecallNotify" "recvGroupRecallNotify" "dynamicScan" "qq_antirecall.log" "BOOT QQAntiRecall"; do
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
+          # filter 必须命中 QQ
+          FL="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/QQAntiRecall.plist"
+          test -f "$FL" || { echo "FATAL: 缺 filter"; exit 1; }
+          grep -q "com.tencent.mqq" "$FL" || { echo "FATAL: filter bundle 不对"; exit 1; }
           echo "校验通过"
 
       - name: 上传 dylib 到构建分支
