@@ -81,7 +81,7 @@ jobs:
           if otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
-          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | head -1 | grep -q '@rpath/QQAntiRecall.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
+          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -m1 -q '@rpath/QQAntiRecall.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
           # 关键逻辑字符串必须在二进制里
           for s in "QQMessageRecallModule" "recvC2CRecallNotify" "recvGroupRecallNotify" "dynamicScan" "qq_antirecall.log" "BOOT QQAntiRecall"; do
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
