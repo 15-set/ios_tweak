@@ -4,31 +4,29 @@
 #import <sys/sysctl.h>
 
 /*
- QQAntiRecall — QQ (NTQQ 9.x) 数据层防撤回 · 自包含注入版
- ============================================================
- 零外部依赖：不依赖 libsubstrate/ellekit，纯 Objective-C runtime 实现 hook，
- install name 用 @rpath，直接注入 QQ.ipa 即可（和你现有插件用法一致）。
+ QQAntiRecall - QQ (NTQQ 9.x) anti-recall, self-contained injection build.
 
- 原理：撤回是"事后修饰"指令——原始消息早已落到本地。把撤回通知的
- 处理函数吞掉（收到撤回包直接 return），消息就原样保留。hook 在 QQ 进程内，
- 进程存活期间前后台都会触发，与 UI 是否渲染无关（这正是微信 WCPulse
- 数据层方案能后台生效的原因）。
+ Zero external deps: no libsubstrate/ellekit. Uses pure Objective-C runtime.
+ install name is @rpath, inject into QQ.ipa directly.
 
- 实现：用 class_getInstanceMethod + method_setImplementation 替换 IMP 为空函数。
-   1) 经典已知 hook 点：QQMessageRecallModule 的 recv*/handle*撤回方法。
-   2) 运行时保守扫描：遍历已加载类，仅当【返回类型为 void】且【方法名精确
-      匹配撤回通知处理入口】时才替换，绝不碰有返回值的方法或系统类。
+ Idea: recall is an after-the-fact修饰 command; original messages are already
+ local. Swallow the recall notification handler (return immediately) and the
+ message stays. Hook runs inside QQ process, so it works in background too.
 
- 开关与日志：
-   偏好域 com.king.qqantirecall（plist 在 /var/mobile/Library/Preferences/）
-     enabled：总开关，默认 YES
-     dynamicScan：动态兜底扫描，默认 YES
-   日志：~/Documents/qq_antirecall.log（QQ 沙盒内可写）
+ Implementation: class_getInstanceMethod + method_setImplementation -> empty IMP.
+   1) Known classic hooks on QQMessageRecallModule recv/handle recall methods.
+   2) Conservative runtime scan: only void-returning, recall-notification-entry
+      methods on relevant classes are replaced. Never touch system classes.
 
- 限制：
- 1. 消息到达时若已被服务端先撤 / 进程挂起期间补拉，本地无原文，救不回。
- 2. 进程被 jetsam/suspend 时任何进程内 hook 都不会执行；需 QQ 保持存活。
- 3. 改客户端行为有账号风控风险，仅供自有设备学习研究。
+ Prefs domain com.king.qqantirecall in /var/mobile/Library/Preferences/
+   enabled: master switch, default YES
+   dynamicScan: runtime scan, default YES
+ Log: ~/Documents/qq_antirecall.log
+
+ Limits:
+ 1. If a message was already recalled server-side before arrival, nothing to keep.
+ 2. If the process is suspended/jetsammed, no in-process hook can run.
+ 3. Modifying client behavior has account risk; for personal study only.
 */
 
 static NSDictionary *QARPrefs(void) {
