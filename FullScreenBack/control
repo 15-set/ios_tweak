@@ -1,0 +1,9 @@
+Package: com.king.fullscreenback
+Name: FullScreenBack
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: 通用全屏返回手势。从屏幕任意位置左滑返回，同时保留边缘左滑返回。基于系统 UINavigationController 标准机制，零外部依赖，注入任意 App 生效。
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000) | libellekit

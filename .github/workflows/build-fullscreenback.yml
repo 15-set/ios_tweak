@@ -1,0 +1,111 @@
+name: build-fullscreenback
+
+on:
+  push:
+    branches: [fullscreenback-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: FullScreenBack
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
+
+      - name: 安装 theos（非 roothide，普通注入版）
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          unset THEOS_PACKAGE_SCHEME
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -40 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包 deb 并从 deb 中提取校验 dylib
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          unset THEOS_PACKAGE_SCHEME
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          dpkg-deb -I "$deb"
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'FullScreenBack.dylib' | head -1)
+          echo "dylib=$DL"
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/FullScreenBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/FullScreenBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/FullScreenBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/FullScreenBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          # 强制把 install name 规范为 @rpath/FullScreenBack.dylib（注入 IPA 需要）
+          install_name_tool -id '@rpath/FullScreenBack.dylib' "$RUNNER_TEMP/FullScreenBack.dylib"
+          ldid -S "$RUNNER_TEMP/FullScreenBack.dylib"
+          echo "=== patched otool -L ==="
+          otool -L "$RUNNER_TEMP/FullScreenBack.dylib"
+          # 依赖库里绝不能有 substrate/jbroot/ellekit（跳过第一行自身 install name）
+          if otool -L "$RUNNER_TEMP/FullScreenBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
+            echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
+          fi
+          otool -L "$RUNNER_TEMP/FullScreenBack.dylib" | grep -m1 -q '@rpath/FullScreenBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
+          # 关键逻辑字符串必须在二进制里
+          for s in "UINavigationController" "interactivePopGestureRecognizer" "handleNavigationTransition:" "_targets" "viewDidLoad" "[FSB]" "FSBFGestureDelegate" "FSBInstall" "FullScreenBack v1.0.0"; do
+            grep -q "$s" "$RUNNER_TEMP/FullScreenBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/FullScreenBack.dylib" "$RUNNER_TEMP/art/FullScreenBack.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add FullScreenBack.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build FullScreenBack.dylib selfcontained"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-fullscreenback
+          echo "已上传 FullScreenBack.dylib"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fullscreenback-dylib
+          path: ${{ runner.temp }}/FullScreenBack.dylib
+          if-no-files-found: error
