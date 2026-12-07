@@ -1,227 +1,264 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <sys/sysctl.h>
 
 /*
- QQAntiRecall - QQ (NTQQ 9.x) anti-recall, self-contained injection build.
+ QQAntiRecall v2 - probe and cache build (injection, self-contained).
 
- Zero external deps: no libsubstrate/ellekit. Uses pure Objective-C runtime.
- install name is @rpath, inject into QQ.ipa directly.
+ Why v1 failed: hooking the recall NOTIFICATION handlers seen in the device
+ log (FARecallMgr, NTAIOChat handlers) and returning empty did not stop recall.
+ The real recall is executed in NTQQ native C++ kernel; those handlers only
+ refresh UI. Native layer is unreachable from pure Objective-C runtime.
 
- Idea: recall is an after-the-fact修饰 command; original messages are already
- local. Swallow the recall notification handler (return immediately) and the
- message stays. Hook runs inside QQ process, so it works in background too.
+ v2 goal (probe + cache), SAFE:
+  - Hook the exact classes/selectors observed in the real device log.
+  - Do NOT swallow them: call the original IMP so QQ behaves 100% normally.
+  - Reflect over the argument object and dump its real structure/values ONCE
+    per class, so we can learn what data a recall notification actually carries.
+  - Harvest any readable message text into a local cache plist. This is the
+    raw material for a later "restore original message" build.
 
- Implementation: class_getInstanceMethod + method_setImplementation -> empty IMP.
-   1) Known classic hooks on QQMessageRecallModule recv/handle recall methods.
-   2) Conservative runtime scan: only void-returning, recall-notification-entry
-      methods on relevant classes are replaced. Never touch system classes.
+ No crash risk: BOOL setters are excluded; all reflection is guarded.
 
- Prefs domain com.king.qqantirecall in /var/mobile/Library/Preferences/
-   enabled: master switch, default YES
-   dynamicScan: runtime scan, default YES
- Log: ~/Documents/qq_antirecall.log
-
- Limits:
- 1. If a message was already recalled server-side before arrival, nothing to keep.
- 2. If the process is suspended/jetsammed, no in-process hook can run.
- 3. Modifying client behavior has account risk; for personal study only.
+ Log:   ~/Documents/qq_antirecall.log
+ Cache: ~/Documents/qq_antirecall_msgs.plist
 */
 
-static NSDictionary *QARPrefs(void) {
-    static NSDictionary *cache = nil;
-    static NSDate *last = nil;
-    NSDate *now = [NSDate date];
-    if (!cache || !last || [now timeIntervalSinceDate:last] > 5.0) {
-        NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:
-            @"/var/mobile/Library/Preferences/com.king.qqantirecall.plist"];
-        cache = p ?: @{};
-        last = now;
-    }
-    return cache;
-}
-static BOOL QAREnabled(void) {
-    id v = [QARPrefs() objectForKey:@"enabled"];
-    return [v isKindOfClass:[NSNumber class]] ? [v boolValue] : YES;
-}
-static BOOL QARDynamicScan(void) {
-    id v = [QARPrefs() objectForKey:@"dynamicScan"];
-    return [v isKindOfClass:[NSNumber class]] ? [v boolValue] : YES;
-}
+#pragma mark - logging
 
 static NSString *QARLogPath(void) {
-    static dispatch_once_t once; static NSString *path = nil;
+    static dispatch_once_t once; static NSString *p = nil;
     dispatch_once(&once, ^{
-        path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/qq_antirecall.log"];
+        p = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/qq_antirecall.log"];
     });
-    return path;
+    return p;
 }
 static void QARLog(NSString *fmt, ...) {
-    va_list args; va_start(args, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
-    va_end(args);
+    va_list ap; va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     [df setDateFormat:@"MM-dd HH:mm:ss"];
-    NSString *line = [NSString stringWithFormat:@"[QQAR %@] %@\n", [df stringFromDate:[NSDate date]], msg];
+    NSString *line = [NSString stringWithFormat:@"[QQAR2 %@] %@\n", [df stringFromDate:[NSDate date]], msg];
     @try {
-        NSString *p = QARLogPath();
+        NSString *path = QARLogPath();
         NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:p]) [fm createFileAtPath:p contents:nil attributes:nil];
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
         if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
     } @catch (NSException *e) { }
-    NSLog(@"[QQAntiRecall] %@", msg);
 }
 
-#pragma mark - 空 IMP（吞掉撤回）
+#pragma mark - cache
 
-static void QAREmptyIMP(void) {
-    /* intentionally empty */
-}
-
-#pragma mark - 保守动态扫描
-
-static NSMutableSet *QARHooked = nil;
-
-static BOOL QARSkipClass(NSString *cls) {
-    static NSArray *prefixes = nil;
-    static dispatch_once_t once;
+static NSString *QARCachePath(void) {
+    static dispatch_once_t once; static NSString *p = nil;
     dispatch_once(&once, ^{
-        prefixes = @[@"NS", @"UI", @"_UI", @"_NS", @"CA", @"CF", @"AV", @"AVC", @"CM",
-                     @"MTL", @"GL", @"OS_", @"Swift", @"WebKit", @"WK", @"PK", @"QL",
-                     @"PH", @"CN", @"NE", @"NW", @"SFSafari", @"CALayer"];
+        p = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/qq_antirecall_msgs.plist"];
     });
-    for (NSString *p in prefixes) if ([cls hasPrefix:p]) return YES;
-    return NO;
+    return p;
+}
+static NSMutableArray *QARCacheLoad(void) {
+    NSMutableArray *a = [NSMutableArray arrayWithContentsOfFile:QARCachePath()];
+    return a ?: [NSMutableArray array];
+}
+static void QARCacheAppend(NSString *text) {
+    if (text.length < 2 || text.length > 4000) return;
+    @try {
+        NSMutableArray *a = QARCacheLoad();
+        if ([a containsObject:text]) return;
+        [a addObject:text];
+        if (a.count > 500) [a removeObjectsInRange:NSMakeRange(0, a.count - 500)];
+        [a writeToFile:QARCachePath() atomically:YES];
+    } @catch (NSException *e) { }
 }
 
-static BOOL QARIsRecallEntry(SEL sel) {
-    if (!sel) return NO;
-    NSString *m = NSStringFromSelector(sel);
-    NSString *low = [m lowercaseString];
-    BOOL hasRecall = [low rangeOfString:@"recall"].location != NSNotFound ||
-                     [low rangeOfString:@"revoke"].location != NSNotFound ||
-                     [low rangeOfString:@"withdraw"].location != NSNotFound;
-    if (!hasRecall) return NO;
-    NSArray *exclude = @[@"send", @"request", @"dorevoke", @"dorecall", @"click", @"tap", @"begin", @"commit"];
-    for (NSString *e in exclude) if ([low rangeOfString:e].location != NSNotFound) return NO;
-    NSArray *entry = @[@"recv", @"handle", @"notify", @"onre", @"process", @"solve", @"didreceive", @"receive"];
-    for (NSString *e in entry) if ([low rangeOfString:e].location != NSNotFound) return YES;
-    return NO;
-}
+#pragma mark - reflection probe
 
-static void QARSwizzle(Class cls, SEL sel, const char *cn) {
-    Method mth = class_getInstanceMethod(cls, sel);
-    if (!mth) return;
-    char *ret = method_copyReturnType(mth);
-    BOOL isVoid = (ret && ret[0] == 'v');
-    free(ret);
-    if (!isVoid) return;  // 只吞 void 方法
-    NSString *key = [NSString stringWithFormat:@"%s|%@", cn, NSStringFromSelector(sel)];
-    if ([QARHooked containsObject:key]) return;
-    IMP old = method_setImplementation(mth, (IMP)QAREmptyIMP);
-    if (old && old != (IMP)QAREmptyIMP) {
-        [QARHooked addObject:key];
-        QARLog(@"DYNAMIC-HOOK %s %@", cn, NSStringFromSelector(sel));
+static BOOL QARBusy = NO;
+static NSMutableSet *QARDumpedInstances = nil;
+static NSMutableSet *QARDumpedClasses = nil;
+static int QARMaxProps = 80;
+
+static void QARInspect(id obj, NSString *tag, int depth) {
+    if (!obj || depth > 3 || QARBusy) return;
+    QARBusy = YES;
+    @try {
+        Class cls = [obj class];
+        NSString *cn = NSStringFromClass(cls) ?: @"?";
+
+        if (QARDumpedInstances && ![QARDumpedInstances containsObject:cn]) {
+            [QARDumpedInstances addObject:cn];
+            NSMutableArray *names = [NSMutableArray array];
+            unsigned int pc = 0;
+            objc_property_t *props = class_copyPropertyList(cls, &pc);
+            for (unsigned int i = 0; i < pc && i < QARMaxProps; i++) {
+                const char *pn = property_getName(props[i]);
+                if (pn) [names addObject:[NSString stringWithUTF8String:pn]];
+            }
+            free(props);
+            QARLog(@"STRUCT %@ class=%@ props(%u)=%@", tag, cn, pc, [names componentsJoinedByString:@","]);
+        }
+
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = (NSDictionary *)obj;
+            for (id k in dict) {
+                id v = [dict objectForKey:k];
+                QARBusy = NO;
+                QARInspect(v, [NSString stringWithFormat:@"%@.%@", tag, k], depth + 1);
+                QARBusy = YES;
+            }
+        } else if ([obj isKindOfClass:[NSArray class]]) {
+            NSArray *arr = (NSArray *)obj;
+            int n = 0;
+            for (id v in arr) {
+                if (n++ > 15) break;
+                QARBusy = NO;
+                QARInspect(v, [NSString stringWithFormat:@"%@[%d]", tag, n], depth + 1);
+                QARBusy = YES;
+            }
+        } else if ([obj isKindOfClass:[NSString class]]) {
+            NSString *s = (NSString *)obj;
+            if (s.length >= 2 && s.length <= 3000) {
+                if (![s hasPrefix:@"<"] || ![s hasSuffix:@">"]) {
+                    QARLog(@"TEXT %@ = %@", tag, s.length > 300 ? [s substringToIndex:300] : s);
+                    QARCacheAppend(s);
+                }
+            }
+        } else if ([obj isKindOfClass:[NSNumber class]]) {
+            if (depth <= 2) QARLog(@"NUM %@ = %@", tag, obj);
+        } else if ([obj isKindOfClass:[NSNotification class]]) {
+            NSNotification *nt = (NSNotification *)obj;
+            QARLog(@"NOTIFY %@ name=%@", tag, nt.name);
+            QARBusy = NO;
+            QARInspect(nt.userInfo, [NSString stringWithFormat:@"%@.info", tag], depth + 1);
+            QARBusy = YES;
+        } else {
+            unsigned int pc = 0;
+            objc_property_t *props = class_copyPropertyList(cls, &pc);
+            for (unsigned int i = 0; i < pc && i < QARMaxProps; i++) {
+                const char *pn = property_getName(props[i]);
+                if (!pn) continue;
+                NSString *key = [NSString stringWithUTF8String:pn];
+                id val = nil;
+                @try { val = [obj valueForKey:key]; } @catch (NSException *e) { continue; }
+                if (!val) continue;
+                if ([val isKindOfClass:[NSString class]] || [val isKindOfClass:[NSNumber class]]
+                    || [val isKindOfClass:[NSDictionary class]] || [val isKindOfClass:[NSArray class]]) {
+                    QARBusy = NO;
+                    QARInspect(val, [NSString stringWithFormat:@"%@.%@", tag, key], depth + 1);
+                    QARBusy = YES;
+                }
+            }
+            free(props);
+        }
+    } @catch (NSException *e) {
+        QARLog(@"INSPECT-ERR %@ %@", tag, [e reason] ?: @"?");
     }
+    QARBusy = NO;
 }
 
-static void QARHookClassIfNeeded(Class cls) {
-    const char *cn = class_getName(cls);
-    if (!cn) return;
-    NSString *clsName = [NSString stringWithUTF8String:cn];
-    if (QARSkipClass(clsName)) return;
-    NSString *cl = [clsName lowercaseString];
-    BOOL relevant = [cl rangeOfString:@"recall"].location != NSNotFound ||
-                    [cl rangeOfString:@"revoke"].location != NSNotFound ||
-                    [cl rangeOfString:@"msg"].location != NSNotFound ||
-                    [cl rangeOfString:@"message"].location != NSNotFound ||
-                    [cl rangeOfString:@"chat"].location != NSNotFound;
-    if (!relevant) return;
-    unsigned int count = 0;
-    Method *list = class_copyMethodList(cls, &count);
-    if (!list) return;
-    for (unsigned int i = 0; i < count; i++) {
-        SEL sel = method_getName(list[i]);
-        if (QARIsRecallEntry(sel)) QARSwizzle(cls, sel, cn);
+// Dump the method list of a class once (class-level, no instance needed).
+static void QARDumpClassMethods(Class cls) {
+    if (!cls) return;
+    NSString *cn = NSStringFromClass(cls) ?: @"?";
+    if (QARDumpedClasses && [QARDumpedClasses containsObject:cn]) return;
+    [QARDumpedClasses addObject:cn];
+    NSMutableArray *names = [NSMutableArray array];
+    unsigned int mc = 0;
+    Method *ms = class_copyMethodList(cls, &mc);
+    for (unsigned int i = 0; i < mc && i < 120; i++) {
+        SEL s = method_getName(ms[i]);
+        if (s) [names addObject:NSStringFromSelector(s)];
     }
-    free(list);
+    free(ms);
+    QARLog(@"CLASSMETHODS %@ count=%u methods=%@", cn, mc, [names componentsJoinedByString:@","]);
 }
 
-static void QARScanAllClasses(void) {
-    int num = objc_getClassList(NULL, 0);
-    if (num <= 0) return;
-    Class *classes = (Class *)calloc((size_t)num, sizeof(Class));
-    objc_getClassList(classes, num);
-    for (int i = 0; i < num; i++) QARHookClassIfNeeded(classes[i]);
-    free(classes);
-}
+#pragma mark - safe hooks (call original)
 
-#pragma mark - 经典 hook 点（纯 runtime 实现，零 substrate）
+static NSMutableDictionary *QAROrig = nil;
 
-static void QARInstallClassic(void) {
-    const char *clsNames[] = {
-        "QQMessageRecallModule",
-        "MessageRevokeMgr",
-        "QQRecallModule",
-        "RecallC2CBaseProcessor"
-    };
-    const char *sels[] = {
-        "recvC2CRecallNotify:bufferLen:subcmd:isOnline:voipNotifyInfo:",
-        "recvGroupRecallNotify:bufferLen:isOnline:voipNotifyInfo:",
-        "recvDiscussRecallNotify:bufferLen:isOnline:voipNotifyInfo:",
-        "handleRecallNotify:isOnline:",
-        "handleRecallNotify:isOnline:voipNotifyInfo:",
-        "onRevokeMsg:",
-        "onRevokeMsg:MsgWrap:ResultCode:ResultMsg:EducationMsg:",
-        "solveRecallNotify:isOnline:voipNotifyInfo:",
-        "recvRecallNotify:",
-        "handleRecall:"
-    };
-    int hooked = 0;
-    for (int c = 0; c < (int)(sizeof(clsNames)/sizeof(clsNames[0])); c++) {
-        Class cls = objc_getClass(clsNames[c]);   // 不存在返回 Nil，安全
-        if (!cls) continue;
-        for (int s = 0; s < (int)(sizeof(sels)/sizeof(sels[0])); s++) {
-            SEL sel = sel_registerName(sels[s]);
-            Method mth = class_getInstanceMethod(cls, sel);
-            if (!mth) continue;
-            char *ret = method_copyReturnType(mth);
-            BOOL isVoid = (ret && ret[0] == 'v');
-            free(ret);
-            if (!isVoid) continue;
-            NSString *key = [NSString stringWithFormat:@"%s|%@", clsNames[c], sels[s] ? [NSString stringWithUTF8String:sels[s]] : @""];
-            if ([QARHooked containsObject:key]) continue;
-            IMP old = method_setImplementation(mth, (IMP)QAREmptyIMP);
-            if (old && old != (IMP)QAREmptyIMP) {
-                [QARHooked addObject:key];
-                QARLog(@"CLASSIC-HOOK %s %s", clsNames[c], sels[s]);
-                hooked++;
+static void QARHookOne(Class cls, NSString *selName) {
+    if (!cls) return;
+    SEL sel = sel_registerName([selName UTF8String]);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    NSString *key = [NSString stringWithFormat:@"%@|%@", NSStringFromClass(cls), selName];
+    if ([QAROrig objectForKey:key]) return;
+    IMP orig = method_getImplementation(m);
+    if (!orig) return;
+    [QAROrig setObject:[NSValue valueWithPointer:orig] forKey:key];
+
+    NSValue *origVal = [NSValue valueWithPointer:orig];
+    NSString *capturedKey = [key copy];
+    NSString *capturedSel = [selName copy];
+    IMP newImp = imp_implementationWithBlock(^(__unused id self, id arg1) {
+        @autoreleasepool {
+            if (!QARBusy) {
+                QARLog(@"HOOK-HIT %@", capturedKey);
+                QARInspect(arg1, capturedSel, 0);
             }
         }
-    }
-    QARLog(@"经典 hook 命中 %d 个方法", hooked);
+        // Always call the original implementation: QQ behavior stays normal.
+        IMP o = [origVal pointerValue];
+        void (*fn)(id, SEL, id) = (void (*)(id, SEL, id))o;
+        fn(self, sel, arg1);
+    });
+    method_setImplementation(m, newImp);
+    QARLog(@"HOOKED %@", key);
 }
+
+static Class QARResolveClass(NSString *name) {
+    Class c = objc_getClass([name UTF8String]);
+    if (c) return c;
+    NSArray *parts = [name componentsSeparatedByString:@"."];
+    if (parts.count > 1) return objc_getClass([[parts lastObject] UTF8String]);
+    return Nil;
+}
+
+static void QARInstallObserved(void) {
+    // Exact classes/selectors from the real device log. BOOL setters excluded.
+    NSString *pairs[][2] = {
+        { "FARecallMgr", "onRecvMsgRecallResult:" },
+        { "NTAIOChat.NTAIOMultiSelectToHereHandlerBuilder", "onReceiveRecallMsgNotification:" },
+        { "NTAIOChat.NTAIOEGPetHandlerBuilder", "receiveRecallNotification:" },
+        { "NTAIOChat.NTAIOReplyMsgHandlerBuilder", "receiveRecallNotificationAt:" },
+        { "NTAIOChat.NTStreamMsgAIOHandler", "receiveRecallNotification:" },
+        { "NTAIOChat.NTAIOFloatEarManager", "onRecvRecallMsg:" },
+        { "MultForwardAIOChat.NTAIOMultForwardViewController", "receiveRecallNotification:" }
+    };
+    for (int i = 0; i < (int)(sizeof(pairs)/sizeof(pairs[0])); i++) {
+        NSString *cn = [NSString stringWithUTF8String:pairs[i][0]];
+        NSString *sn = [NSString stringWithUTF8String:pairs[i][1]];
+        Class cls = QARResolveClass(cn);
+        if (cls) {
+            QARDumpClassMethods(cls);
+            QARHookOne(cls, sn);
+        } else {
+            QARLog(@"CLASS-NOT-REGISTERED %@", cn);
+        }
+    }
+    // OCMsgRecallInfo is the recall model; dump its structure for later restore.
+    Class info = QARResolveClass(@"OCMsgRecallInfo");
+    if (info) QARDumpClassMethods(info);
+}
+
+#pragma mark - init
 
 __attribute__((constructor)) static void QARInit(void) {
     @autoreleasepool {
-        QARHooked = [NSMutableSet new];
-        BOOL on = QAREnabled();
-        QARLog(@"BOOT QQAntiRecall enabled=%@ dynamicScan=%@ pid=%d", on ? @"YES" : @"NO", QARDynamicScan() ? @"YES" : @"NO", getpid());
-        if (!on) return;
-        QARInstallClassic();
-        if (QARDynamicScan()) {
-            QARScanAllClasses();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                @autoreleasepool { if (QAREnabled() && QARDynamicScan()) QARScanAllClasses(); }
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                @autoreleasepool { if (QAREnabled() && QARDynamicScan()) QARScanAllClasses(); }
-            });
-            [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
-                @autoreleasepool { if (QAREnabled() && QARDynamicScan()) QARScanAllClasses(); }
-            }];
-        }
+        QARDumpedInstances = [NSMutableSet set];
+        QARDumpedClasses = [NSMutableSet set];
+        QAROrig = [NSMutableDictionary dictionary];
+        QARLog(@"BOOT QQAntiRecall v2 probe+cache");
+        QARLog(@"CACHE loaded %lu items", (unsigned long)QARCacheLoad().count);
+        QARInstallObserved();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @autoreleasepool { QARInstallObserved(); }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @autoreleasepool { QARInstallObserved(); }
+        });
     }
 }

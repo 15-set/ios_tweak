@@ -1,8 +1,8 @@
 Package: com.king.qqantirecall
 Name: QQAntiRecall
-Version: 1.0.0
+Version: 2.0.0
 Architecture: iphoneos-arm64e
-Description: QQ (NTQQ 9.x) 数据层防撤回，前后台均生效。运行时保守扫描 + 经典 hook 点双路径，可开关，可卸载。
+Description: QQ (NTQQ 9.x) 防撤回探针+缓存版。探针式 hook 真实撤回类，dump 数据结构并把消息文本攒入本地缓存，为精确还原版收集数据。零外部依赖，注入 IPA 用。
 Maintainer: King
 Author: King
 Section: Tweaks
