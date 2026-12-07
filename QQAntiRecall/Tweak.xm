@@ -3,6 +3,21 @@
 #import <objc/runtime.h>
 
 /*
+ QQAntiRecall v4.1 - precise probe, crash-fixed.
+
+ v4 crashed at launch: log stopped right after "NOTIFY-HOOK total=2" and never
+ reached "CELL-HOOK" / "PROBE-START". Root cause = QARHookCells() (the v3
+ leftover that batch-hooks EVERY table/collection cell method at constructor
+ time). v4.1 DISABLES cell hooking entirely and only does:
+   1) notification bus hook (log recall notice name, no risky KVC harvest)
+   2) dump recall methods on the correct classes (read-only, cannot crash)
+   3) forwarding hooks ONLY on a strict whitelist of high-value selectors
+      (no getters/setters) -> EXACT-HIT log
+   4) swallow the recall gray-tip insert
+ This build must not crash. If it still does, the log will show the exact
+ last line reached.
+
+ ---- original v4 header below ----
  QQAntiRecall v4 - precise probe on the CORRECT recall classes (route A).
 
  Why v1 failed: empty IMP on downstream UI handlers, never hit.
@@ -185,21 +200,11 @@ static void QARHarvest(id obj, NSString *tag, int depth) {
             NSNotification *note = (NSNotification *)obj;
             QARLog(@"NOTE obj name=%@", note.name);
             QARHarvest(note.userInfo, [NSString stringWithFormat:@"%@.info", tag], depth + 1);
-        } else {
-            unsigned int pc = 0;
-            objc_property_t *ps = class_copyPropertyList([obj class], &pc);
-            for (unsigned int i = 0; i < pc && i < 40; i++) {
-                const char *pn = property_getName(ps[i]);
-                if (!pn) continue;
-                NSString *k = [NSString stringWithUTF8String:pn];
-                id val = nil;
-                @try { val = [obj valueForKey:k]; } @catch (NSException *e) { continue; }
-                if ([val isKindOfClass:[NSString class]] || [val isKindOfClass:[NSDictionary class]] || [val isKindOfClass:[NSArray class]]) {
-                    QARHarvest(val, [NSString stringWithFormat:@"%@.%@", tag, k], depth + 1);
-                }
-            }
-            free(ps);
         }
+        // v4.1: arbitrary-object KVC harvest REMOVED. Calling valueForKey: on
+        // internal QQ model objects from inside a notification post hook was a
+        // crash risk. Only NSString/NSDictionary/NSArray/NSNotification are
+        // inspected now.
     } @catch (NSException *e) { }
 }
 static void QAROnNotificationName(NSString *name, id obj, NSDictionary *ui) {
@@ -363,6 +368,47 @@ static BOOL QARSelIsRecall(SEL sel) {
         || [s rangeOfString:@"撤回"].location != NSNotFound;
 }
 
+// v4.1 strict hook whitelist. Only action/handler methods are safe to forward
+// with a void-returning IMP. Getters (isRecallNotify / recallMsgSeq ...) return
+// a value; forwarding those with a void IMP corrupts the caller -> crash.
+// These are strong recall-path candidates; everything else is dump-only.
+static BOOL QARSelWorthHook(SEL sel) {
+    if (!sel) return NO;
+    NSString *s = NSStringFromSelector(sel) ?: @"";
+    NSArray *hits = @[
+        @"onRecvMsgRecallResult:",
+        @"onFARecallResult:error:",
+        @"onMsgRecall:",
+        @"onRecvRecallMsg",
+        @"onRecvC2CRecallMsg",
+        @"onRecvGroupRecallMsg",
+        @"receiveRecallNotification",
+        @"onReceiveRecallMsgNotification",
+        @"receiveRecallNotificationAt:",
+        @"parseC2CRecallNotify",
+        @"handleSideAccountRecallNotify",
+        @"handleRecallNotify",
+        @"recvC2CRecallNotify",
+        @"deleteRecallMsg",
+        @"deleteRecallMsgForLocal",
+        @"recallMsg:msgIds:cb:",
+        @"insertRecallGrayTips2AioIfneed:isGroup:",
+    ];
+    for (NSString *h in hits) {
+        if ([s rangeOfString:h options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+// Return type must be void ('v') to forward safely with our void IMPs.
+static BOOL QARReturnIsVoid(Method m) {
+    char *rt = method_copyReturnType(m);
+    if (!rt) return NO;
+    BOOL isVoid = (rt[0] == 'v');
+    free(rt);
+    return isVoid;
+}
+
 // Strip quoted class names from a type encoding so we can test for real
 // float/double/struct argument codes without false positives.
 static BOOL QARHasRiskyArgTypes(const char *types) {
@@ -505,10 +551,14 @@ static void QARProbeClass(Class cls, NSString *cn, BOOL installHooks) {
         int extra = (int)nargs - 2;
         BOOL risky = QARHasRiskyArgTypes(types);
         QARDumpedMethods++;
-        QARLog(@"METHOD %@ %@ imp=%p n=%d risky=%d types=%@", cn,
+        BOOL retVoid = QARReturnIsVoid(m);
+        BOOL worth = QARSelWorthHook(sel);
+        QARLog(@"METHOD %@ %@ imp=%p n=%d risky=%d void=%d worth=%d types=%@", cn,
                 NSStringFromSelector(sel), (void *)imp, extra, risky ? 1 : 0,
+                retVoid ? 1 : 0, worth ? 1 : 0,
                 types ? [NSString stringWithUTF8String:types] : @"-");
-        if (!installHooks || risky || extra < 0 || extra > 6) continue;
+        // v4.1: three safety gates before installing any hook.
+        if (!installHooks || risky || !retVoid || !worth || extra < 0 || extra > 6) continue;
         IMP applied = NULL;
         switch (extra) {
             case 0: applied = QARForward0(cls, sel, cn); break;
@@ -557,6 +607,7 @@ static void QARSwallowGrayTip(void) {
         if (!m) continue;
         unsigned int nargs = method_getNumberOfArguments(m);
         if (nargs - 2 != 2) continue;
+        if (!QARReturnIsVoid(m)) continue;
         NSString *pair = QARPairKey(cls, sel);
         if ([QARHookedPairs containsObject:pair]) continue;
         [QARHookedPairs addObject:pair];
@@ -594,16 +645,18 @@ __attribute__((constructor)) static void QARInit(void) {
         QARPoolLoad();
         QARCellCache = [NSMutableDictionary dictionary];
         QARHookedPairs = [NSMutableSet set];
-        QARLog(@"BOOT QQAntiRecall v4 precise-probe pool=%lu", (unsigned long)QARPool.count);
+        QARLog(@"BOOT QQAntiRecall v4.1 precise-probe pool=%lu", (unsigned long)QARPool.count);
+        // v4.1: QARHookCells() DISABLED (crash root cause at constructor time).
         QARHookNotificationBus();
         QARLog(@"NOTIFY-HOOK total=%d", QARNotifyHooks);
-        QARHookCells();
+        QARLog(@"PROBE-BEGIN");
         QARProbeRecallClasses();
-        // A second pass after 3s catches lazily-registered classes.
+        QARLog(@"PROBE-INIT-DONE");
+        // A second pass after 3s catches lazily-registered classes. Cell hooks
+        // are NOT reinstalled here (they are the crash source).
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             @autoreleasepool {
-                QARHookCells();
-                QARHookNotificationBus();
+                QARLog(@"PROBE-2ND-PASS");
                 QARProbeRecallClasses();
             }
         });
