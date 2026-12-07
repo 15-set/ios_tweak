@@ -31,17 +31,17 @@ jobs:
           brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
           command -v ldid; command -v dpkg-deb
 
-      - name: 安装 roothide/theos
+      - name: 安装 theos（非 roothide，普通注入版）
         run: |
           set -e
-          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
       - name: 编译
         run: |
           set -o pipefail
-          export THEOS_PACKAGE_SCHEME=roothide
-          echo "scheme=roothide"
+          unset THEOS_PACKAGE_SCHEME
           make clean
           set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -53,17 +53,16 @@ jobs:
             exit 1
           fi
 
-      - name: 打包 deb 并校验 dylib
+      - name: 打包 deb 并从 deb 中提取校验 dylib
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
-          export THEOS_PACKAGE_SCHEME=roothide
+          unset THEOS_PACKAGE_SCHEME
           rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
           deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
           test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
           dpkg-deb -I "$deb"
-          # 从 deb 里提取真正的安装版 dylib（fat），排除 dSYM 单架构文件
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
           DL=$(find "$RUNNER_TEMP/chk" -type f -name 'QQAntiRecall.dylib' | head -1)
@@ -73,14 +72,17 @@ jobs:
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib"
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          # install name 必须是 @rpath（注入 IPA 用）
+          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | head -3
+          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -q '@rpath/QQAntiRecall.dylib' || { echo "FATAL: install name 非 @rpath"; exit 1; }
+          # 绝不能依赖越狱路径的 substrate（注入 IPA 会加载失败）
+          if otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qiE 'substrate|jbroot|ellekit|MobileSubstrate'; then
+            echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
+          fi
           # 关键逻辑字符串必须在二进制里
           for s in "QQMessageRecallModule" "recvC2CRecallNotify" "recvGroupRecallNotify" "dynamicScan" "qq_antirecall.log" "BOOT QQAntiRecall"; do
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
-          # filter 必须命中 QQ
-          FL="$RUNNER_TEMP/chk/Library/MobileSubstrate/DynamicLibraries/QQAntiRecall.plist"
-          test -f "$FL" || { echo "FATAL: 缺 filter"; exit 1; }
-          grep -q "com.tencent.mqq" "$FL" || { echo "FATAL: filter bundle 不对"; exit 1; }
           echo "校验通过"
 
       - name: 上传 dylib 到构建分支
@@ -95,7 +97,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add QQAntiRecall.dylib
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build QQAntiRecall.dylib"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build QQAntiRecall.dylib selfcontained"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-qqantirecall
           echo "已上传 QQAntiRecall.dylib"
 
