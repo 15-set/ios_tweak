@@ -53,13 +53,22 @@ jobs:
             exit 1
           fi
 
-      - name: 定位并校验 dylib
+      - name: 打包 deb 并校验 dylib
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
-          DL=$(find .theos -type f -name 'QQAntiRecall.dylib' | head -1)
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          dpkg-deb -I "$deb"
+          # 从 deb 里提取真正的安装版 dylib（fat），排除 dSYM 单架构文件
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'QQAntiRecall.dylib' | head -1)
           echo "dylib=$DL"
-          test -n "$DL" || { echo "FATAL: 未找到 dylib"; exit 1; }
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
           cp "$DL" "$RUNNER_TEMP/QQAntiRecall.dylib"
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib"
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
@@ -69,15 +78,6 @@ jobs:
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
-
-      - name: 打包 deb（附带产物）
-        run: |
-          set -e
-          export THEOS_PACKAGE_SCHEME=roothide
-          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
-          make package FINALPACKAGE=1 >/dev/null 2>&1 || true
-          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
-          if [ -n "$deb" ]; then echo "deb=$deb"; dpkg-deb -I "$deb"; fi
 
       - name: 上传 dylib 到构建分支
         if: github.event_name == 'push'
