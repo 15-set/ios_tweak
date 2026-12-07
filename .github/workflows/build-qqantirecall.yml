@@ -72,13 +72,18 @@ jobs:
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib"
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
-          # install name 必须是 @rpath（注入 IPA 用）
-          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | head -3
-          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -q '@rpath/QQAntiRecall.dylib' || { echo "FATAL: install name 非 @rpath"; exit 1; }
-          # 绝不能依赖越狱路径的 substrate（注入 IPA 会加载失败）
-          if otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qiE 'substrate|jbroot|ellekit|MobileSubstrate'; then
+          # 打印 install name / 依赖，供诊断
+          echo "=== otool -L ==="
+          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib"
+          # 绝不能依赖越狱路径的 substrate/jbroot（注入 IPA 会加载失败）
+          if otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | grep -qiE 'substrate|jbroot|ellekit'; then
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
+          # 强制把 install name 规范为 @rpath/QQAntiRecall.dylib（注入 IPA 需要）
+          install_name_tool -id '@rpath/QQAntiRecall.dylib' "$RUNNER_TEMP/QQAntiRecall.dylib"
+          ldid -S "$RUNNER_TEMP/QQAntiRecall.dylib"
+          echo "=== patched install name ==="
+          otool -L "$RUNNER_TEMP/QQAntiRecall.dylib" | head -2
           # 关键逻辑字符串必须在二进制里
           for s in "QQMessageRecallModule" "recvC2CRecallNotify" "recvGroupRecallNotify" "dynamicScan" "qq_antirecall.log" "BOOT QQAntiRecall"; do
             grep -q "$s" "$RUNNER_TEMP/QQAntiRecall.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
