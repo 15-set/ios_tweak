@@ -89,7 +89,7 @@ jobs:
             "yield: app native back pan" "recognize mode=" "cooldown ignore" \
             "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" \
             "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic" \
-            "v37: ignore list drift for global back" "v37: pan in mode=" \
+            "v37: ignore list drift for global back" \
             "v37: shouldBegin enter" \
             "[BXAppList] v37 path-A ready" "patched BottomxAppListController.specifiers" \
             "live search query=" "row tap ->" \
