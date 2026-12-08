@@ -25,6 +25,7 @@
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
+static const char kBXStartScreenKey = 'S';  /* v40: start point in screen physical coords */
 static const char kBXModeKey        = 'm';
 static const char kBXPanKey         = 'p';
 static const char kBXScrollViewKey  = 'c';
@@ -595,6 +596,26 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     }
 }
 
+/* v40: convert a point from a view's own coordinates into SCREEN physical
+ * coordinates. A full-screen video player can put its pan host view / window
+ * under a non-identity transform (mirror/rotate); translationInView: then
+ * reports directions in that transformed space, so a real left-to-right swipe
+ * shows up as tx<0 and global back is rejected (field log 34: start x=291,
+ * tx=-221 on the video page while the same gesture worked on plain pages).
+ * Screen coordinates are transform-independent. On an ordinary page the
+ * window transform is identity, so screen delta == translationInView exactly
+ * and the original v19 feel is unchanged. */
+static CGPoint BXScreenPoint(UIView *view, CGPoint pInView) {
+    if (!view) return pInView;
+    @try {
+        if ([view respondsToSelector:@selector(convertPoint:toCoordinateSpace:)]) {
+            return [view convertPoint:pInView
+                    toCoordinateSpace:[[UIScreen mainScreen] coordinateSpace]];
+        }
+    } @catch (NSException *e) { /* fall through */ }
+    return pInView;
+}
+
 /* v30: keyboard yield that covers BOTH the system keyboard window and
  * third-party IME keys (WeChat Input delete-key slide-up), without the v28
  * over-broad substring scan that killed Bilibili global back.
@@ -754,6 +775,10 @@ static Class BXDelegateClass(void) {
                 }
 
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                /* v40: also remember the physical screen start point. */
+                objc_setAssociatedObject(g, &kBXStartScreenKey,
+                                         [NSValue valueWithCGPoint:BXScreenPoint(view, p)],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 /* New physical gesture: clear the "already decided" flag so
                  * this swipe can fire again. */
@@ -946,8 +971,13 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * the direction gate. This line makes that visible. */
     NSNumber *_dbgMode = objc_getAssociatedObject(pan, &kBXModeKey);
     CGPoint _dbgT = [pan translationInView:[pan view]];
-    BXLog(@"v37: pan in mode=%ld st=%ld tx=%.1f ty=%.1f",
-          (long)(_dbgMode ? [_dbgMode integerValue] : -1), (long)st, _dbgT.x, _dbgT.y);
+    CGPoint _dbgNow = BXScreenPoint([pan view], [(UIPanGestureRecognizer *)pan locationInView:[pan view]]);
+    NSValue *_dbgSS = objc_getAssociatedObject(pan, &kBXStartScreenKey);
+    CGPoint _dbgS = _dbgSS ? [_dbgSS CGPointValue] : _dbgNow;
+    CGPoint _dbgScreenDelta = CGPointMake(_dbgNow.x - _dbgS.x, _dbgNow.y - _dbgS.y);
+    BXLog(@"v40: pan in mode=%ld st=%ld tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f",
+          (long)(_dbgMode ? [_dbgMode integerValue] : -1), (long)st,
+          _dbgT.x, _dbgT.y, _dbgScreenDelta.x, _dbgScreenDelta.y);
 
     /* Already made a decision for this gesture (fired a back or skipped a
      * scroll) - ignore every later Changed/Ended callback from the same swipe. */
@@ -968,21 +998,41 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
+    /* v40: for GLOBAL mode judge direction/distance in physical SCREEN space.
+     * A full-screen video window can carry a transform, in which case t.x has
+     * the wrong sign even though the finger really moved left-to-right. Screen
+     * delta is transform-immune. On normal pages sd == t, so the v19 feel is
+     * byte-for-byte unchanged. EDGE mode keeps the original in-view math. */
+    CGPoint sd = t;
+    CGPoint sv = v;
+    NSValue *ssVal = objc_getAssociatedObject(pan, &kBXStartScreenKey);
+    if (isGlobal && ssVal) {
+        CGPoint nowScreen = BXScreenPoint(view, [(UIPanGestureRecognizer *)pan locationInView:view]);
+        CGPoint sStart = [ssVal CGPointValue];
+        sd = CGPointMake(nowScreen.x - sStart.x, nowScreen.y - sStart.y);
+        /* velocity is a vector: transform its x by the same horizontal sign
+         * the window applies, derived from screen dx vs view tx. */
+        if (fabs(t.x) > 4.0) {
+            sv.x = (sd.x >= 0) ? fabs(v.x) : -fabs(v.x);
+        }
+    }
+
     /* Direction must be horizontal. On Changed use only the strict distance
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
-    BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
-                          : (t.x <= -kBXTriggerDistance * 0.55);
+    CGPoint d = isGlobal ? sd : t;
+    BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
+    BOOL dirOK = isGlobal ? (d.x >= kBXTriggerDistance * 0.55)
+                          : (d.x <= -kBXTriggerDistance * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
          * Still requires horizontal dominance (checked below), so scrolling a
          * list cannot fire this. */
-        enough = dirOK && (fabs(t.x) >= kBXChangedTriggerDist);
+        enough = dirOK && (fabs(d.x) >= kBXChangedTriggerDist);
     } else {
-        BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
-        enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
+        BOOL fastEnough = isGlobal ? (sv.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+        enough = dirOK && (fabs(d.x) >= kBXTriggerDistance || fastEnough);
     }
 
     if (!isGlobal && startValue) {
@@ -1037,8 +1087,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
          * unconditionally - a dropped quick swipe was invisible before because
          * this line sat behind the debug switch, which hid the actual cause. */
         if (st == UIGestureRecognizerStateEnded) {
-            BXLog(@"ignore mode=%ld st=ended h=%d e=%d start=%.1f tx=%.1f ty=%.1f vx=%.1f vy=%.1f",
-                  (long)mode, horizontal, enough, start.x, t.x, t.y, v.x, v.y);
+            BXLog(@"ignore mode=%ld st=ended h=%d e=%d start=%.1f tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f vx=%.1f vy=%.1f",
+                  (long)mode, horizontal, enough, start.x, t.x, t.y, d.x, d.y, v.x, v.y);
         }
         return;
     }
@@ -1176,7 +1226,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v39.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v40.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
