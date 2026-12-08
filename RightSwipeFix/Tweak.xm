@@ -41,7 +41,7 @@ static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
 
 /* One physical swipe must never produce two back steps. */
-static const NSTimeInterval kBXBackCooldown = 0.6;
+static const NSTimeInterval kBXBackCooldown = 0.8;
 
 static BOOL BXDebugLog(void);
 
@@ -273,16 +273,48 @@ static BOOL BXTransitionInFlight(void) {
 }
 
 /*
+ * Temporarily turn off UINavigationController's built-in left-edge pop while
+ * our own gesture is driving a back. A left->right swipe otherwise gets
+ * consumed by BOTH the system edge gesture and our pan -> two levels.
+ * Re-enable shortly after so normal system swipes still work.
+ */
+static void BXSuppressSystemPopBriefly(void) {
+    id top = BXTopViewController();
+    if (!top) return;
+    UINavigationController *nav = nil;
+    if ([top isKindOfClass:[UINavigationController class]]) {
+        nav = (UINavigationController *)top;
+    } else if ([top respondsToSelector:@selector(navigationController)]) {
+        UINavigationController *nc = [(UIViewController *)top navigationController];
+        if ([nc isKindOfClass:[UINavigationController class]]) nav = nc;
+    }
+    if (!nav) return;
+    UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
+    if (!gp || !gp.enabled) return;
+    [gp setEnabled:NO];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gp && ![gp isKindOfClass:[NSNull class]]) [gp setEnabled:YES];
+    });
+}
+
+/*
  * One gesture = exactly one level back, matching a real home-indicator tap:
  *   pop one nav level -> dismiss one presented VC -> webview back one page
  *   -> already at root: go home.
  * No delayed "did the page move?" probe: that probe mis-reads the in-flight
  * pop animation and fires a second back, which is what skipped levels.
  */
-static void BXPerformBack(void) {
+static void BXPerformBack(BOOL isGlobal) {
     if (BXTransitionInFlight()) {
         BXLog(@"back: skip, system transition already in flight");
         return;
+    }
+
+    if (isGlobal) {
+        /* Global left->right overlaps the system's own left-edge pop.
+         * Claim this swipe for ourselves only. */
+        BXSuppressSystemPopBriefly();
     }
 
     UIWindow *window = BXKeyWindow();
@@ -306,17 +338,27 @@ static void BXPerformBack(void) {
         return;
     }
 
-    /* At the top level: go home, same as a home-indicator swipe up. */
-    UIApplication *app = [UIApplication sharedApplication];
-    SEL suspendSel = NSSelectorFromString(@"suspend");
-    if (app && [app respondsToSelector:suspendSel]) {
+    /*
+     * At the top level. Only the right-edge (edge) gesture goes home, matching
+     * the tweak's original "go home from top level" promise. The global
+     * left->right gesture deliberately stops here: in the field it overlapped
+     * the system pop and produced two levels in one swipe (e.g. closing a
+     * comment sheet AND returning to the desktop).
+     */
+    if (!isGlobal) {
+        UIApplication *app = [UIApplication sharedApplication];
+        SEL suspendSel = NSSelectorFromString(@"suspend");
+        if (app && [app respondsToSelector:suspendSel]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-        [app performSelector:suspendSel];
+            [app performSelector:suspendSel];
 #pragma clang diagnostic pop
-        BXLog(@"back: at root, go home");
+            BXLog(@"back: at root, go home");
+        } else {
+            BXLog(@"back: at root, no home selector available");
+        }
     } else {
-        BXLog(@"back: at root, no home selector available");
+        BXLog(@"back: at root, global stop (no go-home)");
     }
 }
 
@@ -446,7 +488,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - sLastFire < kBXBackCooldown) {
-        if (BXDebugLog()) BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
+        BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
         return;
     }
     sLastFire = now;
@@ -464,8 +506,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * every recognize dispatching routeTap yet no page change) because it
      * needs a tapID context. Do the real one-level back directly instead.
      */
-    BXLog(@"perform one-step back");
-    BXPerformBack();
+    BXLog(@"perform one-step back mode=%@", isGlobal ? @"global" : @"edge");
+    BXPerformBack(isGlobal);
 }
 
 static void BXAddActionMethod(void) {
