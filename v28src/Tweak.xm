@@ -750,11 +750,11 @@ static Class BXDelegateClass(void) {
                 NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
                 BXLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
                 BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
-                if (!enabled) return NO;
+                if (!enabled) { BXLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
 
                 UIView *view = [g view];
                 CGFloat width = CGRectGetWidth(view.bounds);
-                if (width < 40) return NO;
+                if (width < 40) { BXLog(@"diag41: shouldBegin NO narrow width=%.1f", width); return NO; }
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
 
                 /* v30: check BOTH the pan's window and the exact touch point.
@@ -817,6 +817,8 @@ static Class BXDelegateClass(void) {
                 } else {
                     BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
                 }
+                BXLog(@"diag41: shouldBegin result mode=%ld ok=%d x=%.1f y=%.1f view=%@",
+                      (long)mode, ok, p.x, p.y, NSStringFromClass([view class]));
                 return ok;
             } @catch (NSException *e) {
                 BXLog(@"shouldBegin exception: %@", e);
@@ -831,6 +833,16 @@ static Class BXDelegateClass(void) {
          * that is exactly what produced two levels in one swipe. */
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
+                /* diag41: log the competing recognizer on BOTH our pans so we
+                 * can tell what B站's video page is actually doing. No behavior
+                 * change: this is observation only. */
+                /* Only pan-class competitors matter here. Logging every tap
+                 * would flood the file and the synchronous file IO could hurt
+                 * the swipe feel - which must stay exactly as v40. */
+                if ([o isKindOfClass:[UIPanGestureRecognizer class]]) {
+                    BXLog(@"diag41: simQUERY ours=%@ other=%@ otherState=%ld",
+                          NSStringFromClass([g class]), NSStringFromClass([o class]), (long)[o state]);
+                }
                 /* v39 - ROOT CAUSE of the Bilibili vertical-video global-back
                  * failure (field log 33: global shouldBegin passed at x=228 but
                  * ZERO Changed callbacks arrived => our pan was cancelled).
@@ -862,7 +874,10 @@ static Class BXDelegateClass(void) {
                             isRealStockPop = YES;
                         }
                     } @catch (NSException *e) { /* ignore */ }
-                    if (isRealStockPop) return NO;   /* keep stock pop exclusive */
+                    if (isRealStockPop) {
+                        BXLog(@"diag41: simRESULT EXCLUSIVE(stock pop) other=%@", NSStringFromClass([o class]));
+                        return NO;   /* keep stock pop exclusive */
+                    }
                     BXLog(@"v39: coexist with app edge pan %@",
                           NSStringFromClass([o class]));
                     return YES;                      /* app's own pan: coexist */
@@ -963,6 +978,24 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * Ended stays as a fallback for slow swipes that never reach the threshold
      * until release. One physical gesture = at most one back (kBXConsumedKey). */
     UIGestureRecognizerState st = pan.state;
+
+    /* diag41: record Began / Cancelled / Failed BEFORE the state filter.
+     * Began = the touch DID reach our recognizer.
+     * Cancelled/Failed = our recognizer lost the competition to another
+     * gesture (or its view was removed) - this is the direct evidence that
+     * distinguishes "competition lost" from "direction gate rejected". */
+    NSNumber *_diagMode = objc_getAssociatedObject(pan, &kBXModeKey);
+    long _diagM = _diagMode ? [_diagMode integerValue] : -1;
+    if (st == UIGestureRecognizerStateBegan) {
+        BXLog(@"diag41: pan BEGAN mode=%ld touch reached our recognizer", _diagM);
+        return;
+    }
+    if (st == UIGestureRecognizerStateCancelled || st == UIGestureRecognizerStateFailed) {
+        CGPoint _dt = [pan translationInView:[pan view]];
+        BXLog(@"diag41: pan TERMINATED mode=%ld state=%ld tx=%.1f ty=%.1f (COMPETITION LOST)",
+              _diagM, (long)st, _dt.x, _dt.y);
+        return;
+    }
     if (st != UIGestureRecognizerStateChanged && st != UIGestureRecognizerStateEnded) return;
 
     /* v37: unconditional entry trace. v36's log had shouldBegin but no
@@ -1226,7 +1259,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v40.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v41DIAG.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
