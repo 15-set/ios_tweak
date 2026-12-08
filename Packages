@@ -162,6 +162,26 @@ Icon: https://huayuarc.github.io/icon/settingsrevamp.png
 Sileodepiction: https://sini921.github.io/repo/sileodepiction/settingsrevamp/js.json
 Name: SettingsRevamp
 
+Package: zetsu
+Architecture: iphoneos-arm64
+Version: 1.6
+Maintainer: Dcsyhi <dcsyhi1998@gmail.com>
+Installed-Size: 11675
+Depends: mobilesubstrate,firmware (>=15.0),preferenceloader,com.opa334.ccsupport
+Filename: debs/zetsu_1.6_iphoneos-arm64.deb
+Size: 10084720
+MD5sum: 5eed4b0cef64a64597ef9fdd6aa08654
+SHA1: 6eacc850cd93ad9ecde2d1150aa03144bbfe0edf
+SHA256: ff41964d9ccf835ec2726c4991b8aa2702a4cd27b79c75400bba20707cad51f8
+SHA512: 7b4a42cdcee8a9e3355966af2aa63ee6daf83bcd86cd1b6f7fb76660816597bb6eff3b08c5efc3167b97b6fa2bd81c95e67f0d9ad09832b4d05986852712d25f
+Section: Tweaks
+Description: Multitasking on iOS15 - iOS16.
+Tag: compatible_min::ios15.0
+Author: Dcsyhi <dcsyhi1998@gmail.com>
+Name: Zetsu
+Icon: https://img.chariz.cloud/icon/zetsu/icon@3x.png
+Depiction: https://chariz.com/get/zetsu
+
 Package: com.netskao.batterycycleembedded
 Architecture: iphoneos-arm64e
 Version: 0.6.0
@@ -282,6 +302,22 @@ Description: 别在后台热加载app咯!
 Author: zqbb
 Name: Hello 3Q
 SileoDepiction: https://rootless.002599.xyz/web/cn.zqbb.stopautolaunchapps
+
+Package: com.hk.zetsu.cn.rl
+Architecture: iphoneos-arm64e
+Version: 1.6.1
+Maintainer: 妖刀
+Depends: mobilesubstrate
+Filename: debs/com.hk.zetsu.cn.rl_1.6.1_iphoneos-arm64e.deb
+Size: 12488
+MD5sum: 982898e8da73ef8e6ea41f797f21f481
+SHA1: c84fd15bdd01a0b339bf96d5076d92fcf8912dc4
+SHA256: 3714e5f5f68ca7abbfe7cad90ac3519a6eaafe4f57f33863b1b6148b7f857661
+SHA512: d89e46ac1e4fe1825507fad7ebd9110e5954b9e47c58f3cc3610e3994bc8b361ad85603bff81ebfba4483f5818805dc47bbae180b35b930c3925bc60d30cbdca
+Section: 插件
+Description: Zetsu 简体中文包(RootHide)。
+Name: Zetsu 简体中文包(RootHide)
+Author: 妖刀
 
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
