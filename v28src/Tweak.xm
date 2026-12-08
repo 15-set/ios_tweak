@@ -953,11 +953,29 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
             CGPoint startOff = [startOffValue CGPointValue];
             CGFloat movedX = fabs(nowOff.x - startOff.x);
             CGFloat movedY = fabs(nowOff.y - startOff.y);
-            if (movedX > 12.0) {
+
+            /* v36: a clearly horizontal LEFT-TO-RIGHT drag is the back
+             * gesture itself. Short-video feeds (Bilibili) sit inside a
+             * nested paging scroll view: as the app's own pan reacts to the
+             * same touch, that container's contentOffset.x drifts a few
+             * points, and the old "movedX > 12 = list scroll" rule swallowed
+             * every back swipe on the video page (comments / live pages had
+             * no such drifting container, so they kept working). Let an
+             * unambiguous horizontal back through even if the nested list
+             * drifted. Truly vertical / diagonal scrolls still fail the
+             * direction gate above and are rejected as before. */
+            BOOL clearlyHorizontalBack =
+                (t.x >= kBXChangedTriggerDist && fabs(t.y) <= t.x * 0.5);
+
+            if (!clearlyHorizontalBack && movedX > 12.0) {
                 BXLog(@"skip: list scrolled horizontal movedX=%.1f movedY=%.1f", movedX, movedY);
                 objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
+            }
+            if (clearlyHorizontalBack && movedX > 12.0) {
+                BXLog(@"v36: allow back despite scroll drift movedX=%.1f movedY=%.1f",
+                      movedX, movedY);
             }
         }
     }
@@ -1107,7 +1125,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v28.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v36.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
