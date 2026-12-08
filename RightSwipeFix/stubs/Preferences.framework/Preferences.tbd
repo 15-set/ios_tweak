@@ -1,5 +1,5 @@
 --- !tapi-tbd
-tbd-version:     4
+tbd-version:     3
 targets:         [ arm64-ios, arm64e-ios ]
 install-name:    /System/Library/PrivateFrameworks/Preferences.framework/Preferences
 current-version: 0
