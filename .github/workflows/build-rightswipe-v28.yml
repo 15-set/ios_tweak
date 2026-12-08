@@ -79,7 +79,8 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v41DIAG.0.0" "v39: coexist with app edge pan" \
+            "init v42.0.0" "v42: bilibili - skip app-native-back yield" \
+            "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
@@ -107,6 +108,7 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
