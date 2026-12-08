@@ -278,6 +278,80 @@ static void BXALPatchTargetClass(void) {
     } else {
         class_addMethod(target, @selector(specifiers), specIMP, "@@:");
     }
+
+    /* v37 - ROOT CAUSE of "search shows nothing / cannot add":
+     * BottomxAppListController implements UISearchResultsUpdating ITSELF and
+     * its search bar (installed by its own viewDidLoad) calls its own
+     * -updateSearchResultsForSearchController:. Our v36 searchController hung
+     * on navigationItem was a SECOND bar that never received the text the
+     * user typed, so kBXALQueryKey stayed empty (field log: query= shown=128/128)
+     * and no row tap ever reached bxToggleApp:. Hook the target's OWN callback,
+     * read the text from THAT search bar, store it and reload. */
+    IMP searchIMP = imp_implementationWithBlock(^void(id me, UISearchController *sc) {
+        NSString *q = @"";
+        @try { q = [[[sc searchBar] text] copy] ?: @""; }
+        @catch (NSException *e) { q = @""; }
+        objc_setAssociatedObject(me, &kBXALQueryKey, q,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BXALLog([NSString stringWithFormat:@"live search query='%@'", q]);
+        @try { [me performSelector:@selector(reloadSpecifiers)]; }
+        @catch (NSException *e) { /* ignore */ }
+    });
+    Method searchM = class_getInstanceMethod(target,
+                        @selector(updateSearchResultsForSearchController:));
+    if (searchM) {
+        method_setImplementation(searchM, searchIMP);
+    } else {
+        class_addMethod(target, @selector(updateSearchResultsForSearchController:),
+                        searchIMP, "v@:@");
+    }
+
+    /* v37 - backup row tap: PSButtonCell's action wiring can be ignored by
+     * the stock controller. Intercept the table delegate callback directly,
+     * find our specifier, and toggle by its bxBundleId. */
+    IMP selIMP = imp_implementationWithBlock(^void(id me, UITableView *tv, NSIndexPath *ip) {
+        @try {
+            if ([me respondsToSelector:@selector(specifierForIndexPath:)]) {
+                PSSpecifier *sp = [me performSelector:@selector(specifierForIndexPath:)
+                                            withObject:ip];
+                NSString *bid = [sp propertyForKey:@"bxBundleId"];
+                if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+                    BXALLog([NSString stringWithFormat:@"row tap -> %@", bid]);
+                    BXALToggleBundle(me, bid);
+                    return;   /* handled: do not pass to stock impl */
+                }
+            }
+        } @catch (NSException *e) {
+            BXALLog([NSString stringWithFormat:@"row tap error %@", [e reason] ?: @"?"]);
+        }
+    });
+    Method selM = class_getInstanceMethod(target,
+                    @selector(tableView:didSelectRowAtIndexPath:));
+    if (selM) {
+        IMP origSel = method_getImplementation(selM);
+        IMP selBoth = imp_implementationWithBlock(^void(id me, UITableView *tv, NSIndexPath *ip) {
+            @try {
+                if ([me respondsToSelector:@selector(specifierForIndexPath:)]) {
+                    PSSpecifier *sp = [me performSelector:@selector(specifierForIndexPath:)
+                                                withObject:ip];
+                    NSString *bid = [sp propertyForKey:@"bxBundleId"];
+                    if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+                        BXALLog([NSString stringWithFormat:@"row tap -> %@", bid]);
+                        BXALToggleBundle(me, bid);
+                        return;
+                    }
+                }
+            } @catch (NSException *e) { /* ignore */ }
+            ((void (*)(id, SEL, id, id))origSel)(me,
+                @selector(tableView:didSelectRowAtIndexPath:), tv, ip);
+        });
+        method_setImplementation(selM, selBoth);
+        (void)selIMP;
+    } else {
+        class_addMethod(target, @selector(tableView:didSelectRowAtIndexPath:),
+                        selIMP, "v@:@@");
+    }
+
     objc_setAssociatedObject((id)target, &kBXALPatchedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BXALLog(@"patched BottomxAppListController.specifiers (own class)");
@@ -317,5 +391,5 @@ void BXALInstallAppListHook(void) {
         });
     }
 
-    BXALLog(@"[BXAppList] v36 path-A ready");
+    BXALLog(@"[BXAppList] v37 path-A ready");
 }
