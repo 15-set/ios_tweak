@@ -13,6 +13,8 @@ BXEdgeSwipeBack_FRAMEWORKS = UIKit Foundation WebKit
 BXSettingsHook_FILES = SettingsHook.xm
 BXSettingsHook_CFLAGS = -fobjc-arc -Wall -Wno-unused-function -Wno-deprecated-declarations
 BXSettingsHook_FRAMEWORKS = UIKit Foundation
-BXSettingsHook_LDFLAGS += -F$(THEOS_PROJECT_DIR)/stubs -framework Preferences
+# iOS SDK has no public Preferences.framework; resolve ObjC class symbols at
+# runtime (Preferences is already loaded in the Settings process).
+BXSettingsHook_LDFLAGS += -undefined dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
