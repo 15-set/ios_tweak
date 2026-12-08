@@ -558,13 +558,18 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     }
 }
 
-/* v29: narrowed to the real system keyboard window only.
- * v28 scanned class-name substrings ("Keyboard"/"InputView"/"TextEffects"...)
- * up to 16 superviews, which mis-fired on ordinary comment/search fields in
- * apps like Bilibili and killed global back. The system keyboard (including
- * third-party IMEs such as WeChat Input) lives in UITextEffectsWindow. Match
- * that window class exactly - no substring scan, no superview walk. */
-static BOOL BXIsKeyboardInputChain(UIView *v) {
+/* v30: keyboard yield that covers BOTH the system keyboard window and
+ * third-party IME keys (WeChat Input delete-key slide-up), without the v28
+ * over-broad substring scan that killed Bilibili global back.
+ *
+ * v29 used NSClassFromString(@"UITextEffectsWindow") + isKindOfClass, but that
+ * private class often resolves to nil inside the host app process, so the
+ * check never fired (field log: zero "skip keyboard" lines). Compare the
+ * object's actual class name instead - reliable for private classes.
+ *
+ * No substring matching, no UITextField/UITextView check (those are ordinary
+ * inputs - matching them is exactly what broke Bilibili). */
+static BOOL BXIsKeyboardWindow(UIView *v) {
     UIWindow *w = nil;
     if ([v isKindOfClass:[UIWindow class]]) {
         w = (UIWindow *)v;
@@ -572,8 +577,25 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
         w = [v window];
     }
     if (!w) return NO;
-    Class keyboardWindowClass = NSClassFromString(@"UITextEffectsWindow");
-    return keyboardWindowClass != nil && [w isKindOfClass:keyboardWindowClass];
+    NSString *wn = NSStringFromClass([w class]);
+    return [wn isEqualToString:@"UITextEffectsWindow"] ||
+           [wn isEqualToString:@"UIRemoteKeyboardWindow"] ||
+           [wn isEqualToString:@"UIKeyboardWindow"];
+}
+
+static BOOL BXIsKeyboardInputChain(UIView *v) {
+    if (!v) return NO;
+    /* 1) keyboard / remote-keyboard window (exact class name of the object) */
+    if (BXIsKeyboardWindow(v)) return YES;
+    /* 2) third-party IME keys live inside UIInputView subclasses. Class
+     *    hierarchy check on the touch view, only 6 levels up - never a
+     *    substring scan, never a plain text field/text view. */
+    Class inputViewClass = [UIInputView class];
+    int depth = 0;
+    for (UIView *x = v; x && depth++ < 6; x = [x superview]) {
+        if (inputViewClass && [x isKindOfClass:inputViewClass]) return YES;
+    }
+    return NO;
 }
 
 /*
@@ -676,12 +698,20 @@ static Class BXDelegateClass(void) {
                 if (width < 40) return NO;
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
 
-                /* v29: the pan lives on the window itself. Check the window
-                 * class directly - no hitTest, no superview walk, so ordinary
-                 * text fields never block the back gesture. */
+                /* v30: check BOTH the pan's window and the exact touch point.
+                 * The keyboard window check catches swipes starting on the
+                 * keyboard; the hit view check catches third-party IME keys
+                 * whose views are UIInputView subclasses. Ordinary comment /
+                 * search text views are NOT matched (Bilibili stays working). */
                 if (BXIsKeyboardInputChain(view)) {
                     BXLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([view class]));
+                    return NO;
+                }
+                UIView *kbHit = BXHitViewAtPoint(view, p);
+                if (kbHit && kbHit != view && BXIsKeyboardInputChain(kbHit)) {
+                    BXLog(@"shouldBegin skip keyboard/input chain class=%@",
+                          NSStringFromClass([kbHit class]));
                     return NO;
                 }
 
