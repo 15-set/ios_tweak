@@ -90,7 +90,7 @@ jobs:
             "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic" \
             "skip: list scrolled horizontal" \
             "[BXAppList] v35 path-A ready" "bxToggleApp:" "LSApplicationWorkspace" \
-            "searchBar.placeholder" "UserBlocklist" "UserWhitelist"; do
+            "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist"; do
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
 
