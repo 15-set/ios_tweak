@@ -52,6 +52,10 @@ static const CGFloat kBXChangedTriggerDist = 36.0;
 static const NSTimeInterval kBXPopDuration = 0.08;
 
 static CFAbsoluteTime sLastFire = 0;
+/* v26: with global accepting BOTH directions again, the edge pan and the
+ * global pan both see the same physical left-swipe near the right edge.
+ * Remember which pan fired so the other cannot add a second back level. */
+static UIPanGestureRecognizer *sLastFirePan = nil;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
@@ -913,19 +917,20 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    /* v25: restore the v19 direction logic EXACTLY.
-     * Global = left-to-right only (t.x >= gate); edge = right-to-left.
-     * v22's two-way global acceptance made one physical swipe fire three
-     * backs in a row (log 11:24:54, three dir=left pops) and felt "too fast".
-     * List scrolling is still rejected by the contentOffset check below. */
+    /* v26: GLOBAL accepts BOTH horizontal directions. Field log swipeback-22
+     * proved the user swipes LEFT in Bilibili (tx=-232/-206) and RIGHT in
+     * Settings (tx=43); v19/v20/v21/v25 single-direction logic threw every
+     * left swipe away, so global back never worked in those apps. Edge mode
+     * stays right-edge -> left. List scrolling is still rejected below, and
+     * the dual-pan guard in the fire path keeps one physical swipe = one back. */
     BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
+    BOOL dirOK = isGlobal ? (fabs(t.x) >= kBXTriggerDistance * 0.55)
                           : (t.x <= -kBXTriggerDistance * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         enough = dirOK && (fabs(t.x) >= kBXChangedTriggerDist);
     } else {
-        BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+        BOOL fastEnough = isGlobal ? (fabs(v.x) >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
         enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
     }
 
@@ -999,16 +1004,23 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         }
     }
 
-    /* v25: v19 cooldown only. The dual-pan suppression (v23/24) is removed:
-     * with v19's single-direction rule edge and global pans are mutually
-     * exclusive by direction, so they cannot double-fire; the extra window
-     * only swallowed genuine quick follow-up swipes. */
+    /* v26: global accepts both directions, so near the right edge a single
+     * left-swipe can be seen by BOTH the edge pan and the global pan. Suppress
+     * the second pan for a short window so one physical swipe = one back.
+     * The short kBXBackCooldown still governs genuine follow-up swipes. */
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sLastFirePan && pan != sLastFirePan && now - sLastFire < 0.30) {
+        BXLog(@"dual-pan ignore other pan dt=%.2f mode=%ld", now - sLastFire, (long)mode);
+        objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     if (now - sLastFire < kBXBackCooldown) {
         BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
         return;
     }
     sLastFire = now;
+    sLastFirePan = pan;
 
     /* Decide once: mark consumed before performing so no later callback of
      * this same gesture can add a second level. */
@@ -1110,7 +1122,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v25.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v26.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
