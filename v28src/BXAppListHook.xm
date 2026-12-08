@@ -32,6 +32,7 @@ static const char kBXALQueryKey    = 'q';
 static const char kBXALSearchKey   = 'c';
 static const char kBXALUpdaterKey  = 'u';
 static const char kBXALReadyKey    = 'r';
+static const char kBXALPatchedKey  = 't';
 
 /* ---------- logging (same file the gesture tweak writes) ---------- */
 static void BXALLog(NSString *msg) {
@@ -207,28 +208,23 @@ static NSArray *BXALBuildSpecs(id ctrl) {
 static void BXALPrepare(id ctrl) {
     if (objc_getAssociatedObject(ctrl, &kBXALReadyKey)) return;
 
-    /* action method for every app row */
-    IMP toggleIMP = imp_implementationWithBlock(^void(id me, PSSpecifier *sp) {
-        NSString *bid = [sp propertyForKey:@"bxBundleId"];
-        BXALToggleBundle(me, bid);
-    });
-    class_addMethod([ctrl class], sel_registerName("bxToggleApp:"), toggleIMP, "v@:@");
-
-    /* live search bar */
+    /* live search bar (only if the controller is a real UIViewController) */
     @try {
-        UISearchController *sc = [[UISearchController alloc] initWithSearchResultsController:nil];
-        sc.obscuresBackgroundDuringPresentation = NO;
-        sc.searchBar.placeholder = @"搜索 App 名称或 Bundle ID";
-        BXALSearchUpdater *up = [[BXALSearchUpdater alloc] init];
-        up.target = ctrl;
-        sc.searchResultsUpdater = up;
-        objc_setAssociatedObject(ctrl, &kBXALUpdaterKey, up,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(ctrl, &kBXALSearchKey, sc,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIViewController *vc = (UIViewController *)ctrl;
-        vc.navigationItem.searchController = sc;
-        vc.definesPresentationContext = YES;
+        if ([ctrl isKindOfClass:[UIViewController class]]) {
+            UISearchController *sc = [[UISearchController alloc] initWithSearchResultsController:nil];
+            sc.obscuresBackgroundDuringPresentation = NO;
+            sc.searchBar.placeholder = @"搜索 App 名称或 Bundle ID";
+            BXALSearchUpdater *up = [[BXALSearchUpdater alloc] init];
+            up.target = ctrl;
+            sc.searchResultsUpdater = up;
+            objc_setAssociatedObject(ctrl, &kBXALUpdaterKey, up,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(ctrl, &kBXALSearchKey, sc,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIViewController *vc = (UIViewController *)ctrl;
+            vc.navigationItem.searchController = sc;
+            vc.definesPresentationContext = YES;
+        }
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"searchbar error %@", [e reason] ?: @"?"]);
     }
@@ -237,7 +233,57 @@ static void BXALPrepare(id ctrl) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-/* ---------- hook PSListController.specifiers ---------- */
+/*
+ * v36 - ROOT CAUSE of "cannot add cracked Bilibili to list":
+ * The v35 hook replaced -specifiers on the PARENT class PSListController.
+ * But BottomxAppListController implements -specifiers itself (it conforms to
+ * UISearchResultsUpdating and builds its own list), so Objective-C dispatch
+ * never reaches our parent implementation. Field evidence: the log showed
+ * "[BXAppList] v35 path-A ready" but NOT A SINGLE "specs key=..." line after
+ * opening the App List page.
+ *
+ * Fix: install our implementation DIRECTLY on BottomxAppListController. The
+ * class lives inside Bottom-xPrefs.bundle, which is loaded lazily, so we
+ * (a) poll until the class appears, and (b) also patch from inside the
+ * PSListController.specifiers hook as a fallback. The patch is idempotent.
+ */
+static NSArray *BXALOurSpecifiers(id me) {
+    @try {
+        BXALPrepare(me);
+        return BXALBuildSpecs(me) ?: @[];
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"our specifiers error %@", [e reason] ?: @"?"]);
+    }
+    return @[];
+}
+
+static void BXALPatchTargetClass(void) {
+    Class target = objc_getClass("BottomxAppListController");
+    if (!target) return;
+    if (objc_getAssociatedObject((id)target, &kBXALPatchedKey)) return;
+
+    /* toggle action must be on the class (specifiers are built with target:me) */
+    IMP toggleIMP = imp_implementationWithBlock(^void(id me, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"];
+        BXALToggleBundle(me, bid);
+    });
+    class_addMethod(target, sel_registerName("bxToggleApp:"), toggleIMP, "v@:@");
+
+    IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
+        return BXALOurSpecifiers(me);
+    });
+    Method sm = class_getInstanceMethod(target, @selector(specifiers));
+    if (sm) {
+        method_setImplementation(sm, specIMP);   /* override the class's OWN impl */
+    } else {
+        class_addMethod(target, @selector(specifiers), specIMP, "@@:");
+    }
+    objc_setAssociatedObject((id)target, &kBXALPatchedKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BXALLog(@"patched BottomxAppListController.specifiers (own class)");
+}
+
+/* ---------- hook PSListController.specifiers (fallback + trigger) ---------- */
 void BXALInstallAppListHook(void) {
     static BOOL installed = NO;
     if (installed) return;
@@ -247,11 +293,12 @@ void BXALInstallAppListHook(void) {
     if (!m) { BXALLog(@"specifiers method missing"); return; }
     IMP orig = method_getImplementation(m);
     IMP imp = imp_implementationWithBlock(^NSArray *(id me) {
+        /* the target bundle may have just loaded - patch it on first contact */
+        BXALPatchTargetClass();
         @try {
             Class target = objc_getClass("BottomxAppListController");
             if (target && [me isKindOfClass:target]) {
-                BXALPrepare(me);
-                return BXALBuildSpecs(me);
+                return BXALOurSpecifiers(me);
             }
         } @catch (NSException *e) {
             BXALLog([NSString stringWithFormat:@"spec hook error %@", [e reason] ?: @"?"]);
@@ -260,5 +307,15 @@ void BXALInstallAppListHook(void) {
     });
     method_setImplementation(m, imp);
     installed = YES;
-    BXALLog(@"[BXAppList] v35 path-A ready");
+
+    /* The bundle is lazy: poll so we patch the class as soon as it registers,
+     * even before Preferences calls specifiers on it. */
+    for (int i = 0; i < 30; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BXALPatchTargetClass();
+        });
+    }
+
+    BXALLog(@"[BXAppList] v36 path-A ready");
 }
