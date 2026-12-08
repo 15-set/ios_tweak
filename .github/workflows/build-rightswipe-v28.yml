@@ -79,9 +79,7 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v38.0.0" \
-            "v38: disabled stock interactivePopGestureRecognizer for global swipe" \
-            "v38: restored stock interactivePopGestureRecognizer" \
+            "init v39.0.0" "v39: coexist with app edge pan" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
             "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
@@ -104,7 +102,9 @@ jobs:
                    "NSClassFromString" \
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
-                   "page mode=" "init v27.0.0"; do
+                   "page mode=" "init v27.0.0" \
+                   "disabled stock interactivePopGestureRecognizer" \
+                   "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
           done
           echo "校验通过"
