@@ -79,7 +79,7 @@ jobs:
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -m1 -q '@rpath/BXEdgeSwipeBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
-          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" "yield: app native back pan" "shouldBegin skip keyboard/input chain" "messages: suppress gesture" "init v24.0.0" "recognize mode=" " dir=" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition" "BottomxAppListController" "UserWhitelist" "UserBlocklist" "BXManualIDPrompt" "bxPromptAdd:" "specs built key=" "dual-pan ignore" "auto-add hook installed" "BXManualBundleIDInput" "auto add from input" "page mode=" "hook installed on BottomxAppListController" "skip: list scrolled moved="; do
+          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" "yield: app native back pan" "shouldBegin skip keyboard/input chain" "messages: suppress gesture" "init v25.0.0" "recognize mode=" " dir=" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition" "BottomxAppListController" "UserWhitelist" "UserBlocklist" "BXManualIDPrompt" "bxPromptAdd:" "specs built key=" "auto-add hook installed" "BXManualBundleIDInput" "auto add from input" "page mode=" "hook installed on BottomxAppListController" "skip: list scrolled moved="; do
             grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
@@ -96,7 +96,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add BXEdgeSwipeBack.dylib
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v24 dylib"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v25 dylib"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v2
           echo "已上传 BXEdgeSwipeBack.dylib"
 
