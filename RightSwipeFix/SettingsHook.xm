@@ -1,19 +1,21 @@
 /*
- * BXSettingsHook v21
+ * BXSettingsHook v22
  *
  * Compiled INTO BXEdgeSwipeBack.dylib (no separate injection filter).
  * Replaces BottomxAppListController's specifiers with a manual Bundle ID
- * editor: input field + Add button + only the IDs the user added.
+ * editor: a clearly labelled "add" button + only the IDs the user added.
  *
- * Why merged: the separate dylib was not reliably injected into Preferences.
- * The main gesture dylib is always loaded, so the hook is installed from there
- * with a short poll until the Settings preference bundle registers the class.
+ * v22: the previous PSEditTextCell did not give a usable add flow in the
+ * Settings app (user saw an input/search-looking row but no way to commit).
+ * It is replaced by a button that opens an alert with a text field and an
+ * explicit "add" action. Also fixes white/black list detection: reading
+ * controller.specifier.userInfo returned nil here, so everything went into
+ * the whitelist; fall back to the specifier name and controller title.
  */
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
-#include <dlfcn.h>
 
 static NSString *const kBXSetDomain = @"com.colorblack.bottomx";
 
@@ -76,13 +78,42 @@ static void BXWriteIDs(NSString *key, NSArray *ids) {
     BXSettingsSaveDomain(dict);
 }
 
+static NSString *BXModeFromString(id value) {
+    if (![value isKindOfClass:[NSString class]]) return nil;
+    NSString *s = (NSString *)value;
+    if ([s rangeOfString:@"black"].location != NSNotFound ||
+        [s rangeOfString:@"\u9ed1\u540d\u5355"].location != NSNotFound) {
+        return @"blocklist";
+    }
+    if ([s rangeOfString:@"white"].location != NSNotFound ||
+        [s rangeOfString:@"\u767d\u540d\u5355"].location != NSNotFound) {
+        return @"whitelist";
+    }
+    return nil;
+}
+
+/* Which list is this page editing? v22: userInfo was nil in the field, so
+ * also try the link specifier's name and the controller title. */
 static NSString *BXKeyForController(id controller) {
     NSString *mode = nil;
+    NSString *source = @"none";
     @try {
         PSSpecifier *sp = [controller performSelector:@selector(specifier)];
-        mode = [[sp performSelector:@selector(userInfo)] objectForKey:@"mode"];
+        mode = BXModeFromString([[sp performSelector:@selector(userInfo)] objectForKey:@"mode"]);
+        if (mode) {
+            source = @"userInfo";
+        } else {
+            mode = BXModeFromString([sp performSelector:@selector(name)]);
+            if (mode) source = @"specName";
+        }
     } @catch (NSException *e) { /* ignore */ }
-    BXSettingsLog([NSString stringWithFormat:@"page mode=%@", mode ?: @"(nil)"]);
+    if (!mode) {
+        @try {
+            mode = BXModeFromString([controller performSelector:@selector(title)]);
+            if (mode) source = @"title";
+        } @catch (NSException *e) { /* ignore */ }
+    }
+    BXSettingsLog([NSString stringWithFormat:@"page mode=%@ from=%@", mode ?: @"(nil)", source]);
     return [mode isEqualToString:@"blocklist"] ? @"UserBlocklist" : @"UserWhitelist";
 }
 
@@ -90,28 +121,14 @@ static NSArray *BXSettingsSpecs(id controller) {
     NSString *key = BXKeyForController(controller);
     NSMutableArray *specs = [NSMutableArray array];
 
-    PSSpecifier *group1 = [PSSpecifier groupSpecifierWithName:@"手动添加 Bundle ID"];
-    [group1 setProperty:@"输入 App 的 Bundle ID（例如 com.tencent.xin），点“添加到名单”后生效。这里只显示你手动加入的 ID，不列出系统已安装 App。"
+    PSSpecifier *group1 = [PSSpecifier groupSpecifierWithName:@"\u624b\u52a8\u6dfb\u52a0 Bundle ID"];
+    [group1 setProperty:@"\u70b9\u201c\u6dfb\u52a0 Bundle ID\u201d\uff0c\u8f93\u5165 App \u7684 Bundle ID \u540e\u70b9\u201c\u6dfb\u52a0\u201d\u3002\u8fd9\u91cc\u53ea\u663e\u793a\u4f60\u624b\u52a8\u52a0\u5165\u7684 ID\u3002"
                  forKey:@"footerText"];
     [specs addObject:group1];
 
-    SEL setSel = @selector(setPreferenceValue:specifier:);
-    SEL getSel = @selector(readPreferenceValue:);
-    PSSpecifier *input = [PSSpecifier preferenceSpecifierNamed:@"Bundle ID"
-                                                       target:controller
-                                                          set:setSel
-                                                          get:getSel
-                                                       detail:nil
-                                                         cell:PSEditTextCell
-                                                         edit:nil];
-    [input setProperty:@"BXManualBundleIDInput" forKey:@"key"];
-    [input setProperty:kBXSetDomain forKey:@"defaults"];
-    [input setProperty:@"" forKey:@"default"];
-    [input setProperty:@"例如 com.tencent.xin" forKey:@"placeholder"];
-    [specs addObject:input];
-
-    SEL addSel = NSSelectorFromString(@"bxAddManualID:");
-    PSSpecifier *add = [PSSpecifier preferenceSpecifierNamed:@"添加到名单"
+    /* v22: explicit button instead of an ambiguous edit/search-looking cell. */
+    SEL addSel = NSSelectorFromString(@"bxPromptAdd:");
+    PSSpecifier *add = [PSSpecifier preferenceSpecifierNamed:@"\u6dfb\u52a0 Bundle ID"
                                                      target:controller
                                                         set:NULL
                                                         get:NULL
@@ -123,8 +140,10 @@ static NSArray *BXSettingsSpecs(id controller) {
 
     NSArray *ids = BXReadIDs(key);
     PSSpecifier *group2 = [PSSpecifier groupSpecifierWithName:
-                           [NSString stringWithFormat:@"已加入的 Bundle ID（%lu）", (unsigned long)ids.count]];
-    [group2 setProperty:@"轻点下面的条目即可移除。" forKey:@"footerText"];
+                           [NSString stringWithFormat:@"\u5df2\u52a0\u5165\u7684 Bundle ID\uff08%lu\uff09",
+                                                      (unsigned long)ids.count]];
+    [group2 setProperty:@"\u8f7b\u70b9\u4e0b\u9762\u7684\u6761\u76ee\u5373\u53ef\u79fb\u9664\u3002"
+                 forKey:@"footerText"];
     [specs addObject:group2];
 
     SEL removeSel = NSSelectorFromString(@"bxRemoveBundle:");
@@ -144,10 +163,7 @@ static NSArray *BXSettingsSpecs(id controller) {
     return specs;
 }
 
-static void BXAddManualID(id controller, PSSpecifier *unused) {
-    (void)unused;
-    NSString *key = BXKeyForController(controller);
-    NSString *bid = BXSettingsDomain()[@"BXManualBundleIDInput"];
+static void BXAddManualID(NSString *key, NSString *bid, id controller) {
     bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (bid.length == 0) {
         BXSettingsLog(@"add: empty input");
@@ -163,15 +179,42 @@ static void BXAddManualID(id controller, PSSpecifier *unused) {
     NSMutableArray *ids = BXReadIDs(key);
     if (![ids containsObject:bid]) [ids addObject:bid];
     BXWriteIDs(key, ids);
-
-    NSMutableDictionary *dict = BXSettingsDomain();
-    [dict removeObjectForKey:@"BXManualBundleIDInput"];
-    BXSettingsSaveDomain(dict);
-
     BXSettingsLog([NSString stringWithFormat:@"add %@ to %@", bid, key]);
     if ([controller respondsToSelector:@selector(reloadSpecifiers)]) {
         [controller performSelector:@selector(reloadSpecifiers)];
     }
+}
+
+/* v22: explicit alert-based add flow. BXManualIDPrompt is an ASCII marker
+ * kept in the binary so CI can verify this code was compiled in. */
+static void BXPromptAdd(id controller, PSSpecifier *unused) {
+    (void)unused;
+    NSString *key = BXKeyForController(controller);
+    BXSettingsLog(@"BXManualIDPrompt open");
+    NSString *title = @"\u6dfb\u52a0 Bundle ID";
+    NSString *message = @"\u8f93\u5165 App \u7684 Bundle ID\uff08\u4f8b\u5982 com.tencent.xin\uff09\uff0c\u70b9\u201c\u6dfb\u52a0\u201d\u4fdd\u5b58\u3002";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"com.tencent.xin";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.keyboardType = UIKeyboardTypeASCIICapable;
+        tf.returnKeyType = UIReturnKeyDone;
+    }];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"\u53d6\u6d88"
+                                                     style:UIAlertActionStyleCancel
+                                                   handler:nil];
+    UIAlertAction *confirm = [UIAlertAction actionWithTitle:@"\u6dfb\u52a0"
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *action) {
+        NSString *bid = [[ac.textFields firstObject] text] ?: @"";
+        BXAddManualID(key, bid, controller);
+    }];
+    [ac addAction:cancel];
+    [ac addAction:confirm];
+    [controller presentViewController:ac animated:YES completion:nil];
 }
 
 static void BXRemoveBundle(id controller, PSSpecifier *spec) {
@@ -196,10 +239,10 @@ BOOL BXInstallSettingsHook(void) {
     Method specMethod = class_getInstanceMethod(c, @selector(specifiers));
     if (!specMethod) return NO;
 
-    IMP addIMP = imp_implementationWithBlock(^void(id me, id spec) {
-        BXAddManualID(me, spec);
+    IMP promptIMP = imp_implementationWithBlock(^void(id me, id spec) {
+        BXPromptAdd(me, spec);
     });
-    class_addMethod(c, NSSelectorFromString(@"bxAddManualID:"), addIMP, "v@:@");
+    class_addMethod(c, NSSelectorFromString(@"bxPromptAdd:"), promptIMP, "v@:@");
 
     IMP removeIMP = imp_implementationWithBlock(^void(id me, id spec) {
         BXRemoveBundle(me, spec);
@@ -212,6 +255,6 @@ BOOL BXInstallSettingsHook(void) {
     method_setImplementation(specMethod, specsIMP);
 
     installed = YES;
-    BXSettingsLog(@"hook installed on BottomxAppListController");
+    BXSettingsLog(@"hook installed on BottomxAppListController v22");
     return YES;
 }
