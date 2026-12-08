@@ -180,6 +180,30 @@ Name: Hello Snapper3
 Author: zqbb
 SileoDepiction: https://rootless.002599.xyz/web/com.zqbb.savephotos
 
+Package: ws.hbang.newterm33
+Architecture: iphoneos-arm64e
+Version: 3.0~beta1-2048
+Maintainer: HASHBANG Productions <support@hbang.ws>
+Installed-Size: 25736
+Depends: firmware (>= 14.0), zsh | bash | fish, coreutils, ncurses, system-cmds
+Recommends: gettext-localizations, iterm2-shell-integration, zsh-autosuggestions, zsh-syntax-highlighting
+Conflicts: ws.hbang.newterm, ws.hbang.newterm2
+Replaces: ws.hbang.newterm, ws.hbang.newterm2
+Filename: debs/ws.hbang.newterm33_3.0_beta1-2048_iphoneos-arm64e.deb
+Size: 5349780
+MD5sum: 1b890ef1936244d36b12c05c45432811
+SHA1: 29fa9002676693bef22abf6efa3803a493d42fb1
+SHA256: 7098c14d522364d61bccab347aa600b32cdbafbeb10197d2753fa729a078be62
+SHA512: 7189b85b20ea790f0a13fbb60d972f3fd26ed0571a3f3d535b71746b91259931774d40346e51b5f85fdc29e58f7464dbe0f42a714377eab00cfa10abc96c853f
+Section: Tweaks
+Description: Powerful terminal app for iOS
+Tag: compatible_min::ios14.0
+Name: NewTerm 3 Beta汉化版
+Author: HASHBANG Productions <support@hbang.ws>
+Icon: https://img.chariz.cloud/icon/newterm-beta/icon@3x.png
+Depiction: https://chariz.com/get/newterm-beta
+Support: https://hashbang.productions/support/
+
 Package: zetsu
 Architecture: iphoneos-arm64
 Version: 1.6
