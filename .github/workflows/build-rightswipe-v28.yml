@@ -1,0 +1,120 @@
+name: build-rightswipe-v28
+
+on:
+  push:
+    branches: [rightswipe-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: v28src
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
+
+      - name: 安装 theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          unset THEOS_PACKAGE_SCHEME
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包并校验 dylib
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          unset THEOS_PACKAGE_SCHEME
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'BXEdgeSwipeBack.dylib' | head -1)
+          echo "dylib=$DL"
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          install_name_tool -id '@rpath/BXEdgeSwipeBack.dylib' "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          ldid -S "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit' && { echo "FATAL: 依赖越狱路径"; exit 1; } || true
+
+          echo "=== 必须存在：键盘让位 + v19 返回语义 ==="
+          for s in \
+            "shouldBegin skip keyboard/input chain" \
+            "init v28.0.0" \
+            "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
+            "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
+            "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
+            "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" \
+            "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" \
+            "yield: app native back pan" "recognize mode=" "cooldown ignore" \
+            "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" \
+            "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic"; do
+            grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+
+          echo "=== 必须不存在：v20-v27 的额外改动 ==="
+          for s in "messages: suppress gesture" "BXManualBundleIDInput" \
+                   "auto add from input" "hook installed on BottomxAppListController" \
+                   "page mode=" "init v27.0.0"; do
+            if grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
+          done
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" "$RUNNER_TEMP/art/BXEdgeSwipeBack.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add BXEdgeSwipeBack.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v28 dylib (v19 + keyboard yield)"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v28
+          echo "已上传 v28 BXEdgeSwipeBack.dylib"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bxedgeswipeback-v28
+          path: ${{ runner.temp }}/BXEdgeSwipeBack.dylib
+          if-no-files-found: error
