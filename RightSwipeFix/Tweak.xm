@@ -207,36 +207,62 @@ static id BXTopViewController(void) {
     return vc;
 }
 
-static void BXWKWebGoBack(UIView *view, NSInteger depth) {
-    if (!view || depth > 12) return;
+static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
+    if (!view || depth > 12) return NO;
     if ([view isKindOfClass:[WKWebView class]]) {
         WKWebView *web = (WKWebView *)view;
         if ([web canGoBack]) {
             [web goBack];
-            return;
+            return YES;
         }
     }
-    for (UIView *sub in [view subviews]) BXWKWebGoBack(sub, depth + 1);
+    for (UIView *sub in [view subviews]) {
+        if (BXWKWebGoBack(sub, depth + 1)) return YES;
+    }
+    return NO;
 }
 
-static void BXFallbackBack(void) {
+/*
+ * One gesture = exactly one level back, matching a real home-indicator tap:
+ *   pop one nav level -> dismiss one presented VC -> webview back one page
+ *   -> already at root: go home.
+ * No delayed "did the page move?" probe: that probe mis-reads the in-flight
+ * pop animation and fires a second back, which is what skipped levels.
+ */
+static void BXPerformBack(void) {
     UIWindow *window = BXKeyWindow();
     id top = BXTopViewController();
 
     UINavigationController *nav = BXFindNav(top, 0);
-    if (nav) {
+    if (nav && nav.viewControllers.count > 1) {
         [nav popViewControllerAnimated:YES];
-        BXLog(@"fallback pop %@", NSStringFromClass([[nav topViewController] class]));
+        BXLog(@"back: nav pop one level -> %@", NSStringFromClass([[nav topViewController] class]));
         return;
     }
 
-    if ([top isKindOfClass:[UIViewController class]] && [top presentedViewController]) {
+    if ([top isKindOfClass:[UIViewController class]] && [top presentingViewController]) {
         [(UIViewController *)top dismissViewControllerAnimated:YES completion:nil];
-        BXLog(@"fallback dismiss %@", NSStringFromClass([top class]));
+        BXLog(@"back: dismiss one presented VC");
         return;
     }
 
-    BXWKWebGoBack(window, 0);
+    if (BXWKWebGoBack(window, 0)) {
+        BXLog(@"back: webview go back one page");
+        return;
+    }
+
+    /* At the top level: go home, same as a home-indicator swipe up. */
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL suspendSel = NSSelectorFromString(@"suspend");
+    if (app && [app respondsToSelector:suspendSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [app performSelector:suspendSel];
+#pragma clang diagnostic pop
+        BXLog(@"back: at root, go home");
+    } else {
+        BXLog(@"back: at root, no home selector available");
+    }
 }
 
 /* ---------------- delegate ---------------- */
@@ -364,21 +390,12 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
 
     /*
-     * Call the white-bar action exactly once and nothing else.
-     * Any extra "did the page move?" check fires while the pop animation is
-     * still in flight, so the snapshot looks unchanged and we pop a second
-     * time. That is what made the gesture jump several levels at once.
-     * BXRouter +routeTap is the same code path as a real home-indicator tap,
-     * so it already walks back one level at a time.
+     * BXRouter +routeTap was proven to be a no-op in the field (log showed
+     * every recognize dispatching routeTap yet no page change) because it
+     * needs a tapID context. Do the real one-level back directly instead.
      */
-    Class router = objc_getClass("BXRouter");
-    if (router && [router respondsToSelector:@selector(routeTap)]) {
-        BXLog(@"dispatch routeTap (single step)");
-        ((void (*)(id, SEL))objc_msgSend)((id)router, @selector(routeTap));
-    } else {
-        BXLog(@"BXRouter missing, dispatch one-step fallback");
-        BXFallbackBack();
-    }
+    BXLog(@"perform one-step back");
+    BXPerformBack();
 }
 
 static void BXAddActionMethod(void) {
