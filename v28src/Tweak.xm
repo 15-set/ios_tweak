@@ -714,6 +714,7 @@ static Class BXDelegateClass(void) {
                 if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
                 NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
                 NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
+                BXLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
                 BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
                 if (!enabled) return NO;
 
@@ -890,6 +891,15 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     UIGestureRecognizerState st = pan.state;
     if (st != UIGestureRecognizerStateChanged && st != UIGestureRecognizerStateEnded) return;
 
+    /* v37: unconditional entry trace. v36's log had shouldBegin but no
+     * Changed/Ended line at all on the short-video page, so we could not tell
+     * whether the pan was cancelled by a competing recognizer or rejected by
+     * the direction gate. This line makes that visible. */
+    NSNumber *_dbgMode = objc_getAssociatedObject(pan, &kBXModeKey);
+    CGPoint _dbgT = [pan translationInView:[pan view]];
+    BXLog(@"v37: pan in mode=%ld st=%ld tx=%.1f ty=%.1f",
+          (long)(_dbgMode ? [_dbgMode integerValue] : -1), (long)st, _dbgT.x, _dbgT.y);
+
     /* Already made a decision for this gesture (fired a back or skipped a
      * scroll) - ignore every later Changed/Ended callback from the same swipe. */
     if (objc_getAssociatedObject(pan, &kBXConsumedKey)) return;
@@ -946,6 +956,18 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * is already rejected by the horizontal-dominance gate above, so ignoring
      * dy here loses no protection. */
     if (isGlobal) {
+        /* v37 - root cause of "Bilibili short-video global back still dead":
+         * contentOffset drift is NOT a reliable scroll signal on a full-screen
+         * video feed. The feed sits in a nested paging scroll view whose
+         * contentOffset.x shifts a few points whenever the app's own pan
+         * reacts to the SAME left-to-right touch. Every v19..v36 variant of
+         * this check (|dx|+|dy|>6, movedX>12, v36's clearlyHorizontalBack)
+         * swallowed those swipes on the video page while comments/live pages
+         * kept working. Pure vertical scrolling is already rejected by the
+         * horizontal+dirOK gate above (t.x must be >= 28 and horizontal), so
+         * this contentOffset check adds no protection - only regressions.
+         * Keep the observation in the log, but never consume a global swipe
+         * because of it. Edge mode is untouched (no app pan there). */
         UIScrollView *sv = objc_getAssociatedObject(pan, &kBXScrollViewKey);
         NSValue *startOffValue = objc_getAssociatedObject(pan, &kBXStartOffsetKey);
         if (sv && startOffValue) {
@@ -953,29 +975,9 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
             CGPoint startOff = [startOffValue CGPointValue];
             CGFloat movedX = fabs(nowOff.x - startOff.x);
             CGFloat movedY = fabs(nowOff.y - startOff.y);
-
-            /* v36: a clearly horizontal LEFT-TO-RIGHT drag is the back
-             * gesture itself. Short-video feeds (Bilibili) sit inside a
-             * nested paging scroll view: as the app's own pan reacts to the
-             * same touch, that container's contentOffset.x drifts a few
-             * points, and the old "movedX > 12 = list scroll" rule swallowed
-             * every back swipe on the video page (comments / live pages had
-             * no such drifting container, so they kept working). Let an
-             * unambiguous horizontal back through even if the nested list
-             * drifted. Truly vertical / diagonal scrolls still fail the
-             * direction gate above and are rejected as before. */
-            BOOL clearlyHorizontalBack =
-                (t.x >= kBXChangedTriggerDist && fabs(t.y) <= t.x * 0.5);
-
-            if (!clearlyHorizontalBack && movedX > 12.0) {
-                BXLog(@"skip: list scrolled horizontal movedX=%.1f movedY=%.1f", movedX, movedY);
-                objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                return;
-            }
-            if (clearlyHorizontalBack && movedX > 12.0) {
-                BXLog(@"v36: allow back despite scroll drift movedX=%.1f movedY=%.1f",
-                      movedX, movedY);
+            if (movedX > 12.0 || movedY > 12.0) {
+                BXLog(@"v37: ignore list drift for global back movedX=%.1f movedY=%.1f tx=%.1f",
+                      movedX, movedY, t.x);
             }
         }
     }
@@ -1125,7 +1127,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v36.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v37.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
