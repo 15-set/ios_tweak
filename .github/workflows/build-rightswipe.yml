@@ -79,7 +79,7 @@ jobs:
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -m1 -q '@rpath/BXEdgeSwipeBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
-          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "shouldRequireFailureOfGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: skip, system transition already in flight" "back: nav pop one level (quick animation)" "back: at root, global stop (no go-home)" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition"; do
+          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "shouldRequireFailureOfGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: skip, system transition already in flight" "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition"; do
             grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
