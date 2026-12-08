@@ -283,6 +283,26 @@ Author: EliasSfeir, King
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
 
+Package: byg.iosios.net.noredirects
+Architecture: iphoneos-arm64
+Version: 2.1
+Maintainer: 搬运工
+Installed-Size: 832
+Depends: firmware (>= 14.0), mobilesubstrate, preferenceloader, com.opa334.altlist, com.opa334.libsandy
+Conflicts: com.82flex.noredirect
+Filename: debs/byg.iosios.net.noredirects_2.1_iphoneos-arm64.deb
+Size: 143188
+MD5sum: 80694af5a5e9beb04af793f717d35f43
+SHA1: 8b70b47dbc5e25c33fd8fbef01735df1502f046d
+SHA256: d9417d395154b6b9e9032001b986ebda574df0208889e3412b499d1c6b876ddb
+SHA512: 9ede633221567e45614019fd1de2d5a5fdd3a448db210185aaff434271ca513612c1535f59d4c28daa5b2254cffcf0e37cae591754031c8c13fbb401b8abead5
+Section: 插件
+Description: 阻止指定的应用重定向到 App Store、Safari 或其他应用。意思就是防止打开这个软件弹出了广告突然让你去下载另一个应用，或者打开浏览器链接，一款还不错的小插件，需要的用户可以试试！
+Name: NoRedirect禁止跳转
+Author: Lessica
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
+
 Package: cn.zqbb.fix120hz
 Architecture: iphoneos-arm64e
 Version: 3.3.3-6
