@@ -33,9 +33,11 @@ static const NSInteger kBXModeEdge   = 1;
 static const NSInteger kBXModeGlobal = 2;
 
 /* Fixed tuning: no sliders needed. */
-static const CGFloat kBXEdgeBand       = 56.0;
-static const CGFloat kBXTriggerDistance = 52.0;
-static const CGFloat kBXVelocityGate   = 220.0;
+static const CGFloat kBXEdgeBand        = 56.0;
+static const CGFloat kBXEdgeTriggerDist = 52.0;  /* right-edge swipe: keep original feel */
+static const CGFloat kBXTriggerDistance = 90.0;  /* global swipe: deliberately long, so a slight
+                                                    diagonal while scrolling a list never fires */
+static const CGFloat kBXDirectionRatio  = 1.5;   /* horizontal travel AND speed must dominate vertical */
 
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
@@ -299,6 +301,26 @@ static void BXSuppressSystemPopBriefly(void) {
 }
 
 /*
+ * The stock UINavigationController back gesture is a
+ * UIScreenEdgePanGestureRecognizer exposed as interactivePopGestureRecognizer.
+ * If it and our pan both consume one physical swipe, iOS pops one level and BX
+ * pops another -> the "returns two levels" seen in Settings. Recognize these
+ * as the one system gesture that must never run together with ours.
+ */
+static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
+    if (!other) return NO;
+    if ([other isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) return YES;
+    @try {
+        id top = BXTopViewController();
+        UINavigationController *nav = BXFindNav(top, 0);
+        if (nav && other == [nav interactivePopGestureRecognizer]) return YES;
+    } @catch (NSException *e) {
+        /* ignore */
+    }
+    return NO;
+}
+
+/*
  * One gesture = exactly one level back, matching a real home-indicator tap:
  *   pop one nav level -> dismiss one presented VC -> webview back one page
  *   -> already at root: go home.
@@ -311,11 +333,10 @@ static void BXPerformBack(BOOL isGlobal) {
         return;
     }
 
-    if (isGlobal) {
-        /* Global left->right overlaps the system's own left-edge pop.
-         * Claim this swipe for ourselves only. */
-        BXSuppressSystemPopBriefly();
-    }
+    /* NOTE: the system interactive pop is now suppressed in
+     * gestureRecognizerShouldBegin: (as soon as our global pan starts), not
+     * here. Suppressing it after the gesture ended was too late: the system
+     * had already claimed the swipe and popped its own level. */
 
     UIWindow *window = BXKeyWindow();
     id top = BXTopViewController();
@@ -394,6 +415,10 @@ static Class BXDelegateClass(void) {
                     if (BXDebugLog()) BXLog(@"shouldBegin edge x=%.1f width=%.1f band=%.1f ok=%d",
                                             p.x, width, band, ok);
                 } else {
+                    /* Claim this swipe for our pan *before* the stock
+                     * left-edge pop can start. Doing it after the gesture
+                     * ended was too late and let both fire (two levels). */
+                    BXSuppressSystemPopBriefly();
                     if (BXDebugLog()) BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
                 }
                 return ok;
@@ -404,34 +429,40 @@ static Class BXDelegateClass(void) {
         });
         class_addMethod(cls, @selector(gestureRecognizerShouldBegin:), beginIMP, "B@:@");
 
+        /* Stay simultaneous with scroll views so we still receive pans that
+         * begin on a list - BXHandlePan's direction filter then rejects the
+         * vertical scroll. But never run together with the stock back gesture:
+         * that is exactly what produced two levels in one swipe. */
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
+            @try {
+                if (BXIsSystemBackGesture(o)) return NO;
+            } @catch (NSException *e) {
+                /* ignore */
+            }
             return YES;
         });
         class_addMethod(cls,
                         @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:),
                         simIMP, "B@:@@");
 
+        /* No failure dependency in either direction. Declaring both
+         * "require failure of" and "be required to fail by" for the same
+         * system gesture is a circular dependency that UIKit resolves
+         * arbitrarily. Mutual exclusion in shouldRecognizeSimultaneously +
+         * disabling the stock pop at shouldBegin is deterministic. */
         IMP reqIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
-            @try {
-                NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
-                NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
-                /* Let the system's left-edge back gesture win when both start
-                 * together; otherwise one swipe returns two levels. */
-                if (mode == kBXModeGlobal && o.enabled &&
-                    [o isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) {
-                    return YES;
-                }
-            } @catch (NSException *e) {
-                /* ignore */
-            }
             return NO;
         });
         class_addMethod(cls,
                         @selector(gestureRecognizer:shouldRequireFailureOfGestureRecognizer:),
                         reqIMP, "B@:@@");
+
+        IMP beReqIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
+            return NO;
+        });
         class_addMethod(cls,
                         @selector(gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:),
-                        reqIMP, "B@:@@");
+                        beReqIMP, "B@:@@");
 
         objc_registerClassPair(cls);
     });
@@ -467,11 +498,21 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    BOOL horizontal = (fabs(t.y) <= fabs(t.x) * 1.35 + 8.0);
-    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
-                          : (t.x <= -kBXTriggerDistance * 0.55);
-    BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
-    BOOL enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
+    /* Direction lock. A list scroll is mostly vertical; require the
+     * horizontal component to dominate in BOTH total travel and velocity.
+     * The old rule let a 44px sideways drift with a high x-speed fire global
+     * back, which is exactly the mis-fire the field log showed. */
+    CGFloat ax = fabs(t.x), ay = fabs(t.y);
+    CGFloat sx = fabs(v.x), sy = fabs(v.y);
+    BOOL horizontalMove = (ax >= ay * kBXDirectionRatio);
+    BOOL horizontalVel  = (sx >= sy * kBXDirectionRatio);
+    BOOL horizontal = horizontalMove && horizontalVel;
+
+    /* Travel threshold is mandatory - speed alone can never fire a back.
+     * Global uses a deliberately long 90px; edge keeps its original 52px. */
+    CGFloat need = isGlobal ? kBXTriggerDistance : kBXEdgeTriggerDist;
+    BOOL dirOK = isGlobal ? (t.x >= need) : (t.x <= -need);
+    BOOL enough = dirOK;
 
     if (!isGlobal && startValue) {
         CGFloat band = MIN(kBXEdgeBand, CGRectGetWidth(view.bounds) * 0.4);
@@ -480,8 +521,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
 
     if (!horizontal || !enough) {
         if (BXDebugLog()) {
-            BXLog(@"ignore mode=%ld start=%.1f tx=%.1f ty=%.1f vx=%.1f",
-                  (long)mode, start.x, t.x, t.y, v.x);
+            BXLog(@"ignore mode=%ld start=%.1f tx=%.1f ty=%.1f vx=%.1f vy=%.1f",
+                  (long)mode, start.x, t.x, t.y, v.x, v.y);
         }
         return;
     }
@@ -493,8 +534,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
     sLastFire = now;
 
-    BXLog(@"recognize mode=%@ tx=%.1f vx=%.1f",
-          isGlobal ? @"global" : @"edge", t.x, v.x);
+    BXLog(@"recognize mode=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
+          isGlobal ? @"global" : @"edge", t.x, t.y, v.x, v.y, start.x);
 
     Class haptic = objc_getClass("BXHaptic");
     if (haptic && [haptic respondsToSelector:@selector(fireIfEnabled)]) {
@@ -580,7 +621,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v3.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v7.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
