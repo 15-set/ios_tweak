@@ -303,6 +303,25 @@ Author: zqbb
 Name: Hello 3Q
 SileoDepiction: https://rootless.002599.xyz/web/cn.zqbb.stopautolaunchapps
 
+Package: com.axs.clean
+Architecture: iphoneos-arm64e
+Version: 5.2.0-14
+Maintainer: Axs & kanuo
+Installed-Size: 356
+Depends: firmware (>= 15.0)
+Filename: debs/com.axs.clean_5.2.0-14_iphoneos-arm64e.deb
+Size: 54518
+MD5sum: 4d5b9babb8a08a6ffcf3744b090e9df9
+SHA1: 62009572ee558b1d326deb8bf0a5b51e4be86afc
+SHA256: 0ac8db758b5e44d6efc45a425a7ca4455541678c6bfe3d0689cd2f296b15a956
+SHA512: e33cda8976aea4002b0257d17d909e98d4d869a71cf8e4580b44308549168b8924c3c8ef03c8a7cf4c4d97bec4ec368646794ed569253f5b4923b07dcdbd3d5d
+Section: 插件
+Description: 这是一款系统快速清理缓存工具，如果遇见清理失败的请去https://axs66.github.io/pro 越狱源长按“获取”选择V5.2.0-12版本安装，执行清理一次之后，再更新新版本。
+Name: AxsClean
+Author: Axs & kanuo
+Icon: https://axs66.github.io/pro/icon/clean.png
+Sileodepiction: https://axs66.github.io/pro/sileodepiction/clean/js.json
+
 Package: com.hk.zetsu.cn.rl
 Architecture: iphoneos-arm64e
 Version: 1.6.1
