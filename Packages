@@ -100,6 +100,25 @@ Name: 电池周期
 Author: Ntonia, King
 Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
 
+Package: com.sini.settingsrevamp
+Architecture: iphoneos-arm64e
+Version: 3.0.1
+Maintainer: SOPPPra
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader, com.mrgcgamer.libgcuniversal, firmware (>= 14)
+Filename: debs/com.sini.settingsrevamp_3.0.1_iphoneos-arm64e.deb
+Size: 333658
+MD5sum: 883b874fe56967f0576c25d8bb9f639e
+SHA1: 974dbea257c2f618c292c91c8cafa949bc5b4c0a
+SHA256: 9ee80a4bbd600f7021d4a5d17664de55598345f9d834c338d75888d40118f2b3
+SHA512: f35cec29656227a905605a73c0d865f1968f4a94fd75aa2be0d4111a03a06d0f710bdbb9ffd2968f024922e3f059a7b759b71b3f4f109e2bee3dafc3fbd1de9c
+Section: Tweaks
+Description: 设置美化，插件归类。
+Author: SOPPPra
+Icon: https://huayuarc.github.io/icon/settingsrevamp.png
+Sileodepiction: https://sini921.github.io/repo/sileodepiction/settingsrevamp/js.json
+Name: SettingsRevamp
+
 Package: com.netskao.batterycycleembedded
 Architecture: iphoneos-arm64e
 Version: 0.6.0
