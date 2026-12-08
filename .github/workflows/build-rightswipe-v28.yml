@@ -87,7 +87,10 @@ jobs:
             "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" \
             "yield: app native back pan" "recognize mode=" "cooldown ignore" \
             "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" \
-            "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic"; do
+            "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic" \
+            "skip: list scrolled horizontal" \
+            "[BXAppList] v35 path-A ready" "bxToggleApp:" "LSApplicationWorkspace" \
+            "searchBar.placeholder" "UserBlocklist" "UserWhitelist"; do
             grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
 
