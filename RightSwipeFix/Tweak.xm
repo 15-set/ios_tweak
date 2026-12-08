@@ -45,8 +45,14 @@ static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
 
-/* One physical swipe must never produce two back steps. */
-static const NSTimeInterval kBXBackCooldown = 0.8;
+/* One physical swipe must never produce two back steps. The old 0.8s value
+ * was a leftover from when "two levels" was blamed on gesture stacking; the
+ * real cause (popping the outer nav) was fixed in v11. 0.8s was longer than a
+ * normal follow-up swipe (~0.6-0.7s), so consecutive backs felt laggy. 0.15s
+ * is far below human swipe cadence - consecutive backs feel continuous - yet
+ * still blocks two pan recognizers ending in the same instant from firing
+ * twice. */
+static const NSTimeInterval kBXBackCooldown = 0.15;
 
 static BOOL BXDebugLog(void);
 
@@ -807,7 +813,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v12.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v13.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
