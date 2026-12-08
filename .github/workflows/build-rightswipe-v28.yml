@@ -73,10 +73,11 @@ jobs:
           ldid -S "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit' && { echo "FATAL: 依赖越狱路径"; exit 1; } || true
 
-          echo "=== 必须存在：精确键盘窗口判定 + v19 返回语义 ==="
+          echo "=== 必须存在：键盘窗口+UIInputView 判定 + v19 返回语义 ==="
           for s in \
             "shouldBegin skip keyboard/input chain" \
-            "UITextEffectsWindow" \
+            "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
+            "UIInputView" \
             "init v28.0.0" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
             "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
@@ -91,6 +92,7 @@ jobs:
 
           echo "=== 必须不存在：宽判定残留 + v20-v27 的额外改动 ==="
           for s in "rangeOfString:options:" "UITextField" "UITextView" \
+                   "NSClassFromString" \
                    "messages: suppress gesture" "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0"; do
