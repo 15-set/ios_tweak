@@ -31,7 +31,6 @@ static const char kBXScrollViewKey  = 'c';
 static const char kBXStartOffsetKey = 'o';
 static const char kBXHitVCKey       = 'h';
 static const char kBXConsumedKey    = 'n';  /* this physical gesture already produced a decision */
-static const char kBXSuppressedIPGKey = 'g'; /* nav's stock interactivePopGestureRecognizer we disabled for this swipe */
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -511,60 +510,6 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
     return NO;
 }
 
-/* v38 - ROOT CAUSE of "Bilibili short-video global back still dead":
- * On a full-screen video page the UINavigationController's stock
- * interactivePopGestureRecognizer claims the left-to-right touch before our
- * window-level pan can recognize it. Our delegate returns NO to recognize
- * simultaneously with it (to avoid double-pop), so iOS CANCELS our pan: field
- * log 32 proved global shouldBegin passed (x=179) but NOT ONE Changed/Ended
- * callback arrived, while right-to-left swipes (which the stock gesture does
- * not want) flowed in normally. Comments/live pages have no such competing
- * stock gesture in the finger's nav, so they kept working - exactly the
- * reported symptom.
- *
- * The v19..v37 comments claimed we "suppress the stock pop in shouldBegin" but
- * no code ever did. We now really do it: when a GLOBAL swipe begins we find
- * the nav that owns the touched VC and disable ONLY its interactivePopGesture
- * Recognizer for the duration of this swipe, then restore it. Edge mode and
- * all other gestures are untouched. One swipe still == one level because our
- * own pop is the only popper while the stock one is off. */
-static void BXRestoreStockPop(UIPanGestureRecognizer *pan);  /* forward decl */
-
-static void BXSuppressStockPopForGlobal(UIPanGestureRecognizer *pan, id hitVC) {
-    @try {
-        UINavigationController *nav = BXNavForViewController(hitVC);
-        if (!nav) nav = BXFindNav(BXTopViewController(), 0);
-        UIGestureRecognizer *ipg = [nav interactivePopGestureRecognizer];
-        if (ipg && ipg.enabled) {
-            [ipg setEnabled:NO];
-            objc_setAssociatedObject(pan, &kBXSuppressedIPGKey, ipg,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            BXLog(@"v38: disabled stock interactivePopGestureRecognizer for global swipe");
-            /* Safety net: if the swipe is cancelled before any Changed/Ended
-             * reaches us (or we never fire a back), still restore the stock
-             * gesture so native swipes keep working afterwards. */
-            UIPanGestureRecognizer *weakPan = pan;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                BXRestoreStockPop(weakPan);
-            });
-        }
-    } @catch (NSException *e) {
-        BXLog(@"v38: suppress stock pop exception %@", [e reason] ?: @"?");
-    }
-}
-
-static void BXRestoreStockPop(UIPanGestureRecognizer *pan) {
-    if (!pan) return;
-    UIGestureRecognizer *ipg = objc_getAssociatedObject(pan, &kBXSuppressedIPGKey);
-    if (ipg && !ipg.enabled) {
-        [ipg setEnabled:YES];
-        objc_setAssociatedObject(pan, &kBXSuppressedIPGKey, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        BXLog(@"v38: restored stock interactivePopGestureRecognizer");
-    }
-}
-
 /* v31: In the Messages list, a left-to-right swipe on a single message cell is
  * interpreted by MobileSMS as its own "pin" (置顶) action. Since our global
  * back is also left-to-right, both fire together -> a back swipe pins a message.
@@ -610,7 +555,20 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             if (g == ours) continue;
             if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            if (BXIsSystemBackGesture(g)) continue;                  /* stock pop handled elsewhere */
+            /* v39: skip ONLY the real stock interactivePopGestureRecognizer.
+             * Previously BXIsSystemBackGesture() also skipped an app's own
+             * UIScreenEdgePanGestureRecognizer (Bilibili player). Now that
+             * simIMP coexists with such pans, we must still yield when that
+             * app pan is actively dragging a back - otherwise two back steps.
+             * An edge pan merely existing (not dragging) won't pass the
+             * state + translation check below, so no false yield. */
+            BOOL realStockPop = NO;
+            @try {
+                id top = BXTopViewController();
+                UINavigationController *nav = BXFindNav(top, 0);
+                if (nav && g == [nav interactivePopGestureRecognizer]) realStockPop = YES;
+            } @catch (NSException *e) { /* ignore */ }
+            if (realStockPop) continue;                              /* stock pop handled elsewhere */
             UIGestureRecognizerState s = [g state];
             if (s != UIGestureRecognizerStateBegan && s != UIGestureRecognizerStateChanged) continue;
             if ([v isKindOfClass:[UIScrollView class]] &&
@@ -833,11 +791,6 @@ static Class BXDelegateClass(void) {
                                             p.x, width, band, ok);
                 } else {
                     BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
-                    /* v38: really suppress the stock pop so it cannot cancel
-                     * our pan mid-swipe on full-screen video pages. Restored
-                     * when this swipe ends (BXHandlePan / BXPerformBack). */
-                    BXSuppressStockPopForGlobal((UIPanGestureRecognizer *)g,
-                                                hitVC);
                 }
                 return ok;
             } @catch (NSException *e) {
@@ -853,6 +806,42 @@ static Class BXDelegateClass(void) {
          * that is exactly what produced two levels in one swipe. */
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
+                /* v39 - ROOT CAUSE of the Bilibili vertical-video global-back
+                 * failure (field log 33: global shouldBegin passed at x=228 but
+                 * ZERO Changed callbacks arrived => our pan was cancelled).
+                 * The old BXIsSystemBackGesture() treated ANY
+                 * UIScreenEdgePanGestureRecognizer as "the stock pop" and we
+                 * returned NO (mutual exclusion). Bilibili's video player
+                 * installs its OWN edge pan (also a UIScreenEdgePanGesture-
+                 * Recognizer) for full-screen back. Because both our window
+                 * pan and the app's edge pan wanted the same left-to-right
+                 * touch and we refused to coexist, iOS let the app's pan win
+                 * and CANCELLED ours -> no Changed, no back. Right-to-left
+                 * swipes don't interest that edge pan, so our pan survived
+                 * (they show up as tx<0). Comments/live pages lack that edge
+                 * pan, so global back worked there. Exactly the symptom.
+                 *
+                 * Fix: only stay mutually exclusive with the REAL stock
+                 * interactivePopGestureRecognizer of the visible nav (that is
+                 * what prevents the historic two-level pop). Any OTHER edge
+                 * pan - the app's own - is allowed to coexist. We still fire
+                 * at most one back via kBXConsumedKey + BXTransitionInFlight,
+                 * and if the app's own back pan is actively dragging we yield
+                 * to it in BXAppNativeBackPanActive, so no double pop. */
+                if ([o isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) {
+                    BOOL isRealStockPop = NO;
+                    @try {
+                        id top = BXTopViewController();
+                        UINavigationController *nav = BXFindNav(top, 0);
+                        if (nav && o == [nav interactivePopGestureRecognizer]) {
+                            isRealStockPop = YES;
+                        }
+                    } @catch (NSException *e) { /* ignore */ }
+                    if (isRealStockPop) return NO;   /* keep stock pop exclusive */
+                    BXLog(@"v39: coexist with app edge pan %@",
+                          NSStringFromClass([o class]));
+                    return YES;                      /* app's own pan: coexist */
+                }
                 if (BXIsSystemBackGesture(o)) return NO;
                 /* v32: only the Messages cell "pin" pan may be suppressed.
                  * v31 disabled EVERY non-scroll gesture here, which also
@@ -959,12 +948,6 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     CGPoint _dbgT = [pan translationInView:[pan view]];
     BXLog(@"v37: pan in mode=%ld st=%ld tx=%.1f ty=%.1f",
           (long)(_dbgMode ? [_dbgMode integerValue] : -1), (long)st, _dbgT.x, _dbgT.y);
-
-    /* v38: restore the stock gesture only when the swipe truly ends. During
-     * Changed it must stay disabled or the stock pop can grab the same touch
-     * back. The 1.2s timer from shouldBegin covers a cancelled swipe that never
-     * reaches Ended; this makes a normal swipe restore it immediately. */
-    if (st == UIGestureRecognizerStateEnded) BXRestoreStockPop(pan);
 
     /* Already made a decision for this gesture (fired a back or skipped a
      * scroll) - ignore every later Changed/Ended callback from the same swipe. */
@@ -1193,7 +1176,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v38.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v39.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
