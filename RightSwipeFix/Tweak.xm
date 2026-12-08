@@ -22,10 +22,12 @@
 #include <stdarg.h>
 #include <math.h>
 
-static const char kBXInstalledKey = 'i';
-static const char kBXStartKey     = 's';
-static const char kBXModeKey      = 'm';
-static const char kBXPanKey       = 'p';
+static const char kBXInstalledKey   = 'i';
+static const char kBXStartKey       = 's';
+static const char kBXModeKey        = 'm';
+static const char kBXPanKey         = 'p';
+static const char kBXScrollViewKey  = 'c';
+static const char kBXStartOffsetKey = 'o';
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -34,10 +36,9 @@ static const NSInteger kBXModeGlobal = 2;
 
 /* Fixed tuning: no sliders needed. */
 static const CGFloat kBXEdgeBand        = 56.0;
-static const CGFloat kBXEdgeTriggerDist = 52.0;  /* right-edge swipe: keep original feel */
-static const CGFloat kBXTriggerDistance = 90.0;  /* global swipe: deliberately long, so a slight
-                                                    diagonal while scrolling a list never fires */
-static const CGFloat kBXDirectionRatio  = 1.5;   /* horizontal travel AND speed must dominate vertical */
+static const CGFloat kBXTriggerDistance = 52.0;  /* original feel restored (was 90 in v7) */
+static const CGFloat kBXVelocityGate    = 220.0; /* original velocity gate restored */
+static const CGFloat kBXDirectionRatio  = 1.35;  /* mild horizontal-dominance hint, not a hard gate */
 
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
@@ -227,6 +228,26 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
     return NO;
 }
 
+/* Find the deepest UIScrollView under a point (window coordinates). We record
+ * it at gesture-begin and later compare its contentOffset: if the list really
+ * scrolled, this pan was a scroll, not a back swipe. This kills the "slight
+ * diagonal while scrolling fires global back" problem without making the
+ * swipe itself longer or harder to trigger. */
+static UIScrollView *BXScrollViewUnderPoint(UIView *root, CGPoint pInWindow,
+                                            UIView *refWindow, NSInteger depth) {
+    if (!root || depth > 24) return nil;
+    if (root.hidden || root.alpha < 0.01) return nil;
+    CGPoint local = [root convertPoint:pInWindow fromView:refWindow];
+    if (!CGRectContainsPoint(root.bounds, local)) return nil;
+    UIScrollView *deepest = [root isKindOfClass:[UIScrollView class]] ? (UIScrollView *)root : nil;
+    NSArray *subs = [root subviews];
+    for (UIView *sub in subs) {
+        UIScrollView *found = BXScrollViewUnderPoint(sub, pInWindow, refWindow, depth + 1);
+        if (found) return found;
+    }
+    return deepest;
+}
+
 /*
  * Did the system's own interactive-pop (or any other transition) already start
  * moving the page? The global swipe is left->right, the same direction as
@@ -280,24 +301,45 @@ static BOOL BXTransitionInFlight(void) {
  * consumed by BOTH the system edge gesture and our pan -> two levels.
  * Re-enable shortly after so normal system swipes still work.
  */
-static void BXSuppressSystemPopBriefly(void) {
-    id top = BXTopViewController();
-    if (!top) return;
-    UINavigationController *nav = nil;
-    if ([top isKindOfClass:[UINavigationController class]]) {
-        nav = (UINavigationController *)top;
-    } else if ([top respondsToSelector:@selector(navigationController)]) {
-        UINavigationController *nc = [(UIViewController *)top navigationController];
-        if ([nc isKindOfClass:[UINavigationController class]]) nav = nc;
+/* Recursively collect every UINavigationController in a VC tree. The old code
+ * only looked at BXTopViewController and missed Settings/other apps whose nav
+ * sits deep in the hierarchy - which is why the system pop was never disabled
+ * and one swipe still returned two levels. */
+static void BXCollectNavs(id vc, NSMutableArray *out, NSInteger depth) {
+    if (!vc || depth > 24) return;
+    if ([vc isKindOfClass:[UINavigationController class]]) [out addObject:vc];
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    UIViewController *uivc = (UIViewController *)vc;
+    for (UIViewController *child in [uivc childViewControllers]) {
+        BXCollectNavs(child, out, depth + 1);
     }
-    if (!nav) return;
-    UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
-    if (!gp || !gp.enabled) return;
-    [gp setEnabled:NO];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (gp && ![gp isKindOfClass:[NSNull class]]) [gp setEnabled:YES];
-    });
+    id presented = [uivc presentedViewController];
+    if (presented) BXCollectNavs(presented, out, depth + 1);
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *stackVC in [(UINavigationController *)vc viewControllers]) {
+            BXCollectNavs(stackVC, out, depth + 1);
+        }
+    }
+}
+
+static void BXSuppressSystemPopBriefly(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return;
+    NSMutableArray *navs = [NSMutableArray array];
+    for (UIWindow *w in [app windows]) {
+        BXCollectNavs([w rootViewController], navs, 0);
+    }
+    if (!navs.count) return;
+    for (UINavigationController *nav in navs) {
+        UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
+        if (!gp || !gp.enabled) continue;
+        [gp setEnabled:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gp && ![gp isKindOfClass:[NSNull class]]) [gp setEnabled:YES];
+        });
+    }
+    if (BXDebugLog()) BXLog(@"suppressed %lu system pop gesture(s)", (unsigned long)navs.count);
 }
 
 /*
@@ -408,6 +450,22 @@ static Class BXDelegateClass(void) {
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
+                /* Remember the list under the start point and its offset, so
+                 * at the end we can tell a real scroll from a back swipe. */
+                UIScrollView *sv = BXScrollViewUnderPoint(view, p, view, 0);
+                if (sv) {
+                    objc_setAssociatedObject(g, &kBXScrollViewKey, sv,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(g, &kBXStartOffsetKey,
+                                             [NSValue valueWithCGPoint:[sv contentOffset]],
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                } else {
+                    objc_setAssociatedObject(g, &kBXScrollViewKey, nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(g, &kBXStartOffsetKey, nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+
                 BOOL ok = YES;
                 if (mode == kBXModeEdge) {
                     CGFloat band = MIN(kBXEdgeBand, width * 0.4);
@@ -498,25 +556,39 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    /* Direction lock. A list scroll is mostly vertical; require the
-     * horizontal component to dominate in BOTH total travel and velocity.
-     * The old rule let a 44px sideways drift with a high x-speed fire global
-     * back, which is exactly the mis-fire the field log showed. */
-    CGFloat ax = fabs(t.x), ay = fabs(t.y);
-    CGFloat sx = fabs(v.x), sy = fabs(v.y);
-    BOOL horizontalMove = (ax >= ay * kBXDirectionRatio);
-    BOOL horizontalVel  = (sx >= sy * kBXDirectionRatio);
-    BOOL horizontal = horizontalMove && horizontalVel;
-
-    /* Travel threshold is mandatory - speed alone can never fire a back.
-     * Global uses a deliberately long 90px; edge keeps its original 52px. */
-    CGFloat need = isGlobal ? kBXTriggerDistance : kBXEdgeTriggerDist;
-    BOOL dirOK = isGlobal ? (t.x >= need) : (t.x <= -need);
-    BOOL enough = dirOK;
+    /* Original trigger feel restored: short travel + speed gate, same as the
+     * version the user liked. We no longer fight scroll gestures by making the
+     * swipe longer; instead we detect an actual list scroll below. */
+    BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
+    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
+                          : (t.x <= -kBXTriggerDistance * 0.55);
+    BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+    BOOL enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
 
     if (!isGlobal && startValue) {
         CGFloat band = MIN(kBXEdgeBand, CGRectGetWidth(view.bounds) * 0.4);
         if (start.x < CGRectGetWidth(view.bounds) - band) enough = NO;
+    }
+
+    /* THE FIX for vertical-scroll misfires: global back only counts if the
+     * list under the finger did NOT actually scroll. A real left-to-right back
+     * swipe on a scrolling list leaves contentOffset alone; a scroll (even one
+     * with a slight sideways drift) moves it. Only apply to global mode, since
+     * the right-edge swipe starts outside the content area anyway. */
+    if (isGlobal) {
+        UIScrollView *sv = objc_getAssociatedObject(pan, &kBXScrollViewKey);
+        NSValue *startOffValue = objc_getAssociatedObject(pan, &kBXStartOffsetKey);
+        if (sv && startOffValue) {
+            CGPoint nowOff = [sv contentOffset];
+            CGPoint startOff = [startOffValue CGPointValue];
+            CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
+            if (moved > 6.0) {
+                if (BXDebugLog()) BXLog(@"skip: list scrolled moved=%.1f", moved);
+                objc_setAssociatedObject(pan, &kBXScrollViewKey, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+        }
     }
 
     if (!horizontal || !enough) {
@@ -621,7 +693,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v7.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v8.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
