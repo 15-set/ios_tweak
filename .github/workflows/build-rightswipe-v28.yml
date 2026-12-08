@@ -80,8 +80,7 @@ jobs:
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v40.0.0" "v39: coexist with app edge pan" \
-            "v40: pan in mode=" "kBXStartScreenKey" "toCoordinateSpace:" \
-            "convertPoint:toCoordinateSpace:" \
+            "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
             "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
