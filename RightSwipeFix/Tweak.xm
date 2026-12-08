@@ -16,10 +16,12 @@
 #import <objc/message.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdarg.h>
+#include <math.h>
 
 static const char kBXInstalledKey = 'i';
 static const char kBXStartKey = 's';
 static const char kBXEdgeBandKey = 'e';
+static const char kBXPanKey = 'p';
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
@@ -74,6 +76,59 @@ static BOOL BXPrefBool(NSString *key, BOOL defaultValue) {
 
     // If settings have never been persisted, let the gesture work out of the box.
     return foundAnyFile ? defaultValue : YES;
+}
+
+static double BXPrefDouble(NSString *key, double defaultValue) {
+    if (!key.length) return defaultValue;
+
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    if (cfKey && cfDomain) {
+        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (value) {
+            double result = defaultValue;
+            if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+                if (!CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &result)) result = defaultValue;
+            } else if (CFGetTypeID(value) == CFStringGetTypeID()) {
+                result = [((__bridge NSString *)value) doubleValue];
+            }
+            CFRelease(value);
+            CFRelease(cfKey);
+            CFRelease(cfDomain);
+            return result;
+        }
+    }
+    if (cfKey) CFRelease(cfKey);
+    if (cfDomain) CFRelease(cfDomain);
+
+    for (NSString *path in @[
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (!dict) continue;
+        id obj = dict[key];
+        if (obj) return [obj doubleValue];
+        break;
+    }
+    return defaultValue;
+}
+
+static double BXEdgeWidth(void) {
+    double v = BXPrefDouble(@"EdgeSwipeEdgeWidth", 56.0);
+    return MAX(24.0, MIN(v, 120.0));
+}
+
+static double BXTriggerDistance(void) {
+    double v = BXPrefDouble(@"EdgeSwipeTriggerDistance", 52.0);
+    return MAX(24.0, MIN(v, 160.0));
+}
+
+static double BXVelocityThreshold(void) {
+    double v = BXPrefDouble(@"EdgeSwipeVelocityThreshold", 220.0);
+    return MAX(80.0, MIN(v, 1200.0));
 }
 
 static BOOL BXDebugLog(void) {
@@ -189,7 +244,7 @@ static Class BXDelegateClass(void) {
                 CGFloat width = CGRectGetWidth(view.bounds);
                 if (width < 40) return NO;
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
-                CGFloat band = MIN(56.0, width * 0.25);
+                CGFloat band = MIN((CGFloat)BXEdgeWidth(), width * 0.4);
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(g, &kBXEdgeBandKey, @(band), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 BOOL ok = (p.x >= width - band);
@@ -251,10 +306,14 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         fromRightEdge = (start.x >= CGRectGetWidth(view.bounds) - band);
     }
 
+    double trigger = BXTriggerDistance();
+    double velocityGate = BXVelocityThreshold();
+    double minMove = MIN(28.0, trigger * 0.55);
     BOOL horizontal = (fabs(t.y) <= fabs(t.x) * 1.35 + 8.0);
-    BOOL enough = (t.x <= -28.0 && (fabs(t.x) >= 52.0 || v.x <= -220.0));
+    BOOL enough = (t.x <= -minMove && (fabs(t.x) >= trigger || v.x <= -velocityGate));
     if (!fromRightEdge || !horizontal || !enough) {
-        if (BXDebugLog()) BXLog(@"ignore start=%.1f tx=%.1f ty=%.1f vx=%.1f", start.x, t.x, t.y, v.x);
+        if (BXDebugLog()) BXLog(@"ignore start=%.1f tx=%.1f ty=%.1f vx=%.1f trigger=%.1f velocity=%.1f",
+                                start.x, t.x, t.y, v.x, trigger, velocityGate);
         return;
     }
 
@@ -300,7 +359,7 @@ static void BXInstallOnWindow(UIWindow *window) {
 
     for (UIGestureRecognizer *g in [window gestureRecognizers]) {
         if ([g isKindOfClass:[UIPanGestureRecognizer class]] &&
-            [[g accessibilityIdentifier] isEqualToString:@"BXEdgeSwipeBackV2"]) {
+            objc_getAssociatedObject(g, &kBXPanKey)) {
             objc_setAssociatedObject(window, &kBXInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
@@ -312,7 +371,7 @@ static void BXInstallOnWindow(UIWindow *window) {
     [pan setCancelsTouchesInView:NO];
     [pan setDelaysTouchesBegan:NO];
     [pan setDelaysTouchesEnded:NO];
-    [pan setAccessibilityIdentifier:@"BXEdgeSwipeBackV2"];
+    objc_setAssociatedObject(pan, &kBXPanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [window addGestureRecognizer:pan];
     objc_setAssociatedObject(window, &kBXInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BXLog(@"installed pan on window %@", NSStringFromClass([window class]));
@@ -364,7 +423,7 @@ __attribute__((constructor)) static void BXInit(void) {
         }]];
         sNotificationTokens = [tokens copy];
 
-        for (double delay in @[@0.2, @1.0, @3.0]) {
+        for (NSNumber *delay in @[@0.2, @1.0, @3.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 BXSweepWindows();

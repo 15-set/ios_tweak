@@ -79,7 +79,7 @@ jobs:
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -m1 -q '@rpath/BXEdgeSwipeBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
-          for s in "BXEdgePanV2Delegate" "BXEdgeSwipeBackV2" "bx_handlePanV2:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "BXRouter" "routeTap" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "[BXEdgeSwipeBack]"; do
+          for s in "BXEdgePanV2Delegate" "bx_handlePanV2:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "EdgeSwipeEdgeWidth" "EdgeSwipeTriggerDistance" "EdgeSwipeVelocityThreshold" "BXRouter" "routeTap" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "[BXEdgeSwipeBack]"; do
             grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
