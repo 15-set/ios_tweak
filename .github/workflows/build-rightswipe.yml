@@ -1,0 +1,108 @@
+name: build-rightswipe-v2
+
+on:
+  push:
+    branches: [rightswipe-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: RightSwipeFix
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          echo "== clang =="; "$(xcrun --sdk iphoneos -f clang)" --version | head -2
+
+      - name: 安装依赖
+        run: |
+          set -e
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
+
+      - name: 安装 theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          unset THEOS_PACKAGE_SCHEME
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -50 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包并校验 dylib
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          unset THEOS_PACKAGE_SCHEME
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          dpkg-deb -I "$deb"
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'BXEdgeSwipeBack.dylib' | head -1)
+          echo "dylib=$DL"
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          install_name_tool -id '@rpath/BXEdgeSwipeBack.dylib' "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          ldid -S "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          echo "=== otool -L ==="
+          otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          if otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
+            echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
+          fi
+          otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -m1 -q '@rpath/BXEdgeSwipeBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
+          for s in "BXEdgePanV2Delegate" "BXEdgeSwipeBackV2" "bx_handlePanV2:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "BXRouter" "routeTap" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "[BXEdgeSwipeBack]"; do
+            grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" "$RUNNER_TEMP/art/BXEdgeSwipeBack.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add BXEdgeSwipeBack.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build BXEdgeSwipeBack v2 dylib"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v2
+          echo "已上传 BXEdgeSwipeBack.dylib"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bxedgeswipeback-v2
+          path: ${{ runner.temp }}/BXEdgeSwipeBack.dylib
+          if-no-files-found: error
