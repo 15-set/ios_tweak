@@ -529,6 +529,26 @@ static BOOL BXIsMessagesApp(void) {
     return yes;
 }
 
+/* v42 - Bilibili's vertical player ships a plain UIPanGestureRecognizer on a
+ * UIView (NOT UIScreenEdgePanGestureRecognizer, NOT the stock interactivePop).
+ * swipeback field log (BXEdgeSwipeBack.log, tv.danmaku.bilianime) proved that
+ * every rightward back swipe was swallowed here: BXAppNativeBackPanActive
+ * mistook that player pan for an "app native back" and we yielded, so the
+ * back never fired. Bilibili itself does NOT support middle-of-video right
+ * swipe to go back - the pan is a player gesture, not a back. Scope the fix
+ * strictly by bundle id: only Bilibili stops yielding; every other app keeps
+ * the v19/Xiaohongshu anti-double-pop behaviour byte-for-byte. */
+static BOOL BXIsBilibiliApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        yes = [bid isEqualToString:@"tv.danmaku.bilianime"] ||
+              [bid isEqualToString:@"tv.danmaku.bili"];
+    });
+    return yes;
+}
+
 /*
  * v19: apps such as Xiaohongshu ship their OWN full-screen global back pan
  * (not the stock UIScreenEdgePanGestureRecognizer). Our global pan lives on
@@ -547,6 +567,14 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
      * swipe entirely. Our back wins there instead (see delegate below).
      * v31 omitted this line -> Messages global back broke; restored in v32. */
     if (BXIsMessagesApp()) return NO;
+
+    /* v42 - Bilibili's player pan is not a back gesture: never yield to it,
+     * otherwise the global right-swipe back is swallowed on the video page
+     * (field-confirmed in BXEdgeSwipeBack.log). Scoped to Bilibili only. */
+    if (BXIsBilibiliApp()) {
+        BXLog(@"v42: bilibili - skip app-native-back yield");
+        return NO;
+    }
 
     UIView *v = view;
     int depth = 0;
@@ -1259,7 +1287,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v41DIAG.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v42.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
