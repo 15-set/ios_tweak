@@ -79,7 +79,7 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v28.0.0" \
+            "init v36.0.0" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
             "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
@@ -88,8 +88,9 @@ jobs:
             "yield: app native back pan" "recognize mode=" "cooldown ignore" \
             "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" \
             "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic" \
-            "skip: list scrolled horizontal" \
-            "[BXAppList] v35 path-A ready" "bxToggleApp:" "LSApplicationWorkspace" \
+            "skip: list scrolled horizontal" "v36: allow back despite scroll drift" \
+            "[BXAppList] v36 path-A ready" "patched BottomxAppListController.specifiers" \
+            "bxToggleApp:" "LSApplicationWorkspace" \
             "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist"; do
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
