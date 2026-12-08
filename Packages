@@ -162,6 +162,24 @@ Icon: https://huayuarc.github.io/icon/settingsrevamp.png
 Sileodepiction: https://sini921.github.io/repo/sileodepiction/settingsrevamp/js.json
 Name: SettingsRevamp
 
+Package: com.zqbb.savephotos
+Architecture: iphoneos-arm64e
+Version: 1.1-1
+Maintainer: zqbb
+Installed-Size: 72
+Depends: mobilesubstrate
+Filename: debs/com.zqbb.savephotos_1.1-1_iphoneos-arm64e.deb
+Size: 3296
+MD5sum: 1751150cd474aa50ff0f747272d0a6d8
+SHA1: d40c1bc63b1cb61cb3fd2dd18b5ea39ab9f606be
+SHA256: 42f539dc5c21251f0b5cdfd22d65496d73e1db34ee676f7f567c20f353199490
+SHA512: e54084d6844eeff3a6947567f7cc0504a39e677e86f1959ff550675fbfb364f3cab91a15d60a70b88eb88d87075b678fceaaa579d809c63d76497397ec8998e0
+Section: Tweaks
+Description: 全屏截图按钮增加(保存至相册)功能,超过7个按钮时UI补全至7个,强迫症福音~!!!
+Name: Hello Snapper3
+Author: zqbb
+SileoDepiction: https://rootless.002599.xyz/web/com.zqbb.savephotos
+
 Package: zetsu
 Architecture: iphoneos-arm64
 Version: 1.6
