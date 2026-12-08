@@ -510,6 +510,24 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
     return NO;
 }
 
+/* v31: In the Messages list, a left-to-right swipe on a single message cell is
+ * interpreted by MobileSMS as its own "pin" (置顶) action. Since our global
+ * back is also left-to-right, both fire together -> a back swipe pins a message.
+ * Exactly like v21 (field-proven), when running inside Messages we stay
+ * simultaneous with the cell recognizer but disable it for a short moment so
+ * only our back swipe acts. Scoped by bundle id: no effect in other apps.
+ * Restored verbatim from v21/v27 which the user had validated on device. */
+static BOOL BXIsMessagesApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        yes = [bid isEqualToString:@"com.apple.MobileSMS"] ||
+              [bid isEqualToString:@"com.apple.mobilesms"];
+    });
+    return yes;
+}
+
 /*
  * v19: apps such as Xiaohongshu ship their OWN full-screen global back pan
  * (not the stock UIScreenEdgePanGestureRecognizer). Our global pan lives on
@@ -769,6 +787,32 @@ static Class BXDelegateClass(void) {
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
                 if (BXIsSystemBackGesture(o)) return NO;
+                /* v31: Messages list cell "pin" recognizer would steal our
+                 * left-to-right back swipe. Stay simultaneous, then disable
+                 * that recognizer briefly so only the back acts. Never touch
+                 * the scroll view's own pan. Identical to validated v21/v27. */
+                if (BXIsMessagesApp()) {
+                    UIView *ov = [o view];
+                    BOOL isScrollPan = NO;
+                    if ([o isKindOfClass:[UIPanGestureRecognizer class]] &&
+                        [ov isKindOfClass:[UIScrollView class]]) {
+                        isScrollPan = (o == [(UIScrollView *)ov panGestureRecognizer]);
+                    }
+                    if (!isScrollPan) {
+                        UIGestureRecognizerState os = [o state];
+                        if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged) {
+                            BXLog(@"messages: suppress gesture %@ state=%ld",
+                                  NSStringFromClass([o class]), (long)os);
+                            [o setEnabled:NO];
+                            UIGestureRecognizer *weakO = o;
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                                           dispatch_get_main_queue(), ^{
+                                [weakO setEnabled:YES];
+                            });
+                        }
+                    }
+                    return YES;
+                }
             } @catch (NSException *e) {
                 /* ignore */
             }
