@@ -16,6 +16,7 @@
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -42,7 +43,16 @@ static const CGFloat kBXTriggerDistance = 52.0;  /* original feel restored (was 
 static const CGFloat kBXVelocityGate    = 220.0; /* original velocity gate restored */
 static const CGFloat kBXDirectionRatio  = 1.35;  /* mild horizontal-dominance hint, not a hard gate */
 
+/* v15: a quick follow-up swipe must not be swallowed. Two changes:
+ * 1) fire on Changed as soon as the finger crosses this shorter gate, so a
+ *    fast short swipe returns immediately instead of being dropped until the
+ *    longer 52px gate is reached on a later Changed/Ended callback.
+ * 2) shorten the pop/dismiss animation so the next swipe is accepted sooner. */
+static const CGFloat kBXChangedTriggerDist = 36.0;
+static const NSTimeInterval kBXPopDuration = 0.12;
+
 static CFAbsoluteTime sLastFire = 0;
+static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
 
@@ -286,6 +296,16 @@ static BOOL BXTransitionInFlight(void) {
     id top = BXTopViewController();
     if (!top) return NO;
 
+    /* v15: distinguish OUR OWN pop animation from the system's interactive
+     * pop. Without this, a quick follow-up swipe lands while our own 0.12s pop
+     * is still running, transitionCoordinator is non-nil, and we silently drop
+     * the swipe -> the user feels a "pause" between consecutive backs. If we
+     * started a pop very recently, treat the in-flight transition as ours and
+     * allow the next back to proceed. The 0.15s cooldown + kBXConsumedKey still
+     * guarantee one level per physical gesture, so this cannot double-pop. */
+    CFAbsoluteTime ourPopAge = CFAbsoluteTimeGetCurrent() - sOurPopAt;
+    BOOL ourOwnTransition = (sOurPopAt > 0 && ourPopAge >= 0 && ourPopAge < 0.35);
+
     /* walk up the presented chain too: a covering VC may be dismissing. */
     id vc = top;
     NSInteger guard = 0;
@@ -294,7 +314,7 @@ static BOOL BXTransitionInFlight(void) {
             UIViewController *uivc = (UIViewController *)vc;
             if ([uivc isMovingFromParentViewController] || [uivc isBeingDismissed] ||
                 [uivc transitionCoordinator]) {
-                return YES;
+                if (!ourOwnTransition) return YES;
             }
         }
         if (![vc respondsToSelector:@selector(presentingViewController)]) break;
@@ -312,10 +332,12 @@ static BOOL BXTransitionInFlight(void) {
         }
     }
     if (nav) {
-        if ([nav transitionCoordinator]) return YES;
+        if ([nav transitionCoordinator]) {
+            if (!ourOwnTransition) return YES;
+        }
         UIViewController *topVC = [nav topViewController];
         if (topVC && ([topVC isMovingFromParentViewController] || [topVC isBeingDismissed])) {
-            return YES;
+            if (!ourOwnTransition) return YES;
         }
     }
     return NO;
@@ -491,14 +513,22 @@ static void BXPerformBack(BOOL isGlobal) {
 
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (nav && nav.viewControllers.count > 1) {
+        sOurPopAt = CFAbsoluteTimeGetCurrent();
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:kBXPopDuration];
         [nav popViewControllerAnimated:YES];
+        [CATransaction commit];
         BXLog(@"back: nav pop one level -> %@", NSStringFromClass([[nav topViewController] class]));
         return;
     }
 
     id top = BXTopViewController();
     if ([top isKindOfClass:[UIViewController class]] && [top presentingViewController]) {
+        sOurPopAt = CFAbsoluteTimeGetCurrent();
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:kBXPopDuration];
         [(UIViewController *)top dismissViewControllerAnimated:YES completion:nil];
+        [CATransaction commit];
         BXLog(@"back: dismiss one presented VC");
         return;
     }
@@ -689,7 +719,10 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
                           : (t.x <= -kBXTriggerDistance * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
-        enough = dirOK && (fabs(t.x) >= kBXTriggerDistance);
+        /* v15: fire earlier on Changed so a quick short swipe is not dropped.
+         * Still requires horizontal dominance (checked below), so scrolling a
+         * list cannot fire this. */
+        enough = dirOK && (fabs(t.x) >= kBXChangedTriggerDist);
     } else {
         BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
         enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
@@ -837,7 +870,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v14.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v15.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
