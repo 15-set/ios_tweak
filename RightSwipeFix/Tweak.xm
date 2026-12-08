@@ -40,6 +40,8 @@ static const CGFloat kBXVelocityGate   = 220.0;
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
 
+static BOOL BXDebugLog(void);
+
 /* ---------------- logging ---------------- */
 
 static BOOL BXAppendText(NSString *path, NSString *text) {
@@ -48,7 +50,7 @@ static BOOL BXAppendText(NSString *path, NSString *text) {
     if (!data) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
     @try {
-        NSDictionary *attr = [fm attributesOfFileAtPath:path error:nil];
+        NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
         if (attr) {
             unsigned long long size = [attr[NSFileSize] unsignedLongLongValue];
             if (size > 256 * 1024) {
