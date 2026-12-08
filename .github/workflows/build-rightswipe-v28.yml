@@ -91,7 +91,7 @@ jobs:
             "skip: list scrolled horizontal" \
             "[BXAppList] v35 path-A ready" "bxToggleApp:" "LSApplicationWorkspace" \
             "searchBar.placeholder" "UserBlocklist" "UserWhitelist"; do
-            grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+            grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
 
           echo "=== 必须不存在：宽判定残留 + v20-v27 的额外改动 ==="
@@ -100,7 +100,7 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0"; do
-            if grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
+            if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
           done
           echo "校验通过"
 
