@@ -541,6 +541,12 @@ static BOOL BXIsMessagesApp(void) {
 static CFAbsoluteTime sAppNativePanAt = 0;
 
 static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view) {
+    /* v20/v27: in Messages the cell's rightward swipe is "pin/edit", not a
+     * back. Never mistake it for an app-native back or we yield and lose the
+     * swipe entirely. Our back wins there instead (see delegate below).
+     * v31 omitted this line -> Messages global back broke; restored in v32. */
+    if (BXIsMessagesApp()) return NO;
+
     UIView *v = view;
     int depth = 0;
     while (v && depth++ < 24) {
@@ -787,28 +793,45 @@ static Class BXDelegateClass(void) {
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
                 if (BXIsSystemBackGesture(o)) return NO;
-                /* v31: Messages list cell "pin" recognizer would steal our
-                 * left-to-right back swipe. Stay simultaneous, then disable
-                 * that recognizer briefly so only the back acts. Never touch
-                 * the scroll view's own pan. Identical to validated v21/v27. */
+                /* v32: only the Messages cell "pin" pan may be suppressed.
+                 * v31 disabled EVERY non-scroll gesture here, which also
+                 * killed the compose field's tap / long-press (field would
+                 * not open) and disturbed our own back pan. Now we touch a
+                 * recognizer ONLY if it is a pan attached to a table/collection
+                 * cell (that is the pin gesture). Taps, long-presses, text
+                 * input gestures and scroll pans are never modified. */
                 if (BXIsMessagesApp()) {
-                    UIView *ov = [o view];
-                    BOOL isScrollPan = NO;
-                    if ([o isKindOfClass:[UIPanGestureRecognizer class]] &&
-                        [ov isKindOfClass:[UIScrollView class]]) {
-                        isScrollPan = (o == [(UIScrollView *)ov panGestureRecognizer]);
-                    }
-                    if (!isScrollPan) {
-                        UIGestureRecognizerState os = [o state];
-                        if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged) {
-                            BXLog(@"messages: suppress gesture %@ state=%ld",
-                                  NSStringFromClass([o class]), (long)os);
-                            [o setEnabled:NO];
-                            UIGestureRecognizer *weakO = o;
-                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                                           dispatch_get_main_queue(), ^{
-                                [weakO setEnabled:YES];
-                            });
+                    if ([o isKindOfClass:[UIPanGestureRecognizer class]]) {
+                        UIView *ov = [o view];
+                        BOOL isScrollPan = NO;
+                        if ([ov isKindOfClass:[UIScrollView class]]) {
+                            isScrollPan = (o == [(UIScrollView *)ov panGestureRecognizer]);
+                        }
+                        if (!isScrollPan) {
+                            BOOL onCell = NO;
+                            UIView *v = ov;
+                            int depth = 0;
+                            while (v && depth++ < 6) {
+                                if ([v isKindOfClass:[UITableViewCell class]] ||
+                                    [v isKindOfClass:[UICollectionViewCell class]]) {
+                                    onCell = YES;
+                                    break;
+                                }
+                                v = [v superview];
+                            }
+                            if (onCell) {
+                                UIGestureRecognizerState os = [o state];
+                                if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged) {
+                                    BXLog(@"messages: suppress gesture %@ state=%ld",
+                                          NSStringFromClass([o class]), (long)os);
+                                    [o setEnabled:NO];
+                                    UIGestureRecognizer *weakO = o;
+                                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                                                   dispatch_get_main_queue(), ^{
+                                        [weakO setEnabled:YES];
+                                    });
+                                }
+                            }
                         }
                     }
                     return YES;
