@@ -1007,10 +1007,11 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    /* v23: the other pan (edge/global) must not turn this same physical swipe
-     * into a second back. Use a wider window ONLY for a different pan; the
-     * short kBXBackCooldown still applies to a genuine follow-up swipe. */
-    if (sLastFirePan && pan != sLastFirePan && now - sLastFire < 0.60) {
+    /* v24: the other pan (edge/global) must not turn this same physical swipe
+     * into a second back. A short window is enough (both pans react within
+     * ~0.05s of one physical swipe); 0.60s was too long and swallowed genuine
+     * quick follow-up swipes. */
+    if (sLastFirePan && pan != sLastFirePan && now - sLastFire < 0.30) {
         BXLog(@"dual-pan ignore other pan dt=%.2f mode=%ld", now - sLastFire, (long)mode);
         objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1123,7 +1124,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v23.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v24.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
