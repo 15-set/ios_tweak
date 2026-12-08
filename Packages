@@ -403,6 +403,25 @@ Author: Axs & kanuo
 Icon: https://axs66.github.io/pro/icon/clean.png
 Sileodepiction: https://axs66.github.io/pro/sileodepiction/clean/js.json
 
+Package: com.daodao.goodwifi
+Architecture: iphoneos-arm64e
+Version: 1.7.5
+Maintainer: daodao
+Installed-Size: 500
+Depends: mobilesubstrate, preferenceloader, firmware (>= 13.0)
+Conflicts: com.julioverne.goodwifi, com.qms.goodwifi, com.hk.goodwifi, com.daodao.goodwifi16
+Filename: debs/com.daodao.goodwifi_1.7.5_iphoneos-arm64e.deb
+Size: 71792
+MD5sum: ec12becce7b358525f3072db39819134
+SHA1: d8efaa82ac1bd75fc04fa6e2f97314c5a39672c6
+SHA256: fd17a6297489f857968919576f3d70947ea888a8a62055eb0919a6c582aadcd0
+SHA512: 47832576c671792fb5adf52af1b5d7498e4afaea76d57804fe375ee2021a551953d5f1422faeb162a90484beb2deb64acfcf4045bea98ff414a94f58c78eff7c
+Section: 插件
+Description: 更好的 WiFi 配置，查看 WiFi 信道、加密方式和密码、信号值，去除 RSSI 限制，显示 MAC 地址等；简体中文优化版。
+Name: GoodWiFi(RootHide)
+Author: julioverne & daodao
+SileoDepiction: https://xiangfeidexiaohuo.github.io/sileodepiction/goodwifi/js.json
+
 Package: com.hk.zetsu.cn.rl
 Architecture: iphoneos-arm64e
 Version: 1.6.1
