@@ -1,16 +1,14 @@
 /*
- * BXSettingsHook v22
+ * BXSettingsHook v23
  *
  * Compiled INTO BXEdgeSwipeBack.dylib (no separate injection filter).
  * Replaces BottomxAppListController's specifiers with a manual Bundle ID
  * editor: a clearly labelled "add" button + only the IDs the user added.
  *
- * v22: the previous PSEditTextCell did not give a usable add flow in the
- * Settings app (user saw an input/search-looking row but no way to commit).
- * It is replaced by a button that opens an alert with a text field and an
- * explicit "add" action. Also fixes white/black list detection: reading
- * controller.specifier.userInfo returned nil here, so everything went into
- * the whitelist; fall back to the specifier name and controller title.
+ * v23: v22's add button did not respond - "action" was stored as an NSString
+ * where Preferences expects a SEL. Store the SEL itself and also register a
+ * no-argument variant. Log the built specifiers so a non-working page is
+ * visible in swipeback.log.
  */
 
 #import <UIKit/UIKit.h>
@@ -135,7 +133,9 @@ static NSArray *BXSettingsSpecs(id controller) {
                                                      detail:nil
                                                        cell:PSButtonCell
                                                        edit:nil];
-    [add setProperty:NSStringFromSelector(addSel) forKey:@"action"];
+    /* v23: PSSpecifier's "action" must be a SEL, not an NSString. v22 stored
+     * a string so the row was visible but tapping it did nothing. */
+    [add setProperty:addSel forKey:@"action"];
     [specs addObject:add];
 
     NSArray *ids = BXReadIDs(key);
@@ -155,11 +155,15 @@ static NSArray *BXSettingsSpecs(id controller) {
                                                           detail:nil
                                                             cell:PSButtonCell
                                                             edit:nil];
-        [row setProperty:NSStringFromSelector(removeSel) forKey:@"action"];
+        [row setProperty:removeSel forKey:@"action"];
         [row setProperty:bid forKey:@"bxBundleId"];
         [row setProperty:key forKey:@"bxSetKey"];
         [specs addObject:row];
     }
+    BXSettingsLog([NSString stringWithFormat:
+                   @"specs built key=%@ count=%lu add=%@ remove=%@",
+                   key, (unsigned long)ids.count + 3,
+                   NSStringFromSelector(addSel), NSStringFromSelector(removeSel)]);
     return specs;
 }
 
@@ -243,6 +247,11 @@ BOOL BXInstallSettingsHook(void) {
         BXPromptAdd(me, spec);
     });
     class_addMethod(c, NSSelectorFromString(@"bxPromptAdd:"), promptIMP, "v@:@");
+    /* Preferences may invoke the action with no argument on some iOS builds. */
+    IMP prompt0IMP = imp_implementationWithBlock(^void(id me) {
+        BXPromptAdd(me, nil);
+    });
+    class_addMethod(c, NSSelectorFromString(@"bxPromptAdd"), prompt0IMP, "v@:");
 
     IMP removeIMP = imp_implementationWithBlock(^void(id me, id spec) {
         BXRemoveBundle(me, spec);
@@ -255,6 +264,6 @@ BOOL BXInstallSettingsHook(void) {
     method_setImplementation(specMethod, specsIMP);
 
     installed = YES;
-    BXSettingsLog(@"hook installed on BottomxAppListController v22");
+    BXSettingsLog(@"hook installed on BottomxAppListController v23");
     return YES;
 }
