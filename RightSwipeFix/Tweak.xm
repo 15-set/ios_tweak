@@ -913,20 +913,21 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    /* Direction must be horizontal. On Changed use only the strict distance
-     * gate (never the velocity shortcut) so a twitchy list scroll can't fire
-     * mid-swipe; on Ended keep the original short-travel + speed feel. */
+    /* Direction must be horizontal. v22: GLOBAL mode accepts BOTH directions.
+     * The field log showed real back attempts in cracked apps / Messages being
+     * thrown away here (ignore ... tx=-229) because global only allowed a
+     * left-to-right swipe. Edge mode stays right-edge -> left, as before.
+     * List scrolling is still rejected by the same-axis contentOffset check
+     * below, so accepting either horizontal direction does not make lists
+     * fire a back. */
     BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
+    BOOL dirOK = isGlobal ? (fabs(t.x) >= kBXTriggerDistance * 0.55)
                           : (t.x <= -kBXTriggerDistance * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
-        /* v15: fire earlier on Changed so a quick short swipe is not dropped.
-         * Still requires horizontal dominance (checked below), so scrolling a
-         * list cannot fire this. */
         enough = dirOK && (fabs(t.x) >= kBXChangedTriggerDist);
     } else {
-        BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+        BOOL fastEnough = isGlobal ? (fabs(v.x) >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
         enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
     }
 
@@ -1012,8 +1013,9 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    BXLog(@"recognize mode=%@ state=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
+    BXLog(@"recognize mode=%@ dir=%@ state=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
           isGlobal ? @"global" : @"edge",
+          t.x >= 0 ? @"right" : @"left",
           st == UIGestureRecognizerStateChanged ? @"changed" : @"ended",
           t.x, t.y, v.x, v.y, start.x);
 
@@ -1106,7 +1108,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v21.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v22.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
