@@ -1,0 +1,9 @@
+Package: com.colorblack.bottomxs.rightswipefix
+Name: BXEdgeSwipeBack Fix Build
+Version: 2.0.0
+Architecture: iphoneos-arm64e
+Maintainer: WorkBuddy
+Author: WorkBuddy
+Section: Tweaks
+Depends: mobilesubstrate | ellekit, firmware (>= 14.0)
+Description: Right-edge swipe back replacement dylib for Bottom-x build only.
