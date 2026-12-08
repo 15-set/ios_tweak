@@ -40,6 +40,9 @@ static const CGFloat kBXVelocityGate   = 220.0;
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
 
+/* One physical swipe must never produce two back steps. */
+static const NSTimeInterval kBXBackCooldown = 0.6;
+
 static BOOL BXDebugLog(void);
 
 /* ---------------- logging ---------------- */
@@ -223,6 +226,53 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
 }
 
 /*
+ * Did the system's own interactive-pop (or any other transition) already start
+ * moving the page? The global swipe is left->right, the same direction as
+ * UINavigationController's interactivePopGestureRecognizer, so one physical
+ * swipe can be consumed by BOTH. When that happens the system pops one level
+ * and BXPerformBack pops another -> two levels at once. Bail out completely
+ * while a transition is in flight so one swipe always equals one level.
+ */
+static BOOL BXTransitionInFlight(void) {
+    id top = BXTopViewController();
+    if (!top) return NO;
+
+    /* walk up the presented chain too: a covering VC may be dismissing. */
+    id vc = top;
+    NSInteger guard = 0;
+    while (vc && guard++ < 32) {
+        if ([vc isKindOfClass:[UIViewController class]]) {
+            UIViewController *uivc = (UIViewController *)vc;
+            if ([uivc isMovingFromParentViewController] || [uivc isBeingDismissed] ||
+                [uivc transitionCoordinator]) {
+                return YES;
+            }
+        }
+        if (![vc respondsToSelector:@selector(presentingViewController)]) break;
+        id p = [(UIViewController *)vc presentingViewController];
+        if (!p) break;
+        vc = p;
+    }
+
+    UINavigationController *nav = BXFindNav(top, 0);
+    if (!nav && [top isKindOfClass:[UIViewController class]]) {
+        UIViewController *uivc = (UIViewController *)top;
+        if ([uivc respondsToSelector:@selector(navigationController)]) {
+            UINavigationController *nc = [uivc navigationController];
+            if ([nc isKindOfClass:[UINavigationController class]]) nav = nc;
+        }
+    }
+    if (nav) {
+        if ([nav transitionCoordinator]) return YES;
+        UIViewController *topVC = [nav topViewController];
+        if (topVC && ([topVC isMovingFromParentViewController] || [topVC isBeingDismissed])) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/*
  * One gesture = exactly one level back, matching a real home-indicator tap:
  *   pop one nav level -> dismiss one presented VC -> webview back one page
  *   -> already at root: go home.
@@ -230,6 +280,11 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(void) {
+    if (BXTransitionInFlight()) {
+        BXLog(@"back: skip, system transition already in flight");
+        return;
+    }
+
     UIWindow *window = BXKeyWindow();
     id top = BXTopViewController();
 
@@ -315,6 +370,18 @@ static Class BXDelegateClass(void) {
                         simIMP, "B@:@@");
 
         IMP reqIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
+            @try {
+                NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
+                NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
+                /* Let the system's left-edge back gesture win when both start
+                 * together; otherwise one swipe returns two levels. */
+                if (mode == kBXModeGlobal && o.enabled &&
+                    [o isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) {
+                    return YES;
+                }
+            } @catch (NSException *e) {
+                /* ignore */
+            }
             return NO;
         });
         class_addMethod(cls,
@@ -378,7 +445,10 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - sLastFire < 0.25) return;
+    if (now - sLastFire < kBXBackCooldown) {
+        if (BXDebugLog()) BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
+        return;
+    }
     sLastFire = now;
 
     BXLog(@"recognize mode=%@ tx=%.1f vx=%.1f",
