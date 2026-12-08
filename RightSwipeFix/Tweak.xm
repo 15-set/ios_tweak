@@ -296,33 +296,17 @@ static BOOL BXTransitionInFlight(void) {
     id top = BXTopViewController();
     if (!top) return NO;
 
-    /* v15: distinguish OUR OWN pop animation from the system's interactive
-     * pop. Without this, a quick follow-up swipe lands while our own 0.12s pop
-     * is still running, transitionCoordinator is non-nil, and we silently drop
-     * the swipe -> the user feels a "pause" between consecutive backs. If we
-     * started a pop very recently, treat the in-flight transition as ours and
-     * allow the next back to proceed. The 0.15s cooldown + kBXConsumedKey still
-     * guarantee one level per physical gesture, so this cannot double-pop. */
-    CFAbsoluteTime ourPopAge = CFAbsoluteTimeGetCurrent() - sOurPopAt;
-    BOOL ourOwnTransition = (sOurPopAt > 0 && ourPopAge >= 0 && ourPopAge < 0.35);
-
-    /* walk up the presented chain too: a covering VC may be dismissing. */
-    id vc = top;
-    NSInteger guard = 0;
-    while (vc && guard++ < 32) {
-        if ([vc isKindOfClass:[UIViewController class]]) {
-            UIViewController *uivc = (UIViewController *)vc;
-            if ([uivc isMovingFromParentViewController] || [uivc isBeingDismissed] ||
-                [uivc transitionCoordinator]) {
-                if (!ourOwnTransition) return YES;
-            }
-        }
-        if (![vc respondsToSelector:@selector(presentingViewController)]) break;
-        id p = [(UIViewController *)vc presentingViewController];
-        if (!p) break;
-        vc = p;
-    }
-
+    /* v16: the ONLY transition we must genuinely yield to is the SYSTEM's
+     * interactive pop gesture being actively dragged by the user's finger.
+     * That is what can pop a level on its own and double-pop with ours.
+     *
+     * v15 wrongly treated any non-nil transitionCoordinator as a blocker and
+     * used a 0.35s "our own pop" time window. When a page's transition ran a
+     * little longer, the follow-up swipe landed just outside that window, got
+     * classified as "transition in flight" and was silently dropped -> the
+     * user had to swipe again, which felt like a pause only between the 1st
+     * and 2nd back. Checking the gesture's live state has no timing window at
+     * all, so our own fast pop can never block the next back. */
     UINavigationController *nav = BXFindNav(top, 0);
     if (!nav && [top isKindOfClass:[UIViewController class]]) {
         UIViewController *uivc = (UIViewController *)top;
@@ -332,13 +316,32 @@ static BOOL BXTransitionInFlight(void) {
         }
     }
     if (nav) {
-        if ([nav transitionCoordinator]) {
-            if (!ourOwnTransition) return YES;
+        @try {
+            UIGestureRecognizer *ipg = [nav interactivePopGestureRecognizer];
+            if (ipg && (ipg.state == UIGestureRecognizerStateBegan ||
+                        ipg.state == UIGestureRecognizerStateChanged)) {
+                return YES;  /* system pop actively tracking a finger: yield */
+            }
+        } @catch (NSException *e) {
+            /* ignore */
         }
-        UIViewController *topVC = [nav topViewController];
-        if (topVC && ([topVC isMovingFromParentViewController] || [topVC isBeingDismissed])) {
-            if (!ourOwnTransition) return YES;
+    }
+
+    /* A covering VC being dismissed by something else (not our pop) still
+     * warrants a yield. Ignore dismissals we just caused ourselves. */
+    CFAbsoluteTime ourPopAge = CFAbsoluteTimeGetCurrent() - sOurPopAt;
+    BOOL ourOwnTransition = (sOurPopAt > 0 && ourPopAge >= 0 && ourPopAge < 0.8);
+    id vc = top;
+    NSInteger guard = 0;
+    while (vc && guard++ < 32) {
+        if ([vc isKindOfClass:[UIViewController class]]) {
+            UIViewController *uivc = (UIViewController *)vc;
+            if ([uivc isBeingDismissed] && !ourOwnTransition) return YES;
         }
+        if (![vc respondsToSelector:@selector(presentingViewController)]) break;
+        id p = [(UIViewController *)vc presentingViewController];
+        if (!p) break;
+        vc = p;
     }
     return NO;
 }
@@ -754,10 +757,12 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
 
     if (!horizontal || !enough) {
         /* Not there yet on Changed: leave the gesture unconsumed so a later
-         * Changed (or Ended) can still fire. Only log on Ended to avoid spam. */
-        if (st == UIGestureRecognizerStateEnded && BXDebugLog()) {
-            BXLog(@"ignore mode=%ld start=%.1f tx=%.1f ty=%.1f vx=%.1f vy=%.1f",
-                  (long)mode, start.x, t.x, t.y, v.x, v.y);
+         * Changed (or Ended) can still fire. v16: log every rejected Ended
+         * unconditionally - a dropped quick swipe was invisible before because
+         * this line sat behind the debug switch, which hid the actual cause. */
+        if (st == UIGestureRecognizerStateEnded) {
+            BXLog(@"ignore mode=%ld st=ended h=%d e=%d start=%.1f tx=%.1f ty=%.1f vx=%.1f vy=%.1f",
+                  (long)mode, horizontal, enough, start.x, t.x, t.y, v.x, v.y);
         }
         return;
     }
@@ -870,7 +875,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v15.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v16.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
