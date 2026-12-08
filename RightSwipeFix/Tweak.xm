@@ -207,22 +207,6 @@ static id BXTopViewController(void) {
     return vc;
 }
 
-static NSString *BXTopSnapshot(void) {
-    id vc = BXTopViewController();
-    NSMutableString *s = [NSMutableString string];
-    NSInteger guard = 0;
-    while (vc && guard++ < 32) {
-        [s appendFormat:@"%p:%@|", vc, NSStringFromClass([vc class])];
-        id next = nil;
-        if ([vc respondsToSelector:@selector(presentedViewController)]) next = [vc presentedViewController];
-        if (!next) break;
-        vc = next;
-    }
-    UINavigationController *nav = BXFindNav([BXKeyWindow() rootViewController], 0);
-    [s appendFormat:@"#%lu", (unsigned long)(nav ? nav.viewControllers.count : 0)];
-    return s;
-}
-
 static void BXWKWebGoBack(UIView *view, NSInteger depth) {
     if (!view || depth > 12) return;
     if ([view isKindOfClass:[WKWebView class]]) {
