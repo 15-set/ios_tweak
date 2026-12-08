@@ -66,6 +66,7 @@ static UIPanGestureRecognizer *sCurrentPan = nil;
 static const NSTimeInterval kBXBackCooldown = 0.15;
 
 static BOOL BXDebugLog(void);
+static BOOL BXIsMessagesApp(void);  /* v20: defined below, used by back-yield logic */
 
 /* ---------------- logging ---------------- */
 
@@ -955,10 +956,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
           st == UIGestureRecognizerStateChanged ? @"changed" : @"ended",
           t.x, t.y, v.x, v.y, start.x);
 
-    Class haptic = objc_getClass("BXHaptic");
-    if (haptic && [haptic respondsToSelector:@selector(fireIfEnabled)]) {
-        ((void (*)(id, SEL))objc_msgSend)((id)haptic, @selector(fireIfEnabled));
-    }
+    /* v20: removed BXHaptic call - haptic feedback belongs to the deleted
+     * home-indicator feature; gesture back itself is unaffected. */
 
     /* Do the real one-level back directly (BXRouter +routeTap needs a tapID
      * context and was proven a no-op in the field). */
