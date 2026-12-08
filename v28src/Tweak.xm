@@ -933,16 +933,28 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
 
     /* A real back swipe on a list leaves contentOffset alone; an actual scroll
      * moves it. If the list under the finger scrolled, this gesture is a scroll
-     * - consume it so neither this Changed nor the later Ended fires a back. */
+     * - consume it so neither this Changed nor the later Ended fires a back.
+     *
+     * v35: judge only the axis that matters for THIS gesture. A back swipe is
+     * horizontal, so only a HORIZONTAL contentOffset change can mean a real
+     * horizontal scroll that should win. Vertical jitter is irrelevant here:
+     * short-video feeds (Bilibili's video feed, swipeback-29.log) leave a
+     * vertical scroll container whose contentOffset.y drifts 7-25px during a
+     * horizontal back swipe; summing |dx|+|dy| mistook that for a scroll and
+     * swallowed every back swipe on the video page (while comments/live, which
+     * have no such drifting container, still worked). Pure vertical scrolling
+     * is already rejected by the horizontal-dominance gate above, so ignoring
+     * dy here loses no protection. */
     if (isGlobal) {
         UIScrollView *sv = objc_getAssociatedObject(pan, &kBXScrollViewKey);
         NSValue *startOffValue = objc_getAssociatedObject(pan, &kBXStartOffsetKey);
         if (sv && startOffValue) {
             CGPoint nowOff = [sv contentOffset];
             CGPoint startOff = [startOffValue CGPointValue];
-            CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
-            if (moved > 6.0) {
-                BXLog(@"skip: list scrolled moved=%.1f", moved);
+            CGFloat movedX = fabs(nowOff.x - startOff.x);
+            CGFloat movedY = fabs(nowOff.y - startOff.y);
+            if (movedX > 12.0) {
+                BXLog(@"skip: list scrolled horizontal movedX=%.1f movedY=%.1f", movedX, movedY);
                 objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
@@ -1086,6 +1098,9 @@ static void BXSweepWindows(void) {
     if (key) BXInstallOnWindow(key);
 }
 
+/* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
+extern void BXALInstallAppListHook(void);
+
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
@@ -1094,6 +1109,18 @@ __attribute__((constructor)) static void BXInit(void) {
         BXAddActionMethod();
         BXLog(@"init v28.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
+
+        /* Only the Settings process needs the app-list editor hook. Retry a
+         * few times: Preferences.framework may still be loading at ctor time. */
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            for (NSNumber *d in @[@0.0, @0.5, @2.0]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                               (int64_t)([d doubleValue] * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    BXALInstallAppListHook();
+                });
+            }
+        }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
