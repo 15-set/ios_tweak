@@ -28,6 +28,7 @@ static const char kBXModeKey        = 'm';
 static const char kBXPanKey         = 'p';
 static const char kBXScrollViewKey  = 'c';
 static const char kBXStartOffsetKey = 'o';
+static const char kBXHitVCKey       = 'h';
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -42,6 +43,7 @@ static const CGFloat kBXDirectionRatio  = 1.35;  /* mild horizontal-dominance hi
 
 static CFAbsoluteTime sLastFire = 0;
 static NSArray *sNotificationTokens = nil;
+static UIPanGestureRecognizer *sCurrentPan = nil;
 
 /* One physical swipe must never produce two back steps. */
 static const NSTimeInterval kBXBackCooldown = 0.8;
@@ -320,6 +322,122 @@ static BOOL BXTransitionInFlight(void) {
  * by BXTransitionInFlight() (bail while iOS is already transitioning) and by
  * the mutual-exclusion delegate below. */
 
+/* ---------------- locate the nav that actually owns the visible page ---------------- */
+/*
+ * The v10 approach (descend from window.rootViewController) was unreliable:
+ * Settings has an OUTER UINavigationController whose stack is
+ * [PSUIPrefsListController, PSUIPrefsRootController], and PSUIPrefsRootController
+ * is ITSELF a UINavigationController (stack 2-3). Whichever one BXTopViewController
+ * stopped at decided which stack got popped, so the same swipe sometimes popped
+ * the inner stack (correct, one level) and sometimes the outer stack (removed the
+ * whole inner nav = "three levels at once").
+ *
+ * v11 fixes this by starting from the finger: hit-test the touch point, walk the
+ * responder chain up to the UIViewController actually under the finger, then pick
+ * the INNERMOST navigation controller whose stack contains that VC. That nav is
+ * unambiguously the one showing the page the user is looking at, so popping it is
+ * always exactly one level.
+ */
+static UIViewController *BXViewControllerAtPoint(UIView *root, CGPoint pInWindow,
+                                                 UIView *refWindow) {
+    if (!root || !refWindow) return nil;
+    if (root.hidden || root.alpha < 0.01) return nil;
+    CGPoint local = [root convertPoint:pInWindow fromView:refWindow];
+    if (!CGRectContainsPoint(root.bounds, local)) return nil;
+    /* deepest subview first */
+    NSArray *subs = [root subviews];
+    for (UIView *sub in subs) {
+        UIViewController *vc = BXViewControllerAtPoint(sub, pInWindow, refWindow);
+        if (vc) return vc;
+    }
+    /* this view's own next responder may be a view controller */
+    UIResponder *r = [root nextResponder];
+    while (r) {
+        if ([r isKindOfClass:[UIViewController class]]) return (UIViewController *)r;
+        r = [r nextResponder];
+    }
+    return nil;
+}
+
+static void BXCollectNavs(id vc, NSMutableArray *out, NSInteger depth) {
+    if (!vc || depth > 24) return;
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        if (![out containsObject:vc]) [out addObject:vc];
+    }
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    UIViewController *uivc = (UIViewController *)vc;
+    for (UIViewController *child in [uivc childViewControllers]) {
+        BXCollectNavs(child, out, depth + 1);
+    }
+    id presented = [uivc presentedViewController];
+    if (presented) BXCollectNavs(presented, out, depth + 1);
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *stackVC in [(UINavigationController *)vc viewControllers]) {
+            BXCollectNavs(stackVC, out, depth + 1);
+        }
+    }
+}
+
+/* Pick the nav that DIRECTLY owns the finger's VC. "Innermost" must NOT be
+ * guessed from stack depth: in Settings the outer nav has stack=2 while the
+ * inner PSUIPrefsRootController has stack=3, so "smallest stack" picks the
+ * wrong (outer) one. The correct nav is simply vc.navigationController - the
+ * controller that pushed the very page under the finger. */
+static UINavigationController *BXNavForViewController(UIViewController *vc) {
+    if (!vc || ![vc isKindOfClass:[UIViewController class]]) return nil;
+
+    /* 1) the VC's own navigation controller is unambiguously the owner */
+    if ([vc respondsToSelector:@selector(navigationController)]) {
+        UINavigationController *nav = [vc navigationController];
+        if ([nav isKindOfClass:[UINavigationController class]] && nav.viewControllers.count > 1) {
+            BXLog(@"nav-for-vc owner: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
+                  (unsigned long)[nav viewControllers].count, NSStringFromClass([vc class]));
+            return nav;
+        }
+    }
+
+    /* 2) the VC may itself be a nav (e.g. finger landed on an embedded nav) */
+    if ([vc isKindOfClass:[UINavigationController class]] &&
+        [(UINavigationController *)vc viewControllers].count > 1) {
+        BXLog(@"nav-for-vc self: %@ stack=%lu", NSStringFromClass([vc class]),
+              (unsigned long)[(UINavigationController *)vc viewControllers].count);
+        return (UINavigationController *)vc;
+    }
+
+    /* 3) walk parents up: first ancestor with a poppable nav wins */
+    UIViewController *cur = [vc parentViewController];
+    NSInteger guard = 0;
+    while (cur && guard++ < 32) {
+        UINavigationController *nav = [cur navigationController];
+        if ([nav isKindOfClass:[UINavigationController class]] && nav.viewControllers.count > 1) {
+            BXLog(@"nav-for-vc parent: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
+                  (unsigned long)[nav viewControllers].count, NSStringFromClass([vc class]));
+            return nav;
+        }
+        if ([cur isKindOfClass:[UINavigationController class]] &&
+            [(UINavigationController *)cur viewControllers].count > 1) {
+            BXLog(@"nav-for-vc parentNav: %@ stack=%lu vc=%@", NSStringFromClass([cur class]),
+                  (unsigned long)[(UINavigationController *)cur viewControllers].count,
+                  NSStringFromClass([vc class]));
+            return (UINavigationController *)cur;
+        }
+        cur = [cur parentViewController];
+    }
+
+    /* 4) last resort: collect all navs and take the deepest poppable one */
+    UIApplication *app = [UIApplication sharedApplication];
+    NSMutableArray *navs = [NSMutableArray array];
+    for (UIWindow *w in [app windows]) BXCollectNavs([w rootViewController], navs, 0);
+    UINavigationController *best = nil;
+    for (UINavigationController *nav in navs) {
+        if (nav.viewControllers.count > 1 &&
+            (!best || nav.viewControllers.count > best.viewControllers.count)) best = nav;
+    }
+    if (best) BXLog(@"nav-for-vc fallback: %@ stack=%lu vc=%@", NSStringFromClass([best class]),
+                    (unsigned long)[best viewControllers].count, NSStringFromClass([vc class]));
+    return best;
+}
+
 /*
  * The stock UINavigationController back gesture is a
  * UIScreenEdgePanGestureRecognizer exposed as interactivePopGestureRecognizer.
@@ -359,15 +477,19 @@ static void BXPerformBack(BOOL isGlobal) {
      * had already claimed the swipe and popped its own level. */
 
     UIWindow *window = BXKeyWindow();
-    id top = BXTopViewController();
 
-    UINavigationController *nav = BXFindNav(top, 0);
+    /* Which page was under the finger when the gesture began? */
+    id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
+    if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
+
+    UINavigationController *nav = BXNavForViewController(hitVC);
     if (nav && nav.viewControllers.count > 1) {
         [nav popViewControllerAnimated:YES];
         BXLog(@"back: nav pop one level -> %@", NSStringFromClass([[nav topViewController] class]));
         return;
     }
 
+    id top = BXTopViewController();
     if ([top isKindOfClass:[UIViewController class]] && [top presentingViewController]) {
         [(UIViewController *)top dismissViewControllerAnimated:YES completion:nil];
         BXLog(@"back: dismiss one presented VC");
@@ -426,6 +548,13 @@ static Class BXDelegateClass(void) {
                 if (width < 40) return NO;
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+                /* Record the exact VC under the finger. This is the page the
+                 * user is actually looking at; the nav owning it is the one we
+                 * must pop (never guess from window.rootViewController). */
+                UIViewController *hitVC = BXViewControllerAtPoint(view, p, view);
+                objc_setAssociatedObject(g, &kBXHitVCKey, hitVC ?: [NSNull null],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
                 /* Remember the list under the start point and its offset, so
@@ -516,6 +645,7 @@ static id BXDelegate(void) {
 static void BXHandlePan(UIPanGestureRecognizer *pan) {
     if (pan.state != UIGestureRecognizerStateEnded) return;
 
+    sCurrentPan = pan;
     NSNumber *modeNum = objc_getAssociatedObject(pan, &kBXModeKey);
     NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
     BOOL isGlobal = (mode == kBXModeGlobal);
@@ -667,7 +797,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v10.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v11.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
