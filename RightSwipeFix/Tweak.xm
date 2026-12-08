@@ -29,6 +29,7 @@ static const char kBXPanKey         = 'p';
 static const char kBXScrollViewKey  = 'c';
 static const char kBXStartOffsetKey = 'o';
 static const char kBXHitVCKey       = 'h';
+static const char kBXConsumedKey    = 'n';  /* this physical gesture already produced a decision */
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -555,6 +556,10 @@ static Class BXDelegateClass(void) {
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                /* New physical gesture: clear the "already decided" flag so
+                 * this swipe can fire again. */
+                objc_setAssociatedObject(g, &kBXConsumedKey, nil,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
                 /* Record the exact VC under the finger. This is the page the
                  * user is actually looking at; the nav owning it is the one we
@@ -649,7 +654,17 @@ static id BXDelegate(void) {
 /* ---------------- gesture action ---------------- */
 
 static void BXHandlePan(UIPanGestureRecognizer *pan) {
-    if (pan.state != UIGestureRecognizerStateEnded) return;
+    /* Fire as soon as the finger travels far enough (Changed), so the page
+     * starts returning while the finger is still moving - like the system's
+     * interactive pop, which tracks the finger instead of waiting for lift-off.
+     * Ended stays as a fallback for slow swipes that never reach the threshold
+     * until release. One physical gesture = at most one back (kBXConsumedKey). */
+    UIGestureRecognizerState st = pan.state;
+    if (st != UIGestureRecognizerStateChanged && st != UIGestureRecognizerStateEnded) return;
+
+    /* Already made a decision for this gesture (fired a back or skipped a
+     * scroll) - ignore every later Changed/Ended callback from the same swipe. */
+    if (objc_getAssociatedObject(pan, &kBXConsumedKey)) return;
 
     sCurrentPan = pan;
     NSNumber *modeNum = objc_getAssociatedObject(pan, &kBXModeKey);
@@ -666,25 +681,28 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    /* Original trigger feel restored: short travel + speed gate, same as the
-     * version the user liked. We no longer fight scroll gestures by making the
-     * swipe longer; instead we detect an actual list scroll below. */
+    /* Direction must be horizontal. On Changed use only the strict distance
+     * gate (never the velocity shortcut) so a twitchy list scroll can't fire
+     * mid-swipe; on Ended keep the original short-travel + speed feel. */
     BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
     BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
                           : (t.x <= -kBXTriggerDistance * 0.55);
-    BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
-    BOOL enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
+    BOOL enough;
+    if (st == UIGestureRecognizerStateChanged) {
+        enough = dirOK && (fabs(t.x) >= kBXTriggerDistance);
+    } else {
+        BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+        enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
+    }
 
     if (!isGlobal && startValue) {
         CGFloat band = MIN(kBXEdgeBand, CGRectGetWidth(view.bounds) * 0.4);
         if (start.x < CGRectGetWidth(view.bounds) - band) enough = NO;
     }
 
-    /* THE FIX for vertical-scroll misfires: global back only counts if the
-     * list under the finger did NOT actually scroll. A real left-to-right back
-     * swipe on a scrolling list leaves contentOffset alone; a scroll (even one
-     * with a slight sideways drift) moves it. Only apply to global mode, since
-     * the right-edge swipe starts outside the content area anyway. */
+    /* A real back swipe on a list leaves contentOffset alone; an actual scroll
+     * moves it. If the list under the finger scrolled, this gesture is a scroll
+     * - consume it so neither this Changed nor the later Ended fires a back. */
     if (isGlobal) {
         UIScrollView *sv = objc_getAssociatedObject(pan, &kBXScrollViewKey);
         NSValue *startOffValue = objc_getAssociatedObject(pan, &kBXStartOffsetKey);
@@ -694,7 +712,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
             CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
             if (moved > 6.0) {
                 BXLog(@"skip: list scrolled moved=%.1f", moved);
-                objc_setAssociatedObject(pan, &kBXScrollViewKey, nil,
+                objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
             }
@@ -702,7 +720,9 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
 
     if (!horizontal || !enough) {
-        if (BXDebugLog()) {
+        /* Not there yet on Changed: leave the gesture unconsumed so a later
+         * Changed (or Ended) can still fire. Only log on Ended to avoid spam. */
+        if (st == UIGestureRecognizerStateEnded && BXDebugLog()) {
             BXLog(@"ignore mode=%ld start=%.1f tx=%.1f ty=%.1f vx=%.1f vy=%.1f",
                   (long)mode, start.x, t.x, t.y, v.x, v.y);
         }
@@ -716,19 +736,23 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
     sLastFire = now;
 
-    BXLog(@"recognize mode=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
-          isGlobal ? @"global" : @"edge", t.x, t.y, v.x, v.y, start.x);
+    /* Decide once: mark consumed before performing so no later callback of
+     * this same gesture can add a second level. */
+    objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    BXLog(@"recognize mode=%@ state=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
+          isGlobal ? @"global" : @"edge",
+          st == UIGestureRecognizerStateChanged ? @"changed" : @"ended",
+          t.x, t.y, v.x, v.y, start.x);
 
     Class haptic = objc_getClass("BXHaptic");
     if (haptic && [haptic respondsToSelector:@selector(fireIfEnabled)]) {
         ((void (*)(id, SEL))objc_msgSend)((id)haptic, @selector(fireIfEnabled));
     }
 
-    /*
-     * BXRouter +routeTap was proven to be a no-op in the field (log showed
-     * every recognize dispatching routeTap yet no page change) because it
-     * needs a tapID context. Do the real one-level back directly instead.
-     */
+    /* Do the real one-level back directly (BXRouter +routeTap needs a tapID
+     * context and was proven a no-op in the field). */
     BXLog(@"perform one-step back mode=%@", isGlobal ? @"global" : @"edge");
     BXPerformBack(isGlobal);
 }
@@ -813,7 +837,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v13.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v14.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
