@@ -201,13 +201,30 @@ static UINavigationController *BXFindNav(id vc, NSInteger depth) {
     return nil;
 }
 
+/* Descend to the VC actually on screen, through BOTH navigation stacks and
+ * presented VCs. The old version only followed presentedViewController, so in
+ * Settings it stopped at the OUTER UINavigationController (whose stack is
+ * [PSUIPrefsListController, PSUIPrefsRootController]) and BXFindNav popped that
+ * outer stack - removing the whole inner PSUIPrefsRootController at once. That
+ * is the "returns two levels" the field log showed: stack=3 inner nav vanished
+ * and the outer nav dropped 2 -> 1 in a single swipe. */
 static id BXTopViewController(void) {
     UIWindow *window = BXKeyWindow();
     id vc = [window rootViewController];
     NSInteger guard = 0;
-    while (vc && [vc respondsToSelector:@selector(presentedViewController)] && guard++ < 32) {
-        id next = [vc presentedViewController];
-        if (!next) break;
+    while (vc && guard++ < 32) {
+        id next = nil;
+        if ([vc isKindOfClass:[UINavigationController class]]) {
+            UINavigationController *nav = (UINavigationController *)vc;
+            next = [nav visibleViewController];
+            if (!next) next = [nav topViewController];
+        } else if ([vc isKindOfClass:[UITabBarController class]]) {
+            next = [(UITabBarController *)vc selectedViewController];
+        }
+        if (!next && [vc respondsToSelector:@selector(presentedViewController)]) {
+            next = [(UIViewController *)vc presentedViewController];
+        }
+        if (!next || next == vc) break;
         vc = next;
     }
     return vc;
@@ -295,71 +312,13 @@ static BOOL BXTransitionInFlight(void) {
     return NO;
 }
 
-/*
- * Temporarily turn off UINavigationController's built-in left-edge pop while
- * our own gesture is driving a back. A left->right swipe otherwise gets
- * consumed by BOTH the system edge gesture and our pan -> two levels.
- * Re-enable shortly after so normal system swipes still work.
- */
-/* Recursively collect every UINavigationController in a VC tree. The old code
- * only looked at BXTopViewController and missed Settings/other apps whose nav
- * sits deep in the hierarchy - which is why the system pop was never disabled
- * and one swipe still returned two levels. */
-static void BXCollectNavs(id vc, NSMutableArray *out, NSInteger depth) {
-    if (!vc || depth > 24) return;
-    if ([vc isKindOfClass:[UINavigationController class]]) [out addObject:vc];
-    if (![vc isKindOfClass:[UIViewController class]]) return;
-    UIViewController *uivc = (UIViewController *)vc;
-    for (UIViewController *child in [uivc childViewControllers]) {
-        BXCollectNavs(child, out, depth + 1);
-    }
-    id presented = [uivc presentedViewController];
-    if (presented) BXCollectNavs(presented, out, depth + 1);
-    if ([vc isKindOfClass:[UINavigationController class]]) {
-        for (UIViewController *stackVC in [(UINavigationController *)vc viewControllers]) {
-            BXCollectNavs(stackVC, out, depth + 1);
-        }
-    }
-}
-
-static void BXSuppressSystemPopBriefly(void) {
-    UIApplication *app = [UIApplication sharedApplication];
-    if (!app) return;
-    NSMutableArray *navs = [NSMutableArray array];
-    for (UIWindow *w in [app windows]) {
-        BXCollectNavs([w rootViewController], navs, 0);
-    }
-    if (!navs.count) return;
-    for (UINavigationController *nav in navs) {
-        UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
-        if (!gp || !gp.enabled) continue;
-        [gp setEnabled:NO];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (gp && ![gp isKindOfClass:[NSNull class]]) [gp setEnabled:YES];
-        });
-    }
-    BXLog(@"suppressed %lu system pop gesture(s)", (unsigned long)navs.count);
-}
-
-/* Diagnostic: dump every nav's system pop gesture state + stack depth. This
- * tells us whether the stock gesture was already active when our pan fired
- * (the likely cause of the "returns two levels" in Settings). */
-static void BXLogSystemPopStates(const char *tag) {
-    UIApplication *app = [UIApplication sharedApplication];
-    if (!app) return;
-    for (UIWindow *w in [app windows]) {
-        NSMutableArray *navs = [NSMutableArray array];
-        BXCollectNavs([w rootViewController], navs, 0);
-        for (UINavigationController *nav in navs) {
-            UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
-            if (!gp) continue;
-            BXLog(@"%s: win=%@ nav=%@ popState=%ld enabled=%d stack=%lu",
-                  tag, NSStringFromClass([w class]), NSStringFromClass([nav class]),
-                  (long)gp.state, gp.enabled, (unsigned long)[[nav viewControllers] count]);
-        }
-    }
-}
+/* NOTE: we deliberately do NOT disable the system's interactivePopGestureRecognizer.
+ * The field log proved the "two levels" came from popping the OUTER nav (fixed
+ * by descending to the visible leaf in BXTopViewController / BXFindNav), not
+ * from the system gesture stacking. Leaving it enabled keeps native swipes
+ * working in every app. One physical swipe is still guaranteed to be one level
+ * by BXTransitionInFlight() (bail while iOS is already transitioning) and by
+ * the mutual-exclusion delegate below. */
 
 /*
  * The stock UINavigationController back gesture is a
@@ -389,7 +348,6 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
-    BXLogSystemPopStates("before-pop");
     if (BXTransitionInFlight()) {
         BXLog(@"back: skip, system transition already in flight");
         return;
@@ -493,11 +451,6 @@ static Class BXDelegateClass(void) {
                     if (BXDebugLog()) BXLog(@"shouldBegin edge x=%.1f width=%.1f band=%.1f ok=%d",
                                             p.x, width, band, ok);
                 } else {
-                    /* Claim this swipe for our pan *before* the stock
-                     * left-edge pop can start. Doing it after the gesture
-                     * ended was too late and let both fire (two levels). */
-                    BXSuppressSystemPopBriefly();
-                    BXLogSystemPopStates("after-suppress");
                     BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
                 }
                 return ok;
@@ -514,10 +467,7 @@ static Class BXDelegateClass(void) {
          * that is exactly what produced two levels in one swipe. */
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
-                if (BXIsSystemBackGesture(o)) {
-                    BXLog(@"simul: deny system back gesture %@", NSStringFromClass([o class]));
-                    return NO;
-                }
+                if (BXIsSystemBackGesture(o)) return NO;
             } @catch (NSException *e) {
                 /* ignore */
             }
@@ -717,7 +667,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v9.0.0-diag bundle=%@", bid ?: @"?");
+        BXLog(@"init v10.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
