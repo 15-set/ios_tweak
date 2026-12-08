@@ -523,6 +523,11 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
 static CFAbsoluteTime sAppNativePanAt = 0;
 
 static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view) {
+    /* v20: in Messages the app's rightward cell gesture is "pin/edit", not a
+     * back - never mistake it for an app-native back or we yield and lose the
+     * swipe entirely. Our back wins there instead (see delegate below). */
+    if (BXIsMessagesApp()) return NO;
+
     UIView *v = view;
     int depth = 0;
     while (v && depth++ < 24) {
@@ -556,6 +561,46 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     } @catch (NSException *e) {
         return nil;
     }
+}
+
+/*
+ * v20: keyboard / input accessory views own their own touch gestures. The
+ * delete key in third-party keyboards (e.g. WeChat Input) supports press-and-
+ * slide-up for "delete all". Our window-level pan used to begin whenever the
+ * touch started inside the right-edge band (the delete key sits bottom-right),
+ * and cancelsTouchesInView=YES then cancelled the key's touch -> slide-up died.
+ * Detect the keyboard/input chain from the touch view and leave those touches
+ * entirely to the keyboard. This applies to BOTH edge and global modes.
+ */
+static BOOL BXIsKeyboardInputChain(UIView *v) {
+    int depth = 0;
+    while (v && depth++ < 16) {
+        NSString *cn = NSStringFromClass([v class]);
+        if ([cn rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cn rangeOfString:@"InputView" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cn rangeOfString:@"InputAccessory" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [cn rangeOfString:@"TextEffects" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [v isKindOfClass:[UITextField class]] || [v isKindOfClass:[UITextView class]]) {
+            return YES;
+        }
+        v = [v superview];
+    }
+    return NO;
+}
+
+/* v20: Messages handles a left-to-right swipe on a message cell as its own
+ * "pin/edit" action and steals the gesture from us. The user wants a swipe to
+ * go back instead. Recognise Messages so we can (a) never yield to its cell
+ * pan and (b) require its gestures to fail behind ours. */
+static BOOL BXIsMessagesApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        yes = [bid isEqualToString:@"com.apple.MobileSMS"] ||
+              [bid isEqualToString:@"com.apple.mobilesms"];
+    });
+    return yes;
 }
 
 /*
@@ -657,6 +702,17 @@ static Class BXDelegateClass(void) {
                 CGFloat width = CGRectGetWidth(view.bounds);
                 if (width < 40) return NO;
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
+
+                /* v20: never begin on the keyboard/input accessory. Otherwise
+                 * cancelsTouchesInView eats the key's own press-and-slide
+                 * gestures (WeChat Input delete-all). */
+                UIView *kbHit = BXHitViewAtPoint(view, p);
+                if (BXIsKeyboardInputChain(kbHit)) {
+                    BXLog(@"shouldBegin skip keyboard/input chain class=%@",
+                          NSStringFromClass([kbHit class]));
+                    return NO;
+                }
+
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 /* New physical gesture: clear the "already decided" flag so
@@ -711,6 +767,29 @@ static Class BXDelegateClass(void) {
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
                 if (BXIsSystemBackGesture(o)) return NO;
+                /* v20 Messages: the cell's pin/edit recognizer (often a
+                 * UISwipeGestureRecognizer or a private pan that is not the
+                 * scroll view's own) competes with our back swipe. Temporarily
+                 * disable it for this gesture so OUR left-to-right swipe wins;
+                 * restore shortly after. Scroll-view pan is never touched. */
+                if (BXIsMessagesApp() && [o isKindOfClass:[UIPanGestureRecognizer class]]) {
+                    UIView *ov = [o view];
+                    UIPanGestureRecognizer *svPan = nil;
+                    if ([ov isKindOfClass:[UIScrollView class]]) {
+                        svPan = [(UIScrollView *)ov panGestureRecognizer];
+                    }
+                    if (o != svPan && o.state == UIGestureRecognizerStateBegan) {
+                        BXLog(@"messages: suppress cell gesture %@ state=%ld",
+                              NSStringFromClass([o class]), (long)o.state);
+                        [o setEnabled:NO];
+                        UIGestureRecognizer *weakO = o;
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
+                                       dispatch_get_main_queue(), ^{
+                            [weakO setEnabled:YES];
+                        });
+                    }
+                    return NO;
+                }
             } @catch (NSException *e) {
                 /* ignore */
             }
@@ -967,7 +1046,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v19.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v20.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
