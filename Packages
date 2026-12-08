@@ -79,6 +79,106 @@ Name: 截图标记
 Author: 来了老弟 X: h_h_x_t
 icon: https://huayuarc.github.io/icon/snapper.png
 
+Package: cn.octoforce.copyvault
+Architecture: iphoneos-arm64e
+Version: 1.9.0
+Maintainer: SquidForce, Backup
+Installed-Size: 6380
+Depends: mobilesubstrate, preferenceloader, com.opa334.altlist
+Conflicts: com.squidforce.copyvault
+Filename: debs/cn.octoforce.copyvault_1.9.0_iphoneos-arm64e.deb
+Size: 1706700
+MD5sum: 1a5621471aca26b018ed683e98cd5310
+SHA1: 94cfacd0452d09fa12cbd37fd0be95627eb89ecf
+SHA256: 1c9cf44e27ee4d54d907784e3ac3178e8f5982487b217149a17027cc58cc7a9b
+SHA512: b38d7b255d4924d4e97a5fb21e94b5e340c45288eb74c0637b5b141c473127bb62c86ca988bb2b58aa171b97d367ab039d297e50a6d8cf1be02f9081d516f951
+Section: Tweaks
+Description: 激活码用户或需要激活码的用户安装这个，非激活码用户不要安装！！Do not install if you do not have an activation code!!! Your Copy Vault, Your Pasteboard
+Name: CopyVault(激活码版)
+Author: SquidForce, Backup
+SileoDepiction: https://lclrc.github.io/repo/depictions/native/cn.octoforce.copyvault/depiction.json
+
+Package: cn.octoforce.squidextender
+Architecture: iphoneos-arm64e
+Version: 3.7.4
+Maintainer: SquidForce, Backup
+Installed-Size: 9988
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader, com.opa334.libsandy
+Conflicts: com.squidforce.squidextender
+Filename: debs/cn.octoforce.squidextender_3.7.4_iphoneos-arm64e.deb
+Size: 2236912
+MD5sum: c920bd8c454f8a9f8e8ee3f2e4e51a6e
+SHA1: 4f89b8ccdda6c93b174b441c87447e13126d0b37
+SHA256: 52a03aa40b3aed65f50f32b73286f587444e5d057d8999cdc294eae46fe0bb98
+SHA512: e2b556a708f5959123a5c50de8c65f66aca43d547e2d1cb3b46c34d36e2efc9e6a640fb7b1cdc8f47ec3dc523a43163e29bd5d732b5056b8aac21abab7386581
+Section: Tweaks
+Description: 激活码用户或需要激活码的用户安装这个，非激活码用户不要安装！！Do not install if you do not have an activation code!!! Extend your keyboard to be more POWERFULL!
+Name: SquidExtender(激活码版)
+Author: SquidForce, Backup
+SileoDepiction: https://lclrc.github.io/repo/depictions/native/cn.octoforce.squidextender/depiction.json
+icon: https://huayuarc.github.io/icon/SquidExtender@2x.png
+
+Package: cn.octoforce.squidgesturepro
+Architecture: iphoneos-arm64e
+Version: 2.7.6-1
+Maintainer: SquidForce, Backup
+Installed-Size: 6668
+Depends: mobilesubstrate, preferenceloader, firmware (>= 14.0)
+Conflicts: com.lclrc.squidgesture, com.lclrc.squidgesturepro
+Filename: debs/cn.octoforce.squidgesturepro_2.7.6-1_iphoneos-arm64e.deb
+Size: 1787120
+MD5sum: b7ccedbdc6fe235dbb22d130cb0babbc
+SHA1: 11f57cd0f8f0ac2f890c53bfa9d4602f14e8d885
+SHA256: 240362fc1846f697025122e4788d04bbd1920b8f5102bcfc5642a9a14b62837a
+SHA512: 4c0713baa6401e16ada10cbc329f7eecfa02ebf16bfa8a4aaf6289c97710e04ad9d0fc82013e87479ad1d01390eb8e3c0944fe7ccf173183429648900ed783a0
+Section: Tweaks
+Description: Gestures，激活码用户或需要激活码的用户安装此包，非激活码用户不要装!
+Name: SquidGesturePro(激活码)
+Author: SquidForce, Backup
+SileoDepiction: https://lclrc.github.io/repo/depictions/native/cn.octoforce.squidgesturepro/depiction.json
+
+Package: cn.zqbb.orzfolder
+Architecture: iphoneos-arm64e
+Version: 1.6.1-3
+Maintainer: zqbb
+Installed-Size: 4148
+Depends: mobilesubstrate (>= 0.9.5000), preferenceloader, com.opa334.altlist
+Filename: debs/cn.zqbb.orzfolder_1.6.1-3_iphoneos-arm64e.deb
+Size: 1634652
+MD5sum: d99107c047d533aa3f2638e5cb8fc827
+SHA1: 57e0beb81d3d8c7074cb6f0efb6c776d58bc26b2
+SHA256: a965b6bad5543d9246b618341e794db3f776e13b6ff08b7e4204114c62a3b2b1
+SHA512: 2b931136bb90a62dc497602265c78d75ba91e0b71b3b02502e89257cb408b3003cdee9e8226b24ed7becd8794a4b7b6a70f0720dddbb8c3cac51d64f726e01ad
+Section: Tweaks
+Description: Folder Layout Customization Tool
+ - 文件夹颜值 ? 美 : 丑
+Name: Hello Folder
+Author: zqbb
+Icon: https://rootless.002599.xyz/web/icon/cn.zqbb.orzfolder
+SileoDepiction: https://rootless.002599.xyz/web/cn.zqbb.orzfolder
+
+Package: com.axs.ipslog
+Architecture: iphoneos-arm64e
+Version: 5.2.0-31
+Maintainer: Axs <qiaozhani000@163.com>
+Installed-Size: 512
+Depends: preferenceloader
+Filename: debs/com.axs.ipslog_5.2.0-31_iphoneos-arm64e.deb
+Size: 99976
+MD5sum: 22e9d9994fae4e78c87301b1c5670334
+SHA1: c1f57d46368b9da259915a906fa93ef9ec908422
+SHA256: 5d9489ce473dedaaccf9695f8dc6ea3e2fe648d6d419ebf806967b2de12c46c6
+SHA512: 4696063ac4690795d7e78486de319377f6c8976f6cc2a27b8b0753a26de06081c22a9d89919ea3b5a0dd4ec7fea83b4b9b49d87dc059e38f750f5413dadb2115
+Section: Tweaks
+Description: 设置内一键查看与分析设备上的 .ips 崩溃日志，快速定位崩溃原因。
+ * 崩溃日志查看器：按进程聚合、按时间倒序、关键字搜索、可筛选分类、可一键清空日志
+ * 解析异常类型 / 异常码 / 触发线程 / 崩溃堆栈 / 二进制映像
+ * 支持查看完整原文、复制任意字段、分享导出、删除单条与清空
+Name: IPSLog
+Author: Axs <qiaozhani000@163.com>
+Icon: https://axs66.github.io/pro/icon/ips.png
+
 Package: com.be-huge.insulation
 Architecture: iphoneos-arm64e
 Version: 0.1.38.1
@@ -118,6 +218,63 @@ Author: dvntm
 icon: https://TrollStoreX.Github.io/sileodepiction/CC18/icon.png
 SileoDepiction: https://TrollStoreX.Github.io/sileodepiction/CC18/js.json
 
+Package: com.jontelang.snapper3
+Architecture: iphoneos-arm64e
+Version: 1.2.1
+Maintainer: Jonathan Winger-lang
+Installed-Size: 4148
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, firmware(>=14.0), preferenceloader
+Conflicts: com.jontelang.snapper, com.jontelang.snapper2.packix, xyz.cypwn.snapperfr33
+Filename: debs/com.jontelang.snapper3_1.2.1_iphoneos-arm64e.deb
+Size: 2269904
+MD5sum: 8b4366fe1323c063a6c40c68c7ddccb7
+SHA1: 28026f7a823ad6c9bca6c68d86a38d95644e3dc8
+SHA256: 81cfa0485f86d50f897ef5a319ca85495e37c97b9034bf4d30ed501e85b685bc
+SHA512: 0429cc48e8b1be2332d528757f64bce4f7ecea73895f53960f98f25e2af3b5383b86340653c82bb34c0fb9e9f3dd54435bbde2bbbd4e6eb2e29f53f8f5e9dfd6
+Section: Tweaks
+Description: Pin screenshots on the screen.
+Name: Snapper 3
+Author: Jonathan Winger-lang
+
+Package: com.layii.ccrnd
+Architecture: iphoneos-arm64e
+Version: 0.1.0
+Maintainer: LaYii
+Installed-Size: 344
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: firmware (>= 14.0), preferenceloader
+Filename: debs/com.layii.ccrnd_0.1.0_iphoneos-arm64e.deb
+Size: 30624
+MD5sum: 5471899dc6dfd7d5c37029f92fa9ca3d
+SHA1: a693da850511246cb4b2684179b2036b2382d640
+SHA256: 26d5f3cdd3a2824bf0f935f7de26c6e92f0bf8ba4611eec480736555898d1053
+SHA512: 6ec0e707ea25b2f8339dd70f5cb32be4905b69433e24d6c48f0668bd48e7333fecdf5d14c4f9235c0e15cf6d1df9b1f730e054c4abbe6fb3154744e33572e9c4
+Section: Tweaks
+Description: 去除录屏延迟，并可实时配置控制中心收起行为
+Name: 去除录屏延迟
+Author: LaYii
+icon: https://huayuarc.github.io/icon/luzhi.jpg
+
+Package: com.lclrc.hammerit
+Architecture: iphoneos-arm64e
+Version: 1.7.1
+Maintainer: lclrc(SquidForce)
+Installed-Size: 3808
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader, com.opa334.altlist, com.opa334.ccsupport, com.opa334.libsandy, firmware (>= 14.0)
+Filename: debs/com.lclrc.hammerit_1.7.1_iphoneos-arm64e.deb
+Size: 2753700
+MD5sum: 5357e6377ddea40a0dcef1e64a860ca5
+SHA1: 7038a97ecd64dd6343e3919107e002df2dbf4ea7
+SHA256: 0f566fd0eae88041d0f3e75483d61c54358d47837c7732d73bfd1ec1a404a796
+SHA512: 9fa3ba58c767836752d8723ec519e5f33974c8c493708fcfe8e4bc4d1765bf8270f808a7ae73b5601aaa94ac698ba06872e9988655cc3877cd32686bbbed2ff8
+Section: Tweaks
+Description: Control your text or translate as you wish.
+Name: Hammer It
+Author: lclrc(SquidForce)
+Icon: file:///var/jb/Library/PreferenceBundles/HammerItPrefs.bundle/HammerIt@3x.png
+
 Package: com.netskao.batterycycletime
 Architecture: iphoneos-arm64e
 Version: 0.2.4
@@ -139,6 +296,27 @@ Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开
 Name: 电池周期
 Author: Ntonia, King
 Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
+
+Package: com.opa334.ccsupport
+Architecture: iphoneos-arm64e
+Version: 1.3.13-2-15+debug
+Maintainer: opa334
+Installed-Size: 716
+Provides: com.ioscreatix.silo
+Depends: mobilesubstrate, firmware (>=11.0)
+Conflicts: com.ioscreatix.silo
+Replaces: com.ioscreatix.silo
+Filename: debs/com.opa334.ccsupport_1.3.13-2-15_debug_iphoneos-arm64e.deb
+Size: 78138
+MD5sum: c08c9a3794e51d9d6ec64434f812b2ce
+SHA1: 5be2c804015f0c45ec4661e1e833165972b4b312
+SHA256: 51ff0060cb88235b1e098b8c5a550ed6280313ed29b42d5d4c809109b0e498bc
+SHA512: 44fc2e5a2af4edd54c881d379cff8c7e303743d4c935d1f48ae7b45bc5b7c4f49c581ff69c9f5f19ad28057b9e4518986d7dc79e106b9417cd7c61e160fd640e
+Section: Tweaks
+Description: Support tweak for CC modules!
+Name: CCSupport
+Author: opa334
+Depiction: http://moreinfo.thebigboss.org/moreinfo/depiction.php?file=ccsupportDp
 
 Package: com.opa334.crane
 Architecture: iphoneos-arm64e
@@ -180,6 +358,44 @@ Author: SOPPPra
 Icon: https://huayuarc.github.io/icon/settingsrevamp.png
 Sileodepiction: https://sini921.github.io/repo/sileodepiction/settingsrevamp/js.json
 Name: SettingsRevamp
+
+Package: com.sini921.thexforsnapper3
+Architecture: iphoneos-arm64
+Version: 1.0.1
+Maintainer: theX
+Depends: mobilesubstrate, firmware (>= 15.0)
+Replaces: com.lclrc.hammerit, com.jontelang.snapper3, com.sini.bigshot, byg.iosios.net.bigshotsnapper3plugin, com.dao.bigshotsnapper3plugin
+Filename: debs/com.sini921.thexforsnapper3_1.0.1_iphoneos-arm64.deb
+Size: 99724
+MD5sum: ca35255c8cbfff0499600cbddaf272a5
+SHA1: cfdd9ea3bd5853bf133c2c684cb71d9b891f9ea2
+SHA256: 910d3db7855aefd4907d9dc96557eb26c4486d7cfe4a62371b2c22a65e56e875
+SHA512: 498aedecbb004441643f62def38c3960a8f758ae17aa3fc99606cd48c9489229e2f711140c33757996792329eaab5bdc61d91fd4460db6b98785558923ca1c2c
+Section: Tweaks
+Description: 季伯仰备份
+Name: snapper3霓虹蓝发光效果主题
+Author: theX
+Sileodepiction: https://sini921.github.io/repo/sileodepiction/thexforsnapper3/js.json
+icon: https://sini921.github.io/repo/sileodepiction/icon/sn3.png
+
+Package: com.wkk.appdata
+Architecture: iphoneos-arm64e
+Version: 1.4.7
+Maintainer: Nets
+Installed-Size: 14408
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
+Filename: debs/com.wkk.appdata_1.4.7_iphoneos-arm64e.deb
+Size: 4442808
+MD5sum: 2d67e628026ec1b9baf4c77dc7caeff7
+SHA1: 750504bc86f80267b8e9ca0fb95d0efd18f23588
+SHA256: 880b526c664fa871f929d60d6d0d08def16bad11c1b0dfc3d194a12d0a2011be
+SHA512: 5eb0a34bf36e676ed533fd975d86ec0eae307537aae8102ad42a84e2c8696282847833286d7663f1866bc207b675019bf996f4e668c47a42591dcd8890e70ade
+Section: Tweaks
+Description: App强大的管理器，可以查看路径/清理缓存/重制数据/降级等功能。
+Name: AppData
+Author: Fouad Raheb
+Icon: https://s1.imagehub.cc/images/2025/01/09/b246fc94201f32510a72d268435cfd4a.png
 
 Package: com.zqbb.savephotos
 Architecture: iphoneos-arm64e
@@ -243,6 +459,24 @@ Name: Zetsu
 Icon: https://img.chariz.cloud/icon/zetsu/icon@3x.png
 Depiction: https://chariz.com/get/zetsu
 
+Package: zp.stopshortcutsautomationnotif
+Architecture: iphoneos-arm64e
+Version: 1.0.1
+Maintainer: zqbb
+Installed-Size: 168
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate
+Filename: debs/zp.stopshortcutsautomationnotif_1.0.1_iphoneos-arm64e.deb
+Size: 4462
+MD5sum: 659f7f61c3da7196cb1caa90a1de5809
+SHA1: 7534e636be6b3bf6d26ff4d659e5e3373538f98b
+SHA256: 1e07d7fefb1aeb42a739db4e6c4cdec29c68aea54b0e4756d8af02fb6808aa1b
+SHA512: f9f7a32d85f8e200af601ba7d11a1e275c16416521b37578e742396f624a9cbd6a3dfc86d343cbb8e33aa0fe0e5b2eed70a7bdac5916c2d992efac96d9d73592
+Section: Tweaks
+Description: 屏蔽快捷指令自动化通知!
+Name: 屏蔽快捷指令自动化通知
+Author: zqbb
+
 Package: com.netskao.batterycycleembedded
 Architecture: iphoneos-arm64e
 Version: 0.6.0
@@ -302,6 +536,43 @@ Author: EliasSfeir, King
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
 
+Package: byg.iosios.net.events
+Architecture: iphoneos-arm64
+Version: 1.0
+Maintainer: 搬运工
+Installed-Size: 1828
+Filename: debs/byg.iosios.net.events_1.0_iphoneos-arm64.deb
+Size: 1147158
+MD5sum: f526af98f9cce84331d758e19cd3f3e0
+SHA1: 0055e6b20075dba8cb8d7c3d795e0e6783f02ca7
+SHA256: b5ef3b9f2284518994208dec9bc420564770dcb75b8e823999607911e53422b3
+SHA512: c54937c3d624267c2d940c708420962ef94e52130e58eba44745e7bf0472e2dfb91b8194e671c8c9ae9c139989f1b775ce4fc87c352fd8bf9cd37c61cc51b022
+Section: 插件
+Description: 在锁屏界面上，显示将来几天的节日，效果看截图！（汉化：lans233）搬运工源，搬你所想！
+Name: Events锁屏日历-Rootless
+Author: SGWC
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
+
+Package: byg.iosios.net.nopreferencetips
+Architecture: iphoneos-arm64
+Version: 1.0.4
+Maintainer: 搬运工
+Installed-Size: 168
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.5)
+Filename: debs/byg.iosios.net.nopreferencetips_1.0.4_iphoneos-arm64.deb
+Size: 8600
+MD5sum: 648ac75a86fc0005ff922f9fc90348d4
+SHA1: 35876f72b09b1c77a9d57f5183e1b68d5f6cf9d0
+SHA256: 0650a7abe1e9b802dc097360f6b06e54be3a2532bde0a5cb978b6b2abc8502b9
+SHA512: 2334c02d2b53ff89a47ed8ab6395428944406dafc12ce5fcc14eb6d916d23cb96b4bec605d3ee2588ee18c3e5555e76be6c7b5a68bb0872ac716da619c98c14f
+Section: 插件
+Description: 此插件偏向于更换非官方电池的用户(一“件”全包)* 支持 iOS15-iOS16* 移除“设置-电池-电池健康与充电”的提醒并显示健康值* 移除桌面上的设置角标（只显示 15 天）* 移除“关于本机”页面中-部件和服务历史记录下的未知部件提醒（如：电池-未知部件）非常的不错，nice！
+Name: NoPreferencesTips电池提醒-Rootless
+Author: 苏苏
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
+
 Package: byg.iosios.net.noredirects
 Architecture: iphoneos-arm64
 Version: 2.1
@@ -321,6 +592,23 @@ Name: NoRedirect禁止跳转
 Author: Lessica
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
+
+Package: cn.llld.cocoatop
+Architecture: iphoneos-arm64e
+Version: 0.0.3
+Maintainer: 来了老弟
+Installed-Size: 240
+Depends: mobilesubstrate (>= 0.9.5000)
+Filename: debs/cn.llld.cocoatop_0.0.3_iphoneos-arm64e.deb
+Size: 19116
+MD5sum: cbb0c26588acca9c3040c1a9bec5cb10
+SHA1: 4eae8264f90acfa7e98169509558a83b24500d3b
+SHA256: f68887575681609ad0f19291f589df84c3d68eac51159fbd5a9200131657adc5
+SHA512: cc9ba572f1bba3b225dcfa164181383601b05ad97c06cac93d44caeee9f74837035c2550c53212b0523b368afe4371f4bd765cafbd76e2488d497d98205762d5
+Section: 插件
+Description: CocoaTop汉化插件，适配官版、真皮4个修改版、真皮Relaxin版。
+Name: CocoaTop (汉化插件)
+Author: 来了老弟
 
 Package: cn.zqbb.fix120hz
 Architecture: iphoneos-arm64e
@@ -403,6 +691,103 @@ Author: Axs & kanuo
 Icon: https://axs66.github.io/pro/icon/clean.png
 Sileodepiction: https://axs66.github.io/pro/sileodepiction/clean/js.json
 
+Package: com.cydiabc.appstoretroller-roothide
+Architecture: iphoneos-arm64e
+Version: 1.0-1
+Maintainer: iosdump
+Installed-Size: 176
+Depends: mobilesubstrate (>= 0.9.5000)
+Filename: debs/com.cydiabc.appstoretroller-roothide_1.0-1_iphoneos-arm64e.deb
+Size: 13694
+MD5sum: 9cfb0d838c62b9b90bc64f85520a910a
+SHA1: 533a5794987c5e06f65661b0dcf354327888df30
+SHA256: f6bd1cdcd8a13337ca4899c515f3825061ed2b8dfd61b9246d72210f4994c0d7
+SHA512: 88eef1508400870e3e01d129d73c4e5b5970d9127e1092020996361068c55aeac0c07f70512a90146574534858953a1d77ef5b1bb0bb9cc2b235f39ed2fd426f
+Section: 插件
+Description: 插件会临时把设备系统版本伪装成极高的版本（如 iOS 99.0.0），从而骗过 App Store 的校验，完成“购买”流程，伪装后 App Store 允许你“购买”应用，但下载会因版本不兼容而失败。此时关闭插件，再次进入该应用页面，App Store 就会提供“下载最后兼容版本”的选项（前提是该应用曾发布过你当前系统支持的旧版本），设置移至桌面appstore长按快捷菜单
+A12: 1
+Name: AppStoreTroller伪装系统-Roothide
+Author: Mineek
+Sponsor: Ai-小苹果™
+Icon: file:///Applications/Cydia.app/Sections/System.png
+Icon2: 17.png
+
+Package: com.dao.ccless
+Architecture: iphoneos-arm64e
+Version: 2.1.0.1
+Maintainer: 妖刀
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: firmware (>= 15.0), mobilesubstrate, com.opa334.ccsupport
+Conflicts: com.skypain.cclocation, com.skypain.ccsettrings, com.skypain.ccrespring, com.sop.cpumagicrootless, netskao.ccbadgeclear-rootless, com.mtac.uptime, netskao.alipayscan-rootless, netskao.wechatscan-rootless, com.skypain.ccvpn, netskao.ccswitchdata-rootless, netskao.ccsim-rootless, netskao.tinyccmodules-rootless, netskao.cccellularrate-rootless, netskao.quantumultxlauncher-rootless, com.p2kdev.snapper2cc, com.skypain.ccautobrightness, com.skypain.ccscreenshot, com.skypain.cclockscreen, xyz.cypwn.safeccmodules, com.zqbb.ccpay, com.zqbb.qszqb, com.netskao.ccbadgeclear, com.kingpuffdaddi.control-center.ccvpn, com.netskao.cclifttowake, com.kdt.caperfhudmodule, com.kingpuffdaddi.control-center.ccvibration, com.hk.roothide.cc, com.hk.rootless.cc
+Filename: debs/com.dao.ccless_2.1.0.1_iphoneos-arm64e.deb
+Size: 498256
+MD5sum: edbbb602ba5ec129edc1396803efff79
+SHA1: d66d7fb81718be6dd220f40621a538b8fb933e97
+SHA256: 0fa305deda572f8dde4ec69ab6571dff1af7d6cd0ac4eb090b69d7a12f64921d
+SHA512: 07960eed642496a174c136a4b96b86adde2da31f42d2491b0eaac5c40f13b86206a8eea9d51f8892bb92cbc43c7a2e4ce09647bc4eafca06fcd3954c71384984
+Section: 插件
+Description: 超级控制中心模块集合！
+Name: CCLess++(RootHide)
+Author: 妖刀
+SileoDepiction: https://xiangfeidexiaohuo.github.io/sileodepiction/ccless/js.json
+
+Package: com.dao.choicy
+Architecture: iphoneos-arm64e
+Version: 1.5.4-3
+Maintainer: opa334 <opa334@protonmail.com>
+Installed-Size: 1108
+Depends: mobilesubstrate, com.opa334.altlist (>=1.0.4), preferenceloader
+Conflicts: com.opa334.choicy
+Filename: debs/com.dao.choicy_1.5.4-3_iphoneos-arm64e.deb
+Size: 164218
+MD5sum: aeebabc02ff73b582acf59bcf7215d57
+SHA1: a505f7b9d5dec3b0adcf1363085357106261ce09
+SHA256: de9ddf87c3a23de6eabf3b2753c32dba1247d0425c38c93458adcf7cb81eb03d
+SHA512: a414cc7821506b894721d18f5e4826bdec7cdc419e6499dcdb722db08f334049717705184fed9769379c575ac95a73609510b38d0ec71dc3f321ebe7917b2ea8
+Section: 插件
+Description: 高级插件注入管理工具，支持按进程及全局控制插件加载，并可通过快捷方式临时切换插件状态。
+Name: Choicy(RootHide)
+Author: opa334 <opa334@protonmail.com>
+
+Package: com.dao.griddy
+Architecture: iphoneos-arm64e
+Version: 1.2.3
+Maintainer: mikifp
+Installed-Size: 236
+Depends: mobilesubstrate, firmware (>= 15.0)
+Conflicts: com.mikifp.griddy, xyz.cypwn.griddy
+Filename: debs/com.dao.griddy_1.2.3_iphoneos-arm64e.deb
+Size: 16644
+MD5sum: e7c5fb429d06a9e278ef8c6bd53c559b
+SHA1: 925fdcefb319eec04abe685f424773b429f264ac
+SHA256: 6377029690bfbee188482434019ef2d8749ce769e26753d57b09c9ed26f2ddd2
+SHA512: f4f57725467f7ae343b909fe8985cba6b185ef1523677985cca0bb002daf60e6c1989fc3da180f98c72a8ecfd8a6f5836bb23a113fe91bf132574244251d329e
+Section: 插件
+Description: 让你的程序图标在桌面随意摆放。
+Name: Griddy 随意摆(RootHide)
+Author: mikifp
+Sileodepiction: https://xiangfeidexiaohuo.github.io/sileodepiction/griddy/js.json
+
+Package: com.dao.snowboard
+Architecture: iphoneos-arm64e
+Version: 1.5.37-Beta4
+Maintainer: Spark
+Provides: anemoneteam.anemone, com.anemonetheming.anemone, winterboard
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader
+Conflicts: anemoneteam.anemone, com.anemonetheming.anemone, winterboard, com.spark.snowboard
+Replaces: anemoneteam.anemone, com.anemonetheming.anemone, winterboard
+Filename: debs/com.dao.snowboard_1.5.37-Beta4_iphoneos-arm64e.deb
+Size: 1115600
+MD5sum: 05cf932cb36a38864a6da969eae67137
+SHA1: c7717b9744bfb92e84e0f2549d28f727293a9735
+SHA256: 54a62ce3b937caec5eecc4ae9046a463f777558ee0af39ed4f71a5c15e136320
+SHA512: a98c3735cf7bec7bbe054d79afe9d9a333e3019872922ac0a80f0b1d670e689e6fdcfecc1d7df408212ef35927c734cc25e5205be4a48a4317b4567813e4aae4
+Section: 插件
+Description: Snowboard 主题引擎！roothide主题路径：[jbroot]/Library/Themes
+Name: SnowBoard(RootHide)
+Author: Spark & Dennis D. Bednarz
+
 Package: com.daodao.goodwifi
 Architecture: iphoneos-arm64e
 Version: 1.7.5
@@ -422,6 +807,44 @@ Name: GoodWiFi(RootHide)
 Author: julioverne & daodao
 SileoDepiction: https://xiangfeidexiaohuo.github.io/sileodepiction/goodwifi/js.json
 
+Package: com.exile90.icleanerpro
+Architecture: iphoneos-arm64e
+Version: 7.10.0
+Maintainer: Ivano Bilenchi <support@ib-soft.net>
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: firmware (>= 4.0), findutils, apt | apt7
+Conflicts: org.altervista.exilecom.icleaner
+Replaces: org.altervista.exilecom.icleaner
+Filename: debs/com.exile90.icleanerpro_7.10.0_iphoneos-arm64e.deb
+Size: 969248
+MD5sum: f7f3fb2c7740cf31428e467386ae6602
+SHA1: 3a1683f2b6d34b37e79f9a7916887d04d7792bcc
+SHA256: 508ff17ba523a9299f7220c3cec5af8613053b60afb778cc5c8fd16bd4f94e02
+SHA512: 6ee47017f552fadc70900845d56729a69f57d8d449ce740dbd4d7a6906d6e9ea0510aa2a463f62f846def4664c6f279f26ab1430cb29a7a067c881aeeeed5e12
+Homepage: http://ib-soft.net/icleaner
+Section: 插件
+Description: The first real iOS system cleanup and management utility
+Name: iCleaner Pro (Roothide)
+Author: Ivano Bilenchi <support@ib-soft.net>
+Depiction: http://ib-soft.net/depictions/?pkgId=com.exile90.icleanerpro
+Icon: https://raw.githubusercontent.com/BarabaVip/Baraba/refs/heads/main/iCleaner.png
+
+Package: com.hk.crane.cn.rl
+Architecture: iphoneos-arm64e
+Version: 1.3.9-1
+Maintainer: 妖刀
+Depends: mobilesubstrate
+Filename: debs/com.hk.crane.cn.rl_1.3.9-1_iphoneos-arm64e.deb
+Size: 11528
+MD5sum: cfd986277edf9abe7413ab3eb207308f
+SHA1: 2e9fdcad5a561420cfad736aedc705c1627adc9e
+SHA256: 579d72bf726c86a1a3deb3d5562b4b149e5596400f62b4a617bdeaf2985458c5
+SHA512: 7286c46227b3fddff4a32376b24e89a55ec95ec318749cb152c851f1f6790d6414a47483f6d2f782f263c4104d68c82d0ab8d25a64f0912423d595ac585f9228
+Section: 插件
+Description: Crane 中文修复包(RootHide)。
+Name: Crane 中文修复包(RootHide)
+Author: 妖刀
+
 Package: com.hk.zetsu.cn.rl
 Architecture: iphoneos-arm64e
 Version: 1.6.1
@@ -437,6 +860,23 @@ Section: 插件
 Description: Zetsu 简体中文包(RootHide)。
 Name: Zetsu 简体中文包(RootHide)
 Author: 妖刀
+
+Package: com.opa334.libundirect
+Architecture: iphoneos-arm64e
+Version: 1.1.6
+Maintainer: opa334
+Installed-Size: 168
+Filename: debs/com.opa334.libundirect_1.1.6_iphoneos-arm64e.deb
+Size: 6488
+MD5sum: 42f1842748252a4a2af0404210cf97cc
+SHA1: bfa2a221754b8ac0c2fad47c838f0407a280543b
+SHA256: 721fe9211378550280a7ef421292c27cf88e56e8dc1c2c28178bb4d5cac97dc1
+SHA512: 9101360b96aef4178ea04f0724570fe65d872f5cada147a8b959bb7ec1b9a1e526a7598849d5ed6f17a2ff64fdc2a5c292b06c7537424b862a041b4d9b5f400c
+Section: 插件
+Description: Patchfinder and rebinder for objc_direct methods
+Tag: role::developer
+Name: libundirect
+Author: opa334
 
 Package: com.tigisoftware.filza64bits
 Architecture: iphoneos-arm64e
@@ -490,6 +930,24 @@ Description: 7z and 7za file archivers with high compression ratio
     HFS, ISO, LZH, LZMA, LZMA2, MBR, MSI, MSLZ, NSIS, NTFS, RPM, SquashFS, UDF,
     VHD, WIM, XAR and Z.
 
+Package: roothide
+Architecture: iphoneos-arm64e
+Version: 0.1.0
+Priority: required
+Essential: yes
+Maintainer: roothide
+Installed-Size: 936
+Filename: debs/roothide_0.1.0_iphoneos-arm64e.deb
+Size: 54034
+MD5sum: 843c97e73ef8698833799ade0ab8180d
+SHA1: 50f4c26a8a437845ff823e65a541088a8988572a
+SHA256: 14f7dabbba43ecc5b30d848f5a2f9a46bd98253f4afbabbcff53866ce93886c3
+SHA512: 314a214965fdae783f0524aca90864f47a6e40cca9c27512ab1b7e94b0800f899e52d630b890ca420a9aab00b1b50c9d140f8e72a9cb4f12c1b4fdfd60f42377
+Section: 插件
+Description: roothide core package
+Name: roothide core
+Author: roothide
+
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
 Version: 2.5.1-18
@@ -507,3 +965,24 @@ Name: Sileo roothide
 Author: wwg151 <wwg151@users.noreply.github.com>
 Icon: https://getsileo.app/img/icon.png
 SileoDepiction: https://featuredpage.getsileo.app/depiction.json
+
+Package: ws.hbang.common
+Architecture: iphoneos-arm64e
+Version: 2.0-29
+Maintainer: HASHBANG Productions <support@hbang.ws>
+Installed-Size: 3132
+Depends: firmware (>= 15.0), firmware (<< 18.0)
+Filename: debs/ws.hbang.common_2.0-29_iphoneos-arm64e.deb
+Size: 270060
+MD5sum: 1e4c0e54b8522ca5b2fbb1d24928d60f
+SHA1: 9292b4aa546e216503c32b426db1daf2c6f7f8fc
+SHA256: fbd4232ac9760d7cc900742d737439ceccc479fb73be60528d9d12dae58c8fee
+SHA512: 19982f42c1b436019b27d3361b45eb4fad222fec0b5945151ad10b06dba2e6d74dc027a1cb8945c57a2880bc43628c5eeaa80dffe08a0780061ff010894100cf
+Section: 插件
+Description: Support library for tweaks
+Tag: role::developer, compatible_min::ios15.0
+Name: Cephei Tweak Support
+Author: HASHBANG Productions <support@hbang.ws>
+Icon: https://img.chariz.cloud/icon/cephei/icon@3x.png
+Depiction: https://chariz.com/get/cephei
+Support: https://hashbang.productions/support/
