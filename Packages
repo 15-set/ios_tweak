@@ -60,6 +60,25 @@ Name: HotspotPro (简体中文)
 Author: DangKhoa (汉化: King)
 icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
+Package: cn.llld.biaoji
+Architecture: iphoneos-arm64e
+Version: 2.0-1+debug
+Maintainer: 来了老弟 X: h_h_x_t
+Installed-Size: 328
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate
+Filename: debs/cn.llld.biaoji_2.0-1_debug_iphoneos-arm64e.deb
+Size: 68672
+MD5sum: 888abc585794dd53ff0286375fcaba58
+SHA1: 9ddabd3fac4e15adeea59ab6381bff3d9f40e551
+SHA256: 090920ca993bfa4b5bfd4ef3302c6a7b48364a0d57e411fa91fd4d4b7fb564d4
+SHA512: 2050de4d0afa36975c29c1ff57da72c48efae88df58c76e7d7aac8523533ec7b4fba8681f7a58546c8668527f4954bfc361774da2527596454f5b083d047658d
+Section: Tweaks
+Description: 给Snapper 或stayShot插件增加标记功能，快速对图进行箭头，打码，复制，方块，涂鸦，保存，高亮，文字等，免去了装第三方软件或者跳转程序的繁琐，14-17可用，改屏幕图标在插件目录下Library/MobileSubstrate/DynamicLibraries/biaoji/pencil.tip.crop.circle.png，设置里图标名为Settings-biaoji.png
+Name: 截图标记
+Author: 来了老弟 X: h_h_x_t
+icon: https://huayuarc.github.io/icon/snapper.png
+
 Package: com.be-huge.insulation
 Architecture: iphoneos-arm64e
 Version: 0.1.38.1
