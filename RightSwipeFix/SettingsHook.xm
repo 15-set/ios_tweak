@@ -124,18 +124,35 @@ static NSArray *BXSettingsSpecs(id controller) {
                  forKey:@"footerText"];
     [specs addObject:group1];
 
-    /* v22: explicit button instead of an ambiguous edit/search-looking cell. */
+    /* v23: direct text field. Typing a Bundle ID and leaving the field saves
+     * it immediately (hook on PSListController setPreferenceValue:specifier:),
+     * so the user does not have to discover a button at all. */
+    SEL setSel = @selector(setPreferenceValue:specifier:);
+    SEL getSel = @selector(readPreferenceValue:);
+    PSSpecifier *input = [PSSpecifier preferenceSpecifierNamed:@"Bundle ID"
+                                                       target:controller
+                                                          set:setSel
+                                                          get:getSel
+                                                       detail:nil
+                                                         cell:PSEditTextCell
+                                                         edit:nil];
+    [input setProperty:@"BXManualBundleIDInput" forKey:@"key"];
+    [input setProperty:kBXSetDomain forKey:@"defaults"];
+    [input setProperty:@"" forKey:@"default"];
+    [input setProperty:@"com.tencent.xin" forKey:@"placeholder"];
+    [specs addObject:input];
+
+    /* Still keep the explicit button as a second way in. "action" must be an
+     * NSString here: setProperty: takes id and a raw SEL does not compile. */
     SEL addSel = NSSelectorFromString(@"bxPromptAdd:");
-    PSSpecifier *add = [PSSpecifier preferenceSpecifierNamed:@"\u6dfb\u52a0 Bundle ID"
+    PSSpecifier *add = [PSSpecifier preferenceSpecifierNamed:@"\u6dfb\u52a0 Bundle ID\uff08\u70b9\u6b64\u8f93\u5165\uff09"
                                                      target:controller
                                                         set:NULL
                                                         get:NULL
                                                      detail:nil
                                                        cell:PSButtonCell
                                                        edit:nil];
-    /* v23: PSSpecifier's "action" must be a SEL, not an NSString. v22 stored
-     * a string so the row was visible but tapping it did nothing. */
-    [add setProperty:addSel forKey:@"action"];
+    [add setProperty:NSStringFromSelector(addSel) forKey:@"action"];
     [specs addObject:add];
 
     NSArray *ids = BXReadIDs(key);
@@ -155,7 +172,7 @@ static NSArray *BXSettingsSpecs(id controller) {
                                                           detail:nil
                                                             cell:PSButtonCell
                                                             edit:nil];
-        [row setProperty:removeSel forKey:@"action"];
+        [row setProperty:NSStringFromSelector(removeSel) forKey:@"action"];
         [row setProperty:bid forKey:@"bxBundleId"];
         [row setProperty:key forKey:@"bxSetKey"];
         [specs addObject:row];
@@ -234,6 +251,43 @@ static void BXRemoveBundle(id controller, PSSpecifier *spec) {
     }
 }
 
+/* v23: the real "add" path. PSListController calls this whenever a text cell
+ * is committed (Return / leaving the row). Hook it so simply typing a Bundle
+ * ID and tapping elsewhere adds it to the correct list - no button needed. */
+static void BXInstallAutoAddHook(void) {
+    Class psList = objc_getClass("PSListController");
+    Class bxList = objc_getClass("BottomxAppListController");
+    if (!psList || !bxList) return;
+    SEL candidates[2] = { @selector(setPreferenceValue:specifier:),
+                          @selector(setPreferenceValue:forSpecifier:) };
+    for (int i = 0; i < 2; i++) {
+        SEL sel = candidates[i];
+        Method m = class_getInstanceMethod(psList, sel);
+        if (!m) continue;
+        IMP orig = method_getImplementation(m);
+        IMP imp = imp_implementationWithBlock(^void(id me, id value, id spec) {
+            BOOL ours = NO;
+            @try {
+                ours = [me isKindOfClass:bxList] &&
+                       [[(PSSpecifier *)spec propertyForKey:@"key"]
+                           isEqualToString:@"BXManualBundleIDInput"];
+            } @catch (NSException *e) { ours = NO; }
+            id newValue = value;
+            if (ours) {
+                NSString *bid = [value isKindOfClass:[NSString class]] ? (NSString *)value : @"";
+                NSString *key = BXKeyForController(me);
+                BXSettingsLog([NSString stringWithFormat:@"auto add from input %@ -> %@", bid, key]);
+                BXAddManualID(key, bid, me);
+                newValue = @"";   // clear the input row
+            }
+            ((void (*)(id, SEL, id, id))orig)(me, sel, newValue, spec);
+        });
+        method_setImplementation(m, imp);
+        BXSettingsLog(@"auto-add hook installed");
+        return;
+    }
+}
+
 BOOL BXInstallSettingsHook(void) {
     static BOOL installed = NO;
     if (installed) return YES;
@@ -263,6 +317,7 @@ BOOL BXInstallSettingsHook(void) {
     });
     method_setImplementation(specMethod, specsIMP);
 
+    BXInstallAutoAddHook();
     installed = YES;
     BXSettingsLog(@"hook installed on BottomxAppListController v23");
     return YES;
