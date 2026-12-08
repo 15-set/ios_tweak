@@ -558,28 +558,22 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     }
 }
 
-/* v28: keyboard / input accessory views own their own touch gestures. The
- * delete key in third-party keyboards (e.g. WeChat Input) supports
- * press-and-slide-up for "delete all". Our window-level pan used to begin
- * whenever the touch started inside the right-edge band (the delete key sits
- * bottom-right), and cancelsTouchesInView=YES then cancelled the key's own
- * touch -> slide-up died. Detect the keyboard/input chain from the touch view
- * and leave those touches entirely to the keyboard. This applies to BOTH
- * edge and global modes and does not touch any v19 back logic. */
+/* v29: narrowed to the real system keyboard window only.
+ * v28 scanned class-name substrings ("Keyboard"/"InputView"/"TextEffects"...)
+ * up to 16 superviews, which mis-fired on ordinary comment/search fields in
+ * apps like Bilibili and killed global back. The system keyboard (including
+ * third-party IMEs such as WeChat Input) lives in UITextEffectsWindow. Match
+ * that window class exactly - no substring scan, no superview walk. */
 static BOOL BXIsKeyboardInputChain(UIView *v) {
-    int depth = 0;
-    while (v && depth++ < 16) {
-        NSString *cn = NSStringFromClass([v class]);
-        if ([cn rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cn rangeOfString:@"InputView" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cn rangeOfString:@"InputAccessory" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cn rangeOfString:@"TextEffects" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [v isKindOfClass:[UITextField class]] || [v isKindOfClass:[UITextView class]]) {
-            return YES;
-        }
-        v = [v superview];
+    UIWindow *w = nil;
+    if ([v isKindOfClass:[UIWindow class]]) {
+        w = (UIWindow *)v;
+    } else {
+        w = [v window];
     }
-    return NO;
+    if (!w) return NO;
+    Class keyboardWindowClass = NSClassFromString(@"UITextEffectsWindow");
+    return keyboardWindowClass != nil && [w isKindOfClass:keyboardWindowClass];
 }
 
 /*
@@ -682,14 +676,12 @@ static Class BXDelegateClass(void) {
                 if (width < 40) return NO;
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
 
-                /* v28: never begin on the keyboard/input accessory. Otherwise
-                 * cancelsTouchesInView eats the key's own press-and-slide
-                 * gestures (WeChat Input delete-all). No effect on normal
-                 * back swipes - those do not start on a keyboard view. */
-                UIView *kbHit = BXHitViewAtPoint(view, p);
-                if (BXIsKeyboardInputChain(kbHit)) {
+                /* v29: the pan lives on the window itself. Check the window
+                 * class directly - no hitTest, no superview walk, so ordinary
+                 * text fields never block the back gesture. */
+                if (BXIsKeyboardInputChain(view)) {
                     BXLog(@"shouldBegin skip keyboard/input chain class=%@",
-                          NSStringFromClass([kbHit class]));
+                          NSStringFromClass([view class]));
                     return NO;
                 }
 
