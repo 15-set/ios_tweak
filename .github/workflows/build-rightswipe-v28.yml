@@ -79,7 +79,9 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v37.0.0" \
+            "init v38.0.0" \
+            "v38: disabled stock interactivePopGestureRecognizer for global swipe" \
+            "v38: restored stock interactivePopGestureRecognizer" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
             "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
