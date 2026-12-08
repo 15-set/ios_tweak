@@ -264,6 +264,24 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
     return NO;
 }
 
+/* v17: UIKit's animated pop keeps the navigation view interaction-disabled for
+ * its whole ~0.35s transition. In the v16 log the second swipe was never
+ * rejected by our cooldown or transition guard - it simply arrived about a
+ * second later, because the first page was still animating and ignoring touch.
+ * Change the stack immediately and paint a short layer animation instead: a
+ * CoreAnimation transition does not block the next gesture, so consecutive
+ * backs stay usable while the previous page is still visually settling. */
+static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype) {
+    if (!view || !view.layer) return;
+    CATransition *tr = [CATransition animation];
+    tr.type = type;
+    tr.subtype = subtype;
+    tr.duration = kBXPopDuration;
+    tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    tr.removedOnCompletion = YES;
+    [view.layer addAnimation:tr forKey:@"bxQuickBack"];
+}
+
 /* Find the deepest UIScrollView under a point (window coordinates). We record
  * it at gesture-begin and later compare its contentOffset: if the list really
  * scrolled, this pan was a scroll, not a back swipe. This kills the "slight
@@ -517,22 +535,24 @@ static void BXPerformBack(BOOL isGlobal) {
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (nav && nav.viewControllers.count > 1) {
         sOurPopAt = CFAbsoluteTimeGetCurrent();
-        [CATransaction begin];
-        [CATransaction setAnimationDuration:kBXPopDuration];
-        [nav popViewControllerAnimated:YES];
-        [CATransaction commit];
-        BXLog(@"back: nav pop one level -> %@", NSStringFromClass([[nav topViewController] class]));
+        /* v17: no animated pop. iOS's own pop animation blocks touches for its
+         * full duration and made the first -> second back feel stuck. The stack
+         * change is instant; the push layer animation is purely visual. */
+        BXQuickBackAnimation(nav.view, kCATransitionPush, kCATransitionFromLeft);
+        [nav popViewControllerAnimated:NO];
+        BXLog(@"back: nav pop one level (quick animation) -> %@",
+              NSStringFromClass([[nav topViewController] class]));
         return;
     }
 
     id top = BXTopViewController();
     if ([top isKindOfClass:[UIViewController class]] && [top presentingViewController]) {
         sOurPopAt = CFAbsoluteTimeGetCurrent();
-        [CATransaction begin];
-        [CATransaction setAnimationDuration:kBXPopDuration];
-        [(UIViewController *)top dismissViewControllerAnimated:YES completion:nil];
-        [CATransaction commit];
-        BXLog(@"back: dismiss one presented VC");
+        UIViewController *uivc = (UIViewController *)top;
+        UIView *container = uivc.view.superview ?: uivc.view;
+        BXQuickBackAnimation(container, kCATransitionFade, nil);
+        [uivc dismissViewControllerAnimated:NO completion:nil];
+        BXLog(@"back: dismiss one presented VC (quick animation)");
         return;
     }
 
@@ -875,7 +895,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v16.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v17.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
