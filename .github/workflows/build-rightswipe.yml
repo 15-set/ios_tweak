@@ -79,19 +79,8 @@ jobs:
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -m1 -q '@rpath/BXEdgeSwipeBack.dylib' || { echo "FATAL: install name 修正失败"; exit 1; }
-          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "shouldRequireFailureOfGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: skip, system transition already in flight" "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" "yield: app native back pan" "shouldBegin skip keyboard/input chain" "messages: suppress cell gesture" "init v20.0.0" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition"; do
+          for s in "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" "yield: app native back pan" "shouldBegin skip keyboard/input chain" "messages: suppress gesture" "init v21.0.0" "cooldown ignore" "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" "presentingViewController" "bxQuickBack" "CATransition" "BottomxAppListController" "UserWhitelist" "UserBlocklist" "BXManualBundleIDInput" "hook installed on BottomxAppListController" "添加到名单" "skip: list scrolled moved=" "offMatchesPan"; do
             grep -q "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
-          done
-
-          SH=$(find "$RUNNER_TEMP/chk" -type f -name 'BXSettingsHook.dylib' | head -1)
-          echo "settings dylib=$SH"
-          test -n "$SH" || { echo "FATAL: deb 内未找到 BXSettingsHook.dylib"; exit 1; }
-          cp "$SH" "$RUNNER_TEMP/BXSettingsHook.dylib"
-          "$LIPO" -info "$RUNNER_TEMP/BXSettingsHook.dylib"
-          install_name_tool -id '@rpath/BXSettingsHook.dylib' "$RUNNER_TEMP/BXSettingsHook.dylib"
-          ldid -S "$RUNNER_TEMP/BXSettingsHook.dylib"
-          for s in "BottomxAppListController" "UserWhitelist" "UserBlocklist" "BXManualBundleIDInput" "BXSettingsHook v20 loaded"; do
-            grep -q "$s" "$RUNNER_TEMP/BXSettingsHook.dylib" || { echo "FATAL: 设置 dylib 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
 
@@ -104,11 +93,10 @@ jobs:
           set -e
           mkdir -p "$RUNNER_TEMP/art"
           cp "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" "$RUNNER_TEMP/art/BXEdgeSwipeBack.dylib"
-          cp "$RUNNER_TEMP/BXSettingsHook.dylib" "$RUNNER_TEMP/art/BXSettingsHook.dylib"
           cd "$RUNNER_TEMP/art"
           git init -q
-          git add BXEdgeSwipeBack.dylib BXSettingsHook.dylib
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v20 dylibs"
+          git add BXEdgeSwipeBack.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v21 dylib"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v2
           echo "已上传 BXEdgeSwipeBack.dylib"
 
@@ -116,7 +104,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bxedgeswipeback-v2
-          path: |
-            ${{ runner.temp }}/BXEdgeSwipeBack.dylib
-            ${{ runner.temp }}/BXSettingsHook.dylib
+          path: ${{ runner.temp }}/BXEdgeSwipeBack.dylib
           if-no-files-found: error
