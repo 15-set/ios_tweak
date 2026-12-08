@@ -339,7 +339,26 @@ static void BXSuppressSystemPopBriefly(void) {
             if (gp && ![gp isKindOfClass:[NSNull class]]) [gp setEnabled:YES];
         });
     }
-    if (BXDebugLog()) BXLog(@"suppressed %lu system pop gesture(s)", (unsigned long)navs.count);
+    BXLog(@"suppressed %lu system pop gesture(s)", (unsigned long)navs.count);
+}
+
+/* Diagnostic: dump every nav's system pop gesture state + stack depth. This
+ * tells us whether the stock gesture was already active when our pan fired
+ * (the likely cause of the "returns two levels" in Settings). */
+static void BXLogSystemPopStates(const char *tag) {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return;
+    for (UIWindow *w in [app windows]) {
+        NSMutableArray *navs = [NSMutableArray array];
+        BXCollectNavs([w rootViewController], navs, 0);
+        for (UINavigationController *nav in navs) {
+            UIGestureRecognizer *gp = [nav interactivePopGestureRecognizer];
+            if (!gp) continue;
+            BXLog(@"%s: win=%@ nav=%@ popState=%ld enabled=%d stack=%lu",
+                  tag, NSStringFromClass([w class]), NSStringFromClass([nav class]),
+                  (long)gp.state, gp.enabled, (unsigned long)[[nav viewControllers] count]);
+        }
+    }
 }
 
 /*
@@ -370,6 +389,7 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
+    BXLogSystemPopStates("before-pop");
     if (BXTransitionInFlight()) {
         BXLog(@"back: skip, system transition already in flight");
         return;
@@ -477,7 +497,8 @@ static Class BXDelegateClass(void) {
                      * left-edge pop can start. Doing it after the gesture
                      * ended was too late and let both fire (two levels). */
                     BXSuppressSystemPopBriefly();
-                    if (BXDebugLog()) BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
+                    BXLogSystemPopStates("after-suppress");
+                    BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
                 }
                 return ok;
             } @catch (NSException *e) {
@@ -493,7 +514,10 @@ static Class BXDelegateClass(void) {
          * that is exactly what produced two levels in one swipe. */
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
-                if (BXIsSystemBackGesture(o)) return NO;
+                if (BXIsSystemBackGesture(o)) {
+                    BXLog(@"simul: deny system back gesture %@", NSStringFromClass([o class]));
+                    return NO;
+                }
             } @catch (NSException *e) {
                 /* ignore */
             }
@@ -583,7 +607,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
             CGPoint startOff = [startOffValue CGPointValue];
             CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
             if (moved > 6.0) {
-                if (BXDebugLog()) BXLog(@"skip: list scrolled moved=%.1f", moved);
+                BXLog(@"skip: list scrolled moved=%.1f", moved);
                 objc_setAssociatedObject(pan, &kBXScrollViewKey, nil,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
@@ -693,7 +717,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v8.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v9.0.0-diag bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
