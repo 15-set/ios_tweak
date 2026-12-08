@@ -49,7 +49,7 @@ static const CGFloat kBXDirectionRatio  = 1.35;  /* mild horizontal-dominance hi
  *    longer 52px gate is reached on a later Changed/Ended callback.
  * 2) shorten the pop/dismiss animation so the next swipe is accepted sooner. */
 static const CGFloat kBXChangedTriggerDist = 36.0;
-static const NSTimeInterval kBXPopDuration = 0.12;
+static const NSTimeInterval kBXPopDuration = 0.08;
 
 static CFAbsoluteTime sLastFire = 0;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
@@ -264,13 +264,15 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
     return NO;
 }
 
-/* v17: UIKit's animated pop keeps the navigation view interaction-disabled for
+/* v18: UIKit's animated pop keeps the navigation view interaction-disabled for
  * its whole ~0.35s transition. In the v16 log the second swipe was never
  * rejected by our cooldown or transition guard - it simply arrived about a
  * second later, because the first page was still animating and ignoring touch.
  * Change the stack immediately and paint a short layer animation instead: a
  * CoreAnimation transition does not block the next gesture, so consecutive
- * backs stay usable while the previous page is still visually settling. */
+ * backs stay usable while the previous page is still visually settling.
+ * v18: use a cheap cross-fade instead of a full-layer push; the push snapshot
+ * looked choppy when the device was forced to 120Hz. */
 static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype) {
     if (!view || !view.layer) return;
     CATransition *tr = [CATransition animation];
@@ -535,12 +537,12 @@ static void BXPerformBack(BOOL isGlobal) {
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (nav && nav.viewControllers.count > 1) {
         sOurPopAt = CFAbsoluteTimeGetCurrent();
-        /* v17: no animated pop. iOS's own pop animation blocks touches for its
+        /* v18: no animated pop. iOS's own pop animation blocks touches for its
          * full duration and made the first -> second back feel stuck. The stack
-         * change is instant; the push layer animation is purely visual. */
-        BXQuickBackAnimation(nav.view, kCATransitionPush, kCATransitionFromLeft);
+         * change is instant; the short fade layer animation is purely visual. */
+        BXQuickBackAnimation(nav.view, kCATransitionFade, nil);
         [nav popViewControllerAnimated:NO];
-        BXLog(@"back: nav pop one level (quick animation) -> %@",
+        BXLog(@"back: nav pop one level (quick fade) -> %@",
               NSStringFromClass([[nav topViewController] class]));
         return;
     }
@@ -552,7 +554,7 @@ static void BXPerformBack(BOOL isGlobal) {
         UIView *container = uivc.view.superview ?: uivc.view;
         BXQuickBackAnimation(container, kCATransitionFade, nil);
         [uivc dismissViewControllerAnimated:NO completion:nil];
-        BXLog(@"back: dismiss one presented VC (quick animation)");
+        BXLog(@"back: dismiss one presented VC (quick fade)");
         return;
     }
 
@@ -895,7 +897,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v17.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v18.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
