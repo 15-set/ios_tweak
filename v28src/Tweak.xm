@@ -50,7 +50,12 @@ static const CGFloat kBXDirectionRatio  = 1.35;  /* mild horizontal-dominance hi
  *    longer 52px gate is reached on a later Changed/Ended callback.
  * 2) shorten the pop/dismiss animation so the next swipe is accepted sooner. */
 static const CGFloat kBXChangedTriggerDist = 36.0;
-static const NSTimeInterval kBXPopDuration = 0.08;
+/* v43: user asked the transition to feel like the system side swipe (~0.35s)
+ * instead of the previous near-instant 0.08s. Only the visual fade duration
+ * changes - the stack is still popped with animated:NO and consecutive backs
+ * remain usable (a CoreAnimation fade never blocks touches like UIKit's
+ * animated pop did). Trigger distance/velocity/gesture logic are untouched. */
+static const NSTimeInterval kBXPopDuration = 0.28;
 
 static CFAbsoluteTime sLastFire = 0;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
@@ -1287,7 +1292,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v42.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v43.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
