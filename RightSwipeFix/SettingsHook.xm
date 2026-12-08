@@ -115,7 +115,7 @@ static NSString *BXSetKey(id controller) {
                                                      detail:nil
                                                        cell:PSButtonCell
                                                        edit:nil];
-    [add setProperty:@selector(addCurrentInput:) forKey:@"action"];
+    [add setProperty:NSStringFromSelector(@selector(addCurrentInput:)) forKey:@"action"];
     [specs addObject:add];
 
     NSArray *ids = BXReadIDs(key);
@@ -131,7 +131,7 @@ static NSString *BXSetKey(id controller) {
                                                           detail:nil
                                                             cell:PSButtonCell
                                                             edit:nil];
-        [row setProperty:@selector(removeBundle:) forKey:@"action"];
+        [row setProperty:NSStringFromSelector(@selector(removeBundle:)) forKey:@"action"];
         [row setProperty:bid forKey:@"bxBundleId"];
         [row setProperty:key forKey:@"bxSetKey"];
         [row setProperty:@"轻点移除" forKey:@"subtitle"];
@@ -193,8 +193,8 @@ static NSString *BXSetKey(id controller) {
 
 - (void)viewDidLoad {
     %orig;
-    if ([self respondsToSelector:@selector(reloadSpecifiers)]) {
-        [self performSelector:@selector(reloadSpecifiers)];
+    if ([(id)self respondsToSelector:@selector(reloadSpecifiers)]) {
+        [(id)self performSelector:@selector(reloadSpecifiers)];
     }
 }
 
