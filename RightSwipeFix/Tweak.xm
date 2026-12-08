@@ -511,6 +511,54 @@ static BOOL BXIsSystemBackGesture(UIGestureRecognizer *other) {
 }
 
 /*
+ * v19: apps such as Xiaohongshu ship their OWN full-screen global back pan
+ * (not the stock UIScreenEdgePanGestureRecognizer). Our global pan lives on
+ * the window and recognizes on the same touch, so the app pops one level and
+ * we pop another -> the two gestures fight and pages jump two levels / feel
+ * stuck. When such an app gesture is active along the finger's responder
+ * chain, yield to it: the app performs its native back and we do nothing.
+ * Direction check keeps ordinary horizontal drags/tab pans from triggering a
+ * false yield.
+ */
+static CFAbsoluteTime sAppNativePanAt = 0;
+
+static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view) {
+    UIView *v = view;
+    int depth = 0;
+    while (v && depth++ < 24) {
+        NSArray *gs = [v gestureRecognizers] ?: @[];
+        for (UIGestureRecognizer *g in gs) {
+            if (g == ours) continue;
+            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
+            if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+            if (BXIsSystemBackGesture(g)) continue;                  /* stock pop handled elsewhere */
+            UIGestureRecognizerState s = [g state];
+            if (s != UIGestureRecognizerStateBegan && s != UIGestureRecognizerStateChanged) continue;
+            if ([v isKindOfClass:[UIScrollView class]] &&
+                g == [(UIScrollView *)v panGestureRecognizer]) continue;  /* list scroll */
+            UIPanGestureRecognizer *pg = (UIPanGestureRecognizer *)g;
+            CGPoint tr = [pg translationInView:v];
+            if (tr.x > 10.0 && tr.x >= fabs(tr.y) * 0.8) {
+                BXLog(@"yield: app native back pan %@ state=%ld tx=%.1f on %@",
+                      NSStringFromClass([g class]), (long)s, tr.x, NSStringFromClass([v class]));
+                return YES;
+            }
+        }
+        v = [v superview];
+    }
+    return NO;
+}
+
+static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
+    if (!root) return nil;
+    @try {
+        return [root hitTest:pInRoot withEvent:nil];
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
+/*
  * One gesture = exactly one level back, matching a real home-indicator tap:
  *   pop one nav level -> dismiss one presented VC -> webview back one page
  *   -> already at root: go home.
@@ -789,6 +837,28 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         return;
     }
 
+    /* v19: when the app is already handling the swipe with its own global
+     * back pan (Xiaohongshu, etc.), let it own the gesture. Firing ours too
+     * produced two levels / a stuck feel. Consume this swipe so neither this
+     * Changed nor the following Ended adds a second back. The short window
+     * also covers the case where the app's pan ends a moment before ours is
+     * evaluated. Edge mode is untouched (no app gesture there). */
+    if (isGlobal) {
+        UIView *hit = BXHitViewAtPoint(view, start);
+        BOOL appActive = BXAppNativeBackPanActive(pan, hit ?: view);
+        CFAbsoluteTime now0 = CFAbsoluteTimeGetCurrent();
+        if (!appActive && sAppNativePanAt > 0 && now0 - sAppNativePanAt < 0.20) {
+            appActive = YES;
+            BXLog(@"yield: app native back pan just ended dt=%.2f", now0 - sAppNativePanAt);
+        }
+        if (appActive) {
+            sAppNativePanAt = now0;
+            objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+    }
+
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - sLastFire < kBXBackCooldown) {
         BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
@@ -897,7 +967,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v18.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v19.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
