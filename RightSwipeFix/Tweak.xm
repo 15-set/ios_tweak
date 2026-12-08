@@ -52,6 +52,11 @@ static const CGFloat kBXChangedTriggerDist = 36.0;
 static const NSTimeInterval kBXPopDuration = 0.08;
 
 static CFAbsoluteTime sLastFire = 0;
+/* v23: edge pan and global pan both see the same physical swipe. With global
+ * accepting left swipes too, one left swipe fired BOTH pans (field log:
+ * edge pop, 16x cooldown ignore, then global pop 0.15s later = two levels).
+ * Remember which pan fired so a DIFFERENT pan cannot add a second level. */
+static UIPanGestureRecognizer *sLastFirePan = nil;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
@@ -1002,11 +1007,21 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     }
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    /* v23: the other pan (edge/global) must not turn this same physical swipe
+     * into a second back. Use a wider window ONLY for a different pan; the
+     * short kBXBackCooldown still applies to a genuine follow-up swipe. */
+    if (sLastFirePan && pan != sLastFirePan && now - sLastFire < 0.60) {
+        BXLog(@"dual-pan ignore other pan dt=%.2f mode=%ld", now - sLastFire, (long)mode);
+        objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     if (now - sLastFire < kBXBackCooldown) {
         BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
         return;
     }
     sLastFire = now;
+    sLastFirePan = pan;
 
     /* Decide once: mark consumed before performing so no later callback of
      * this same gesture can add a second level. */
@@ -1108,7 +1123,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v22.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v23.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
