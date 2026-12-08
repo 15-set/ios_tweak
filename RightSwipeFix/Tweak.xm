@@ -52,10 +52,6 @@ static const CGFloat kBXChangedTriggerDist = 36.0;
 static const NSTimeInterval kBXPopDuration = 0.08;
 
 static CFAbsoluteTime sLastFire = 0;
-/* v26: with global accepting BOTH directions again, the edge pan and the
- * global pan both see the same physical left-swipe near the right edge.
- * Remember which pan fired so the other cannot add a second back level. */
-static UIPanGestureRecognizer *sLastFirePan = nil;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
@@ -917,20 +913,16 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *startValue = objc_getAssociatedObject(pan, &kBXStartKey);
     CGPoint start = startValue ? [startValue CGPointValue] : [pan locationInView:view];
 
-    /* v26: GLOBAL accepts BOTH horizontal directions. Field log swipeback-22
-     * proved the user swipes LEFT in Bilibili (tx=-232/-206) and RIGHT in
-     * Settings (tx=43); v19/v20/v21/v25 single-direction logic threw every
-     * left swipe away, so global back never worked in those apps. Edge mode
-     * stays right-edge -> left. List scrolling is still rejected below, and
-     * the dual-pan guard in the fire path keeps one physical swipe = one back. */
+    /* v27: restore v19 EXACTLY - global = left-to-right only (t.x >= gate),
+     * edge = right-to-left. This is the direction the user confirmed works. */
     BOOL horizontal = (fabs(t.y) <= fabs(t.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (fabs(t.x) >= kBXTriggerDistance * 0.55)
+    BOOL dirOK = isGlobal ? (t.x >= kBXTriggerDistance * 0.55)
                           : (t.x <= -kBXTriggerDistance * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         enough = dirOK && (fabs(t.x) >= kBXChangedTriggerDist);
     } else {
-        BOOL fastEnough = isGlobal ? (fabs(v.x) >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
+        BOOL fastEnough = isGlobal ? (v.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
         enough = dirOK && (fabs(t.x) >= kBXTriggerDistance || fastEnough);
     }
 
@@ -948,21 +940,9 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         if (sv && startOffValue) {
             CGPoint nowOff = [sv contentOffset];
             CGPoint startOff = [startOffValue CGPointValue];
-            CGFloat offX = fabs(nowOff.x - startOff.x);
-            CGFloat offY = fabs(nowOff.y - startOff.y);
-            CGFloat moved = offX + offY;
-            CGFloat panX = fabs(t.x), panY = fabs(t.y);
-            BOOL panHorizontal = (panX >= panY);
-            /* v21: a real horizontal back swipe often makes a nested list
-             * bounce a few pixels. Only treat it as a scroll when the content
-             * offset moved along the SAME axis as the finger and moved a
-             * meaningful fraction of the finger travel. This was swallowing
-             * global back in apps with nested scroll views (cracked IPAs
-             * included) because any >6px offset was called a scroll. */
-            BOOL offMatchesPan = panHorizontal ? (offX > offY * 1.5) : (offY > offX * 1.5);
-            if (moved > 8.0 && offMatchesPan && moved > MAX(panX, panY) * 0.30) {
-                BXLog(@"skip: list scrolled moved=%.1f offX=%.1f offY=%.1f panX=%.1f panY=%.1f",
-                      moved, offX, offY, panX, panY);
+            CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
+            if (moved > 6.0) {
+                BXLog(@"skip: list scrolled moved=%.1f", moved);
                 objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
@@ -1004,23 +984,12 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         }
     }
 
-    /* v26: global accepts both directions, so near the right edge a single
-     * left-swipe can be seen by BOTH the edge pan and the global pan. Suppress
-     * the second pan for a short window so one physical swipe = one back.
-     * The short kBXBackCooldown still governs genuine follow-up swipes. */
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sLastFirePan && pan != sLastFirePan && now - sLastFire < 0.30) {
-        BXLog(@"dual-pan ignore other pan dt=%.2f mode=%ld", now - sLastFire, (long)mode);
-        objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
     if (now - sLastFire < kBXBackCooldown) {
         BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
         return;
     }
     sLastFire = now;
-    sLastFirePan = pan;
 
     /* Decide once: mark consumed before performing so no later callback of
      * this same gesture can add a second level. */
@@ -1122,7 +1091,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v26.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v27.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
