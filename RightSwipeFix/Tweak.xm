@@ -55,6 +55,8 @@ static CFAbsoluteTime sLastFire = 0;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
 static NSArray *sNotificationTokens = nil;
 static UIPanGestureRecognizer *sCurrentPan = nil;
+static NSTimer *sSettingsTimer = nil;
+BOOL BXInstallSettingsHook(void);  /* SettingsHook.xm, compiled into this dylib */
 
 /* One physical swipe must never produce two back steps. The old 0.8s value
  * was a leftover from when "two levels" was blamed on gesture stacking; the
@@ -179,16 +181,58 @@ static BOOL BXDebugLog(void) {
     return BXPrefBool(@"DebugLog", NO);
 }
 
+/* CFPreferences works from inside every app sandbox, unlike
+ * NSUserDefaults persistentDomainForName. The settings hook writes the same
+ * domain with NSUserDefaults while running in Preferences, which is able to
+ * see the global domain. */
+static id BXCFCopyValue(NSString *key) {
+    if (!key.length) return nil;
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    if (!cfKey || !cfDomain) {
+        if (cfKey) CFRelease(cfKey);
+        if (cfDomain) CFRelease(cfDomain);
+        return nil;
+    }
+    CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
+    CFRelease(cfKey);
+    CFRelease(cfDomain);
+    return value ? CFBridgingRelease(value) : nil;
+}
+
+static NSSet *BXIDSet(NSString *key) {
+    id raw = BXCFCopyValue(key);
+    if ([raw isKindOfClass:[NSSet class]]) return (NSSet *)raw;
+    if ([raw isKindOfClass:[NSArray class]]) return [NSSet setWithArray:(NSArray *)raw];
+    return nil;
+}
+
+/* v21: make 生效模式 real. WhitelistOnly = only manually added Bundle IDs;
+ * BlocklistOnly = all apps except manually added ones; Global = all apps.
+ * A cracked/re-signed IPA keeps working as long as its CURRENT bundle id is
+ * used (add that id in the settings page if whitelist mode is active). */
+static BOOL BXAppAllowed(void) {
+    id modeObj = BXCFCopyValue(@"EffectiveMode");
+    NSString *mode = [modeObj isKindOfClass:[NSString class]] ? (NSString *)modeObj : @"Global";
+    if ([mode isEqualToString:@"WhitelistOnly"] || [mode isEqualToString:@"BlocklistOnly"]) {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        NSSet *set = BXIDSet([mode isEqualToString:@"WhitelistOnly"] ? @"UserWhitelist" : @"UserBlocklist");
+        BOOL inSet = [set containsObject:bid];
+        return [mode isEqualToString:@"WhitelistOnly"] ? inSet : !inSet;
+    }
+    return YES;
+}
+
 static BOOL BXMasterEnabled(void) {
     return BXPrefBool(@"MasterEnabled", NO);
 }
 
 static BOOL BXEdgeEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    return BXMasterEnabled() && BXAppAllowed() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
 }
 
 static BOOL BXGlobalEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    return BXMasterEnabled() && BXAppAllowed() && BXPrefBool(@"GlobalSwipeBackEnabled", YES);
 }
 
 /* ---------------- helpers ---------------- */
@@ -768,28 +812,33 @@ static Class BXDelegateClass(void) {
         IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UIGestureRecognizer *o) {
             @try {
                 if (BXIsSystemBackGesture(o)) return NO;
-                /* v20 Messages: the cell's pin/edit recognizer (often a
-                 * UISwipeGestureRecognizer or a private pan that is not the
-                 * scroll view's own) competes with our back swipe. Temporarily
-                 * disable it for this gesture so OUR left-to-right swipe wins;
-                 * restore shortly after. Scroll-view pan is never touched. */
-                if (BXIsMessagesApp() && [o isKindOfClass:[UIPanGestureRecognizer class]]) {
+                /* v21 Messages fix: v20 returned NO here, which let the cell's
+                 * own pin/edit recognizer win and fail our pan entirely. Allow
+                 * simultaneous recognition, then disable that recognizer for a
+                 * moment so only our back swipe acts. Cover ALL recognizer
+                 * classes (swipe/private pan), not just UIPanGestureRecognizer,
+                 * and never touch the scroll view's own pan. */
+                if (BXIsMessagesApp()) {
                     UIView *ov = [o view];
-                    UIPanGestureRecognizer *svPan = nil;
-                    if ([ov isKindOfClass:[UIScrollView class]]) {
-                        svPan = [(UIScrollView *)ov panGestureRecognizer];
+                    BOOL isScrollPan = NO;
+                    if ([o isKindOfClass:[UIPanGestureRecognizer class]] &&
+                        [ov isKindOfClass:[UIScrollView class]]) {
+                        isScrollPan = (o == [(UIScrollView *)ov panGestureRecognizer]);
                     }
-                    if (o != svPan && o.state == UIGestureRecognizerStateBegan) {
-                        BXLog(@"messages: suppress cell gesture %@ state=%ld",
-                              NSStringFromClass([o class]), (long)o.state);
-                        [o setEnabled:NO];
-                        UIGestureRecognizer *weakO = o;
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)),
-                                       dispatch_get_main_queue(), ^{
-                            [weakO setEnabled:YES];
-                        });
+                    if (!isScrollPan) {
+                        UIGestureRecognizerState os = [o state];
+                        if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged) {
+                            BXLog(@"messages: suppress gesture %@ state=%ld",
+                                  NSStringFromClass([o class]), (long)os);
+                            [o setEnabled:NO];
+                            UIGestureRecognizer *weakO = o;
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                                           dispatch_get_main_queue(), ^{
+                                [weakO setEnabled:YES];
+                            });
+                        }
                     }
-                    return NO;
+                    return YES;
                 }
             } @catch (NSException *e) {
                 /* ignore */
@@ -895,9 +944,21 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         if (sv && startOffValue) {
             CGPoint nowOff = [sv contentOffset];
             CGPoint startOff = [startOffValue CGPointValue];
-            CGFloat moved = fabs(nowOff.x - startOff.x) + fabs(nowOff.y - startOff.y);
-            if (moved > 6.0) {
-                BXLog(@"skip: list scrolled moved=%.1f", moved);
+            CGFloat offX = fabs(nowOff.x - startOff.x);
+            CGFloat offY = fabs(nowOff.y - startOff.y);
+            CGFloat moved = offX + offY;
+            CGFloat panX = fabs(t.x), panY = fabs(t.y);
+            BOOL panHorizontal = (panX >= panY);
+            /* v21: a real horizontal back swipe often makes a nested list
+             * bounce a few pixels. Only treat it as a scroll when the content
+             * offset moved along the SAME axis as the finger and moved a
+             * meaningful fraction of the finger travel. This was swallowing
+             * global back in apps with nested scroll views (cracked IPAs
+             * included) because any >6px offset was called a scroll. */
+            BOOL offMatchesPan = panHorizontal ? (offX > offY * 1.5) : (offY > offX * 1.5);
+            if (moved > 8.0 && offMatchesPan && moved > MAX(panX, panY) * 0.30) {
+                BXLog(@"skip: list scrolled moved=%.1f offX=%.1f offY=%.1f panX=%.1f panY=%.1f",
+                      moved, offX, offY, panX, panY);
                 objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 return;
@@ -1045,7 +1106,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v20.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v21.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -1068,6 +1129,23 @@ __attribute__((constructor)) static void BXInit(void) {
             BXSweepWindows();
         }]];
         sNotificationTokens = [tokens copy];
+
+        /* v21: install the manual Bundle ID editor inside Preferences. The
+         * preference bundle registers BottomxAppListController lazily, so poll
+         * briefly until the class exists instead of hooking at dylib load. */
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            if (!BXInstallSettingsHook()) {
+                __block NSInteger tries = 0;
+                sSettingsTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                                  repeats:YES
+                                                                    block:^(NSTimer *timer) {
+                    if (BXInstallSettingsHook() || ++tries >= 240) {
+                        [timer invalidate];
+                        sSettingsTimer = nil;
+                    }
+                }];
+            }
+        }
 
         for (NSNumber *delay in @[@0.2, @1.0, @3.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)),
