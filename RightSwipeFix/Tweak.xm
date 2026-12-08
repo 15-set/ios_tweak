@@ -758,7 +758,15 @@ static void BXInstallOnWindow(UIWindow *window) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] init];
         [pan addTarget:delegate action:@selector(bx_handlePanV3:)];
         [pan setDelegate:delegate];
-        [pan setCancelsTouchesInView:NO];
+        /* Cancel the underlying view's touches as soon as this pan recognizes.
+         * With NO, a swipe that starts on a button/cell let the button also
+         * receive touchesEnded -> it fired (e.g. opening the choicy plugin page)
+         * at the same time our back gesture popped a level. YES means the
+         * button gets touchesCancelled instead, so a swipe only goes back.
+         * A plain tap has no movement -> the pan never leaves Possible and the
+         * button still works; list scrolling is driven by the scroll view's
+         * OWN recognizer, which is unaffected by this flag. */
+        [pan setCancelsTouchesInView:YES];
         [pan setDelaysTouchesBegan:NO];
         [pan setDelaysTouchesEnded:NO];
         objc_setAssociatedObject(pan, &kBXPanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -770,7 +778,9 @@ static void BXInstallOnWindow(UIWindow *window) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] init];
         [pan addTarget:delegate action:@selector(bx_handlePanV3:)];
         [pan setDelegate:delegate];
-        [pan setCancelsTouchesInView:NO];
+        /* See edge pan: YES stops a swipe starting on a button/cell from also
+         * tapping that button. Plain taps and scroll-view scrolling unaffected. */
+        [pan setCancelsTouchesInView:YES];
         [pan setDelaysTouchesBegan:NO];
         [pan setDelaysTouchesEnded:NO];
         objc_setAssociatedObject(pan, &kBXPanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -779,7 +789,7 @@ static void BXInstallOnWindow(UIWindow *window) {
     }
 
     objc_setAssociatedObject(window, &kBXInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    BXLog(@"installed pans on window %@ edge=%d global=%d",
+    BXLog(@"installed pans on window %@ edge=%d global=%d cancelsTouches=1",
           NSStringFromClass([window class]), hasEdge, hasGlobal);
 }
 
@@ -797,7 +807,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v11.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v12.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
