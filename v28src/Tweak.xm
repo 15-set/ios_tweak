@@ -815,6 +815,31 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     }
 }
 
+/* v64: photo viewer (Weibo / Photos image zoom). Detect an image pager by its
+ * two unambiguous shape signatures along the hit-view chain: a wide paging
+ * scroll view, or a zoomed scroll view. A mere pinch recognizer is deliberately
+ * NOT enough (maps / WKWebView also pinch -> would break WeChat/QQ). */
+static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
+    UIView *v = BXHitViewAtPoint(root, pInRoot);
+    NSInteger guard = 0;
+    while (v && guard++ < 24) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            BOOL pagingWide = [sv isPagingEnabled] &&
+                              sv.contentSize.width > CGRectGetWidth(sv.bounds) * 1.2;
+            CGFloat zoom = 1.0;
+            if ([sv respondsToSelector:@selector(zoomScale)]) zoom = [sv zoomScale];
+            if (pagingWide || zoom > 1.01) {
+                BXLog(@"v64: photo-viewer scroll %@ paging=%d zoom=%.2f",
+                      NSStringFromClass([v class]), pagingWide, zoom);
+                return YES;
+            }
+        }
+        v = [v superview];
+    }
+    return NO;
+}
+
 /* v40: convert a point from a view's own coordinates into SCREEN physical
  * coordinates. A full-screen video player can put its pan host view / window
  * under a non-identity transform (mirror/rotate); translationInView: then
@@ -1013,6 +1038,17 @@ static Class BXDelegateClass(void) {
                     BXLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([kbHit class]));
                     if (BXIsFilesApp()) BXLog(@"v58: files blocked by keyboard/input chain hit");
+                    return NO;
+                }
+
+                /* v64: photo viewer (Weibo/Photos image zoom). Let the app own
+                 * the touch so left->right flips the photo instead of dismissing
+                 * the viewer as a back. Bilibili and Files are excluded so their
+                 * (already fixed) back behaviour stays untouched; edge mode too. */
+                if (mode == kBXModeGlobal && !BXIsBilibiliApp() &&
+                    !BXIsFilesApp() &&
+                    BXInPhotoViewerAtPoint(view, p)) {
+                    BXLog(@"v64: skip global back in photo viewer");
                     return NO;
                 }
 
@@ -1534,12 +1570,12 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
          * the dylib was loaded there (and which bundle it saw). */
-        BXLog(@"v62: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
-        NSLog(@"[BXEdgeSwipeBack] v62: PROBE ctor entered bundle=%@ files=%d",
+        BXLog(@"v64: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
+        NSLog(@"[BXEdgeSwipeBack] v64: PROBE ctor entered bundle=%@ files=%d",
               bid ?: @"?", BXIsFilesApp());
 
         BXAddActionMethod();
-        BXLog(@"init v62.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
@@ -1549,7 +1585,7 @@ __attribute__((constructor)) static void BXInit(void) {
             BXFilesSwizzleNav();
         }
 
-        NSLog(@"[BXEdgeSwipeBack] v62 init bundle=%@ files=%d log=%@",
+        NSLog(@"[BXEdgeSwipeBack] v64 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
