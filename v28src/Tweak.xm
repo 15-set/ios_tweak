@@ -267,13 +267,11 @@ static NSSet *BXBlockedSet(NSString *key) {
 }
 
 static BOOL BXAppInGlobalBlocked(void) {
-    static BOOL blocked = NO;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        blocked = [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
-    });
-    return blocked;
+    /* v67: NO dispatch_once cache - the list is edited live in Settings while
+     * the target app is already running. A one-shot cache froze the decision
+     * at process start and made the block list appear to do nothing. */
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    return bid.length > 0 && [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
 }
 
 /* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
@@ -451,6 +449,142 @@ static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
     if (!masterOff && !BXPanCakeMustStandDown()) return;
     BXDisableAssociatedRecognizersOnObject(vc);
     BXSuppressThirdPartyAssociatedOnView([vc view]);
+}
+
+/* v67 forward decls (defined later in this file). */
+static UINavigationController *BXFindNav(id vc, NSInteger depth);
+static id BXTopViewController(void);
+
+/* ---------------- v67: authoritative third-party runtime gate ----------------
+ * Field log 全局返回.log proved the old approach (swizzling PanCake/leftPan
+ * setters + scanning objc_getAssociatedObject by getter name) does NOT stop
+ * the third-party recognizers: master=0 was written, our own pans logged
+ * `shouldBegin NO disabled`, but no third-party recognizer was ever disabled
+ * and the user still got back gestures. Reason: both dylibs attach their
+ * recognizers at view-load time (before our delayed setter hooks) and store
+ * them under ivars/keys our getter-name scan cannot see.
+ *
+ * v67 stops guessing. We walk EVERY gesture recognizer attached to EVERY view
+ * in EVERY window, and classify a recognizer as a third-party back gesture by
+ * its target action `handleNavigationTransition:` (both PanCake and leftPan
+ * use it, confirmed by strings in both binaries). We then disable it according
+ * to the authoritative runtime state:
+ *   - master OFF                -> disable ALL third-party back gestures
+ *   - GlobalBlockedApps has bid -> disable PanCake's (left->right) one
+ *   - EdgeBlockedApps has bid   -> disable leftPan's (right-edge) one
+ * System-native interactivePopGestureRecognizer and our own tagged pans are
+ * NEVER touched, so the stock side-swipe and our own gesture stay intact. */
+static BOOL BXAppInEdgeBlocked(void) {
+    /* v67: live read (no cache) - the right-edge block list is edited while
+     * apps are running. leftPan's real blacklist lives in its own domain; our
+     * mirror key is a fallback. Read both every time. */
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (bid.length == 0) return NO;
+    NSMutableSet *ids = [NSMutableSet set];
+    NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
+                        persistentDomainForName:@"com.25mao.leftPanPrefs"];
+    id sel = lp[@"selectedApplications"];
+    if ([sel isKindOfClass:[NSArray class]]) [ids addObjectsFromArray:(NSArray *)sel];
+    else if ([sel isKindOfClass:[NSSet class]]) [ids addObjectsFromArray:[(NSSet *)sel allObjects]];
+    for (id b in BXBlockedSet(@"EdgeBlockedApps")) [ids addObject:b];
+    return [ids containsObject:bid];
+}
+
+/* Does this recognizer drive a UIKit interactive pop via the private
+ * handleNavigationTransition: action? That is the signature shared by
+ * PanCake and leftPan (and by UIKit's own stock pop, which we exclude by
+ * pointer below). */
+static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+    /* never touch one of ours */
+    if (objc_getAssociatedObject(g, &kBXPanKey)) return NO;
+    SEL action = sel_registerName("handleNavigationTransition:");
+    /* UIGestureRecognizer stores its targets in the private _targets array of
+     * UITargetedGestureRecognizerAction objects, each with a `_action` ivar. */
+    NSArray *targets = nil;
+    @try { targets = [g valueForKey:@"_targets"]; } @catch (NSException *e) { targets = nil; }
+    for (id t in targets ?: @[]) {
+        NSString *act = nil;
+        @try { act = [t valueForKey:@"_action"]; } @catch (NSException *e) { act = nil; }
+        if (!act) @try { act = [t valueForKey:@"action"]; } @catch (NSException *e) { act = nil; }
+        if ([act isEqualToString:NSStringFromSelector(action)]) return YES;
+    }
+    return NO;
+}
+
+static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
+                          BOOL globalBlocked, BOOL edgeBlocked,
+                          NSMutableSet *seen) {
+    if (!v) return;
+    @try {
+        for (UIGestureRecognizer *g in ([v gestureRecognizers] ?: @[])) {
+            if (![g isKindOfClass:[UIGestureRecognizer class]]) continue;
+            if ([seen containsObject:g]) continue;
+            [seen addObject:g];
+            if (!BXIsThirdPartyBackRecognizer(g)) continue;
+
+            /* Never disable the system's own interactivePopGestureRecognizer. */
+            BOOL stock = NO;
+            @try {
+                id top = BXTopViewController();
+                UINavigationController *nav = BXFindNav(top, 0);
+                if (nav && g == [nav interactivePopGestureRecognizer]) stock = YES;
+            } @catch (NSException *e) { /* ignore */ }
+            if (stock) continue;
+
+            /* Decide which third-party provider this recognizer belongs to.
+             * PanCake's dismiss recognizer is a plain left->right pan stored
+             * under a `pancake_` associated key; leftPan's is stored under a
+             * `screenDismiss` key. If we can identify it, apply only that
+             * provider's rule; otherwise master OFF still wins and both
+             * per-app lists disable it (safe: a listed app wants it stopped). */
+            BOOL isLeftPan = NO, isPanCake = NO;
+            @try {
+                if (objc_getAssociatedObject(v, sel_registerName("screenDismissPanGestureRecognizer")) == g ||
+                    objc_getAssociatedObject(v, sel_registerName("screenEdgePanGestureRecognizer")) == g)
+                    isLeftPan = YES;
+                if (objc_getAssociatedObject(v, sel_registerName("pancake_dismissPanGestureRecognizer")) == g ||
+                    objc_getAssociatedObject(v, sel_registerName("pancake_pushBackPoppedVCEdgePanGestureRecognizer")) == g)
+                    isPanCake = YES;
+            } @catch (NSException *e) { /* ignore */ }
+
+            BOOL disable = NO;
+            if (!master) disable = YES;                       /* total switch wins */
+            else if (isLeftPan) disable = edgeBlocked;
+            else if (isPanCake) disable = globalBlocked;
+            else disable = globalBlocked || edgeBlocked;      /* unknown owner */
+
+            [g setEnabled:!disable];
+            BXLog(@"v67: gate third-party=%@ disabled=%d master=%d globalBlk=%d edgeBlk=%d sys=%d",
+                  isLeftPan ? @"leftPan" : (isPanCake ? @"PanCake" : @"?"),
+                  disable, master, globalBlocked, edgeBlocked, isSys);
+        }
+        for (UIView *sub in [v subviews]) BXGateOneView(sub, master, isSys,
+                                                        globalBlocked, edgeBlocked, seen);
+    } @catch (NSException *e) { /* keep walking other branches */ }
+}
+
+/* Entry point: apply the authoritative gate across all windows right now.
+ * Called from the settings-changed Darwin observer, every window sweep, and
+ * late after launch - so it covers recognizers attached at any time. */
+static void BXGateThirdPartyGesturesNow(void) {
+    BOOL master = BXMasterEnabled();
+    BOOL isSys = BXIsSystemApp();
+    BOOL globalBlocked = BXAppInGlobalBlocked();
+    BOOL edgeBlocked = BXAppInEdgeBlocked();
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return;
+    NSMutableSet *seen = [NSMutableSet set];
+    for (UIWindow *w in [app windows]) {
+        BXGateOneView(w, master, isSys, globalBlocked, edgeBlocked, seen);
+        BXGateOneView([w rootViewController].view, master, isSys,
+                      globalBlocked, edgeBlocked, seen);
+    }
+    UIWindow *key = BXKeyWindow();
+    if (key) BXGateOneView(key, master, isSys, globalBlocked, edgeBlocked, seen);
+    BXLog(@"v67: gate pass master=%d sys=%d globalBlk=%d edgeBlk=%d windows=%lu",
+          master, isSys, globalBlocked, edgeBlocked,
+          (unsigned long)[[app windows] count]);
 }
 
 /* EdgeBlockedApps is consumed by the settings editor: toggling it mirrors the
@@ -1027,6 +1161,10 @@ static void BXFilesSwizzleNav(void) {
         UIViewController *topVC = nil;
         @try { topVC = [me topViewController]; } @catch (NSException *e) { }
         BXSuppressPanCakeAssociatedOnVC(topVC);
+        /* v67: a pushed page attaches fresh third-party recognizers. Re-apply
+         * the authoritative gate on the new top view so master/list changes
+         * hold for every page, not just the one visible at toggle time. */
+        BXGateThirdPartyGesturesNow();
         BXInstallFilesNativePanOnTopVC(me);
     });
     method_setImplementation(m, newIMP);
@@ -1863,6 +2001,7 @@ static void BXSweepWindows(void) {
     BXSuppressPanCakeRecognizers();
     BXSuppressLeftPanRecognizers();
     BXSuppressThirdPartyAssociatedInWindows();
+    BXGateThirdPartyGesturesNow();
 }
 
 /* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
@@ -1892,6 +2031,31 @@ static void BXWriteProviderPref(NSString *domain, NSString *key, BOOL value) {
         CFRelease(cfKey);
         CFRelease(cfDom);
     }
+    /* v67: third-party dylibs read a REAL plist file directly:
+     *   leftPan  -> dictionaryWithContentsOfFile:/var/mobile/Library/Preferences/
+     *              com.25mao.leftPanPrefs.plist
+     *   PanCake  -> its PrefsBridge reads com.anthopak.pancake.plist
+     * NSUserDefaults/CFPreferences alone is not enough on rootless (different
+     * path). Merge into the file at every candidate path so a respring keeps
+     * the master decision. */
+    @autoreleasepool {
+        NSString *file = [domain stringByAppendingPathExtension:@"plist"];
+        NSArray *dirs = @[
+            @"/var/mobile/Library/Preferences",
+            @"/var/jb/var/mobile/Library/Preferences",
+            @"/private/var/mobile/Library/Preferences",
+            @"/private/var/jb/var/mobile/Library/Preferences",
+        ];
+        for (NSString *dir in dirs) {
+            NSString *path = [dir stringByAppendingPathComponent:file];
+            @try {
+                NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
+                                          ?: [NSMutableDictionary dictionary];
+                d[key] = @(value);
+                [d writeToFile:path atomically:YES];
+            } @catch (NSException *e) { /* next path */ }
+        }
+    }
 }
 
 static void BXSyncMasterToProviders(void) {
@@ -1902,19 +2066,41 @@ static void BXSyncMasterToProviders(void) {
         CFSTR("com.anthopak.pancake/ReloadPrefs"), NULL, NULL, TRUE);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.25mao.leftPanPrefs/ReloadPrefs"), NULL, NULL, TRUE);
+    /* v67: PanCake loads settings through PrefsBridge over the DISTRIBUTED
+     * center (name: com.anthopak.pancake.registerPrefs), which the Darwin
+     * notify above never reaches. Poke both so a running PanCake re-reads. */
+    @try {
+        [[NSDistributedNotificationCenter defaultCenter]
+            postNotificationName:@"com.anthopak.pancake.registerPrefs"
+                          object:nil userInfo:nil deliverImmediately:YES];
+    } @catch (NSException *e) { /* ignore */ }
     BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
+    BXLog(@"v67: master=%d -> PanCake+leftPan synced (domain+plist+distributed)", master);
 }
 
 static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object,
                                 CFDictionaryRef userInfo) {
     @autoreleasepool {
+        /* v67: a Darwin notify only carries a name, no payload. Refresh our
+         * own domain from cfprefsd before reading, otherwise CFPreferences'
+         * process-local cache can return the pre-toggle value (field log:
+         * master flipped back to 1 for some processes). */
+        {
+            CFStringRef dom = CFStringCreateWithCString(NULL, kBXDomain.UTF8String,
+                                                        kCFStringEncodingUTF8);
+            if (dom) { CFPreferencesAppSynchronize(dom); CFRelease(dom); }
+        }
+        [[NSUserDefaults standardUserDefaults] synchronize];
         BXSyncMasterToProviders();
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
         BXSuppressPanCakeRecognizers();
         BXSuppressLeftPanRecognizers();
         BXSuppressThirdPartyAssociatedInWindows();
+        /* v67: authoritative gate - walk every attached recognizer and apply
+         * master + both per-app lists, independent of hook/associated keys. */
+        BXGateThirdPartyGesturesNow();
     }
 }
 
