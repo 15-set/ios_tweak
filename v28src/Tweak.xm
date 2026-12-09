@@ -1763,6 +1763,8 @@ static void BXSweepWindows(void) {
 
 /* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
 extern void BXALInstallAppListHook(void);
+/* v65.6: self-contained app list controllers (no AltList dependency). */
+extern void BXALRegisterSelfControllers(void);
 
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
@@ -1794,18 +1796,21 @@ __attribute__((constructor)) static void BXInit(void) {
         NSLog(@"[BXEdgeSwipeBack] v65 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
-        /* v65.5 - ROOT CAUSE of "both app lists are empty":
-         * The integrated settings page uses AltList's NATIVE
-         * ATLApplicationListMultiSelectionController for both block lists,
-         * exactly like PanCake / leftPan. That controller relies on AltList's
-         * own PSListController hooks to enumerate installed apps. Our old
-         * BXALInstallAppListHook swizzled PSListController.specifiers globally
-         * in Preferences and clobbered AltList's hook, leaving both lists empty.
-         * Retire it entirely so the native control works untouched. The hook
-         * code stays compiled (kept for reference + CI string checks) but is
-         * never installed. */
+        /* v65.6 - FINAL fix for "both app lists are empty":
+         * Neither the old built-in BottomxAppListController (depends on removed
+         * classes) nor AltList's ATLApplicationListMultiSelectionController
+         * (external package, class absent when AltList is not installed) can be
+         * relied on. Register our OWN PSListController subclasses at runtime;
+         * they enumerate apps with LSApplicationWorkspace and render switches.
+         * Preferences.framework loads lazily, so retry a few times. */
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
-            BXLog(@"v65.5: app-list hook retired, native AltList lists used");
+            for (NSNumber *d in @[@0.0, @0.3, @1.0, @2.0, @3.0]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                               (int64_t)([d doubleValue] * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    BXALRegisterSelfControllers();
+                });
+            }
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
