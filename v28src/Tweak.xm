@@ -305,8 +305,18 @@ static void BXSuppressPanCakeRecognizers(void) {
 
     for (unsigned i = 0; i < count; i++) {
         Class cls = classes[i];
+        unsigned declaredCount = 0;
+        Method *declared = class_copyMethodList(cls, &declaredCount);
+        NSMutableSet *declaredSels = [NSMutableSet setWithCapacity:declaredCount];
+        for (unsigned k = 0; k < declaredCount; k++)
+            [declaredSels addObject:NSStringFromSelector(method_getName(declared[k]))];
+        free(declared);
+
         for (size_t j = 0; j < sizeof(kSetterNames) / sizeof(kSetterNames[0]); j++) {
             SEL sel = sel_registerName(kSetterNames[j]);
+            /* Only patch classes that DECLARE the setter; touching an inherited
+             * Method once per subclass would stack needless wrappers. */
+            if (![declaredSels containsObject:NSStringFromSelector(sel)]) continue;
             Method m = class_getInstanceMethod(cls, sel);
             if (!m) continue;
             NSString *key = [NSString stringWithFormat:@"%@|%s",
