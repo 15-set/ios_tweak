@@ -128,7 +128,9 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
     BOOL had = [ids containsObject:bid];
     if (on && !had) [ids addObject:bid];
     if (!on && had) [ids removeObject:bid];
-    if (had == on) return;  /* no change */
+    /* v65.1: even when the stored switch did not change, keep going for the
+     * edge key so a stale leftPan blacklist entry is always cleaned up. */
+    if (had == on && ![key isEqualToString:kBXALEdgeBlockKey]) return;
     NSMutableDictionary *d = BXALPrefs();
     d[key] = [NSSet setWithArray:ids];
     BXALSavePrefs(d);
@@ -174,8 +176,9 @@ static NSArray *BXALInstalledApps(void) {
             @try {
                 NSString *bid = [app performSelector:@selector(bundleIdentifier)];
                 if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-                /* The stock page never listed system apps; keep that behaviour. */
-                if ([bid hasPrefix:@"com.apple."]) continue;
+                /* v65.1: include system apps. PanCake only owns system apps,
+                 * so the per-app global-block switch must be able to reach
+                 * them; otherwise that switch could never gate PanCake. */
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
                 @catch (NSException *e) { /* ignore */ }
