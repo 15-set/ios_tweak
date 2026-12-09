@@ -22,6 +22,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdarg.h>
 #include <math.h>
+#include <string.h>
 
 /* v54: a synthetic pan that reports "a downward swipe just ended". We pass it
  * to Bilibili's OWN half-screen-sheet pan handler so the app collapses the
@@ -630,7 +631,7 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
      * below, so we yielded and nobody returned. Files uses a normal nav stack;
      * never yield there, our one-level pop is the correct back. */
     if (BXIsFilesApp()) {
-        BXLog(@"v54: files app - skip app-native-back yield");
+        BXLog(@"v55: files app - skip app-native-back yield");
         return NO;
     }
 
@@ -767,69 +768,191 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
 
 static void BXDumpCloseMethodsOnVC(id vc);   /* v49 forward decl */
 
-/* v54: invoke Bilibili's OWN downward "collapse sheet" pan handler.
- * ROOT CAUSE of "closing the sheet also exits the video page": bbhd2mc_CloseBtn
- * is the X of the VIDEO DETAIL page (field log 12: after firing it the leaf
- * became BBPegasusViewController, the recommendation feed). The half-screen
- * comment/intro sheet instead has a pan recognizer that collapses ONLY the
- * panel when dragged down. Find it on the view chain under the finger and call
- * its target-action with a synthetic downward-ended pan. No nav pop, ever. */
+/* v55 helpers ---------------------------------------------------------------
+ * Field log 13 proved v54's plan failed: every pan under the finger reported
+ * "actions=0", so no target-action handler existed to call. Three independent
+ * fallbacks were added; all of them refuse anything named pop/back and never
+ * touch the navigation stack - the video page must stay alive. */
+
+/* KVC on a private pan class can return an empty _targetActions. Read the ivar
+ * directly (up the whole class chain) before giving up. */
+static NSArray *BXGestureTargets(UIGestureRecognizer *g) {
+    NSArray *tas = nil;
+    @try { tas = [g valueForKey:@"_targetActions"]; } @catch (NSException *e) { tas = nil; }
+    if ([tas count] > 0) return tas;
+    Class c = [g class];
+    while (c) {
+        Ivar iv = class_getInstanceVariable(c, "_targetActions");
+        if (iv) {
+            id raw = object_getIvar(g, iv);
+            if ([raw isKindOfClass:[NSArray class]] && [(NSArray *)raw count] > 0) {
+                return (NSArray *)raw;
+            }
+        }
+        c = class_getSuperclass(c);
+    }
+    return tas ?: @[];
+}
+
+/* Same story for UIGestureRecognizerTarget's _target (id) / _action (SEL).
+ * A raw SEL ivar must be copied with memcpy - object_getIvar is undefined for
+ * non-object ivars. */
+static BOOL BXTargetActionParts(id ta, id *outTarget, SEL *outSel) {
+    id target = nil;
+    SEL sel = NULL;
+    @try {
+        target = [ta valueForKey:@"_target"];
+        id a = [ta valueForKey:@"_action"];
+        if ([a isKindOfClass:[NSString class]]) sel = NSSelectorFromString((NSString *)a);
+        else if ([a isKindOfClass:[NSValue class]]) sel = (SEL)[(NSValue *)a pointerValue];
+    } @catch (NSException *e) { }
+    if (!target || !sel) {
+        Class c = [ta class];
+        Ivar tv = NULL, av = NULL;
+        while (c && (!tv || !av)) {
+            if (!tv) tv = class_getInstanceVariable(c, "_target");
+            if (!av) av = class_getInstanceVariable(c, "_action");
+            c = class_getSuperclass(c);
+        }
+        if (tv) target = object_getIvar(ta, tv);
+        if (av) {
+            const char *enc = ivar_getTypeEncoding(av);
+            if (enc && enc[0] == ':') {
+                SEL raw = NULL;
+                memcpy(&raw, (const char *)ta + ivar_getOffset(av), sizeof(SEL));
+                sel = raw;
+            } else {
+                id a = object_getIvar(ta, av);
+                if ([a isKindOfClass:[NSString class]]) sel = NSSelectorFromString((NSString *)a);
+                else if ([a isKindOfClass:[NSValue class]]) sel = (SEL)[(NSValue *)a pointerValue];
+            }
+        }
+    }
+    if (outTarget) *outTarget = target;
+    if (outSel) *outSel = sel;
+    return (target != nil && sel != NULL);
+}
+
+static BOOL BXNameLooksLikeSheetCollapse(NSString *name) {
+    NSString *low = [name lowercaseString];
+    if ([low rangeOfString:@"pop"].length || [low rangeOfString:@"back"].length) return NO;
+    return ([low rangeOfString:@"pan"].length > 0 ||
+            [low rangeOfString:@"gesture"].length > 0 ||
+            [low rangeOfString:@"drag"].length > 0 ||
+            [low rangeOfString:@"down"].length > 0 ||
+            [low rangeOfString:@"dismiss"].length > 0 ||
+            [low rangeOfString:@"collapse"].length > 0 ||
+            [low rangeOfString:@"hide"].length > 0 ||
+            [low rangeOfString:@"close"].length > 0);
+}
+
+/* Private pan classes often keep the handler as a method ON THE RECOGNIZER
+ * instead of a target-action pair. Call one-arg pan-ish methods only. */
+static BOOL BXFirePanHandlerOnObject(id obj, UIGestureRecognizer *fake, NSString *tag) {
+    if (!obj) return NO;
+    Class cls = [obj class];
+    int cguard = 0;
+    while (cls && cguard++ < 10) {
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(cls, &n);
+        BOOL fired = NO;
+        for (unsigned int i = 0; i < n; i++) {
+            Method m = ms[i];
+            if (method_getNumberOfArguments(m) != 3) continue;   /* self, _cmd, gesture */
+            NSString *name = NSStringFromSelector(method_getName(m));
+            if (!BXNameLooksLikeSheetCollapse(name)) continue;
+            @try {
+                BXLog(@"v55: firing %@ %@.%@", tag, NSStringFromClass(cls), name);
+                ((void (*)(id, SEL, id))objc_msgSend)(obj, method_getName(m), fake);
+                fired = YES;
+            } @catch (NSException *e) {
+                BXLog(@"v55: %@.%@ threw %@", tag, name, e);
+            }
+            if (fired) break;
+        }
+        free(ms);
+        if (fired) return YES;
+        cls = class_getSuperclass(cls);
+    }
+    return NO;
+}
+
 static BOOL BXFireBiliSheetPanDown(id hitVC, UIView *root, CGPoint p) {
-    (void)hitVC;
     if (!root) return NO;
-    UIView *v = BXHitViewAtPoint(root, p);
-    NSInteger depth = 0;
-    while (v && depth++ < 20) {
-        NSArray *gs = [v gestureRecognizers] ?: @[];
-        for (UIGestureRecognizer *g in gs) {
+    UIView *hit = BXHitViewAtPoint(root, p) ?: root;
+    BXBiliSheetPan *fake = [[BXBiliSheetPan alloc] init];
+    fake.bxHost = hit;
+
+    /* pass 1: target-actions on the finger's own view chain (ivar-aware). */
+    UIView *v = hit;
+    int depth = 0;
+    while (v && depth++ < 24) {
+        for (UIGestureRecognizer *g in ([v gestureRecognizers] ?: @[])) {
             if (g == sCurrentPan) continue;
-            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours */
+            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
             if ([g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) continue;
             if ([v isKindOfClass:[UIScrollView class]] &&
                 g == [(UIScrollView *)v panGestureRecognizer]) continue;  /* list scroll */
-            NSString *gc = NSStringFromClass([g class]);
-            NSArray *tas = nil;
-            @try { tas = [g valueForKey:@"_targetActions"]; } @catch (NSException *e) { tas = nil; }
-            BXLog(@"v54: bili sheet pan %@ on %@ actions=%lu", gc,
+            NSArray *tas = BXGestureTargets(g);
+            BXLog(@"v55: hitpan %@ on %@ targets=%lu", NSStringFromClass([g class]),
                   NSStringFromClass([v class]), (unsigned long)[tas count]);
-            for (id ta in (tas ?: @[])) {
-                id target = nil; SEL sel = NULL; NSString *an = nil;
+            for (id ta in tas) {
+                id target = nil; SEL sel = NULL;
+                if (!BXTargetActionParts(ta, &target, &sel)) continue;
+                NSString *an = NSStringFromSelector(sel);
+                if (!BXNameLooksLikeSheetCollapse(an)) continue;
                 @try {
-                    target = [ta valueForKey:@"_target"];
-                    id a = [ta valueForKey:@"_action"];
-                    if ([a isKindOfClass:[NSString class]]) {
-                        an = a;
-                        sel = NSSelectorFromString(an);
-                    } else if ([a isKindOfClass:[NSValue class]]) {
-                        /* KVC wraps a raw SEL ivar in NSValue; get the pointer
-                         * back as void* then to SEL (allowed under ARC). */
-                        sel = (SEL)[(NSValue *)a pointerValue];
-                        an = sel ? NSStringFromSelector(sel) : @"?";
-                    }
-                } @catch (NSException *e) { }
-                if (!target || !sel) continue;
-                Method m = class_getInstanceMethod([target class], sel);
-                if (m && method_getNumberOfArguments(m) != 3) {
-                    BXLog(@"v54: skip %@ needs %lu args", an,
-                          (unsigned long)(method_getNumberOfArguments(m) - 2));
-                    continue;
-                }
-                @try {
-                    BXBiliSheetPan *fake = [[BXBiliSheetPan alloc] init];
-                    fake.bxHost = v;
                     ((void (*)(id, SEL, id))objc_msgSend)(target, sel, fake);
-                    BXLog(@"v54: sheet collapsed via %@ on %@ (fake pan-down)",
+                    BXLog(@"v55: sheet collapsed via hitpan %@ on %@",
                           an, NSStringFromClass([target class]));
                     return YES;
                 } @catch (NSException *e) {
-                    BXLog(@"v54: pan-down %@ threw %@", an, e);
+                    BXLog(@"v55: hitpan %@ threw %@", an, e);
                 }
             }
+            if (BXFirePanHandlerOnObject(g, fake, @"hitpan-method")) return YES;
         }
         v = [v superview];
     }
-    BXLog(@"v54: no app pan-down handler found - leave video page intact");
+
+    /* pass 2: the sheet VC (or a superclass) may own a one-arg handler. */
+    if (BXFirePanHandlerOnObject(hitVC, fake, @"vc-method")) return YES;
+
+    /* pass 3: a sheet container can hang off another branch of the window
+     * tree. Try its target-actions only (no guessed method calls) to stay safe. */
+    UIView *win = root.window ?: root;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:win];
+    int visited = 0;
+    while ([queue count] > 0 && visited++ < 300) {
+        UIView *cand = [queue objectAtIndex:0];
+        [queue removeObjectAtIndex:0];
+        for (UIView *sub in ([cand subviews] ?: @[])) [queue addObject:sub];
+        for (UIGestureRecognizer *g in ([cand gestureRecognizers] ?: @[])) {
+            if (g == sCurrentPan) continue;
+            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;
+            if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+            if ([g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) continue;
+            if ([cand isKindOfClass:[UIScrollView class]] &&
+                g == [(UIScrollView *)cand panGestureRecognizer]) continue;
+            for (id ta in BXGestureTargets(g)) {
+                id target = nil; SEL sel = NULL;
+                if (!BXTargetActionParts(ta, &target, &sel)) continue;
+                NSString *an = NSStringFromSelector(sel);
+                if (!BXNameLooksLikeSheetCollapse(an)) continue;
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, fake);
+                    BXLog(@"v55: sheet collapsed via treepan %@ on %@ (%@)",
+                          an, NSStringFromClass([target class]),
+                          NSStringFromClass([cand class]));
+                    return YES;
+                } @catch (NSException *e) {
+                    BXLog(@"v55: treepan %@ threw %@", an, e);
+                }
+            }
+        }
+    }
+    BXLog(@"v55: no sheet collapse handler - leave video page intact");
     return NO;
 }
 
@@ -1128,9 +1251,9 @@ static void BXPerformBack(BOOL isGlobal) {
                             : CGPointMake(CGRectGetMidX([pview bounds]),
                                           CGRectGetMidY([pview bounds]));
             if (BXFireBiliSheetPanDown(hitVC, pview, sp)) {
-                BXLog(@"v54: sheet collapsed via app pan-down - no video-page pop");
+                BXLog(@"v55: sheet collapsed - video page intact");
             } else {
-                BXLog(@"v54: no sheet pan-down handler - leave video page intact");
+                BXLog(@"v55: no collapse handler - leave video page intact");
             }
             return;
         }
@@ -1138,7 +1261,7 @@ static void BXPerformBack(BOOL isGlobal) {
 
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (BXIsFilesApp()) {
-        BXLog(@"v54: files back global=%d hitVC=%@ nav=%@ stack=%lu top=%@",
+        BXLog(@"v55: files back global=%d hitVC=%@ nav=%@ stack=%lu top=%@",
               isGlobal, NSStringFromClass([hitVC class]),
               nav ? NSStringFromClass([nav class]) : @"none",
               nav ? (unsigned long)[nav viewControllers].count : 0UL,
@@ -1242,9 +1365,17 @@ static Class BXDelegateClass(void) {
                  * the viewer as a back. Bilibili is excluded (its video page
                  * needs the global back); edge mode is untouched. */
                 if (mode == kBXModeGlobal && !BXIsBilibiliApp() &&
+                    !BXIsFilesApp() &&
                     BXInPhotoViewerAtPoint(view, p)) {
                     BXLog(@"v45: skip global back in photo viewer");
                     return NO;
+                }
+                /* v55: the Files app browsing pane contains paging/zoomable
+                 * collection views that look exactly like a photo viewer to
+                 * the shape check above. That guard swallowed every global
+                 * back there. Files is scoped out; other apps unchanged. */
+                if (mode == kBXModeGlobal && BXIsFilesApp()) {
+                    BXLog(@"v55: files - photo-viewer guard bypassed");
                 }
 
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
@@ -1328,7 +1459,7 @@ static Class BXDelegateClass(void) {
                 BXLog(@"diag41: shouldBegin result mode=%ld ok=%d x=%.1f y=%.1f view=%@",
                       (long)mode, ok, p.x, p.y, NSStringFromClass([view class]));
                 if (BXIsFilesApp()) {
-                    BXLog(@"v54: files shouldBegin mode=%ld ok=%d hitVC=%@ view=%@",
+                    BXLog(@"v55: files shouldBegin mode=%ld ok=%d hitVC=%@ view=%@",
                           (long)mode, ok,
                           NSStringFromClass([BXViewControllerAtPoint(view, p, view) class]),
                           NSStringFromClass([view class]));
@@ -1634,7 +1765,12 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
              * must treat as back (proven in v37/v42). 30pt + strong horizontal
              * dominance sits far above that drift and far below a real page
              * flip, and leaves the v19 feel on ordinary pages byte-identical. */
-            if (!BXIsBilibiliApp() && movedX > 30.0 && movedX > movedY * 1.5) {
+            /* v55: Files' document collection pans its contentOffset.x on a
+             * rightward swipe. The horizontal-pager guard below consumed that
+             * as "an in-app page flip", so global back never fired. Exempt
+             * only this bundle; v19 behaviour in every other app is intact. */
+            if (!BXIsBilibiliApp() && !BXIsFilesApp() &&
+                movedX > 30.0 && movedX > movedY * 1.5) {
                 BXLog(@"v44: horizontal pager scroll, skip global back movedX=%.1f movedY=%.1f tx=%.1f",
                       movedX, movedY, t.x);
                 objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
@@ -1789,7 +1925,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v54.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v55.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
