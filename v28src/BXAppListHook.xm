@@ -86,7 +86,7 @@ static void BXALExportSwipeLog(id me) {
             [merged appendData:[head dataUsingEncoding:NSUTF8StringEncoding]];
             [merged appendData:d];
             NSUInteger len = [merged length];
-            const unsigned char *bytes = [merged bytes];
+            const unsigned char *bytes = (const unsigned char *)[merged bytes];
             if (len && bytes && bytes[len - 1] != '\n')
                 [merged appendData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
         }
@@ -122,8 +122,8 @@ static void BXALExportSwipeLog(id me) {
                            presenter.view.bounds.size.height - 60, 1, 1);
         }
         [presenter presentViewController:vc animated:YES completion:nil];
-        BXALLog(@"v66: exported gesture log as 全局返回.log (%lu bytes)",
-                (unsigned long)merged.length);
+        BXALLog([NSString stringWithFormat:@"v66: exported gesture log as 全局返回.log (%lu bytes)",
+                 (unsigned long)merged.length]);
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"v66: export error %@", [e reason] ?: @"?"]);
     }
