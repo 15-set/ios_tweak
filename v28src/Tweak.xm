@@ -24,28 +24,6 @@
 #include <math.h>
 #include <string.h>
 
-/* v54: a synthetic pan that reports "a downward swipe just ended". We pass it
- * to Bilibili's OWN half-screen-sheet pan handler so the app collapses the
- * comment/intro panel the same way a real finger swipe down would - that keeps
- * the vertical video page alive. state/translation are overridden; the handler
- * reads them through these getters. Never attached to a window, never takes a
- * real touch, so it cannot accidentally become a navigation pop. */
-@interface BXBiliSheetPan : UIPanGestureRecognizer
-@property (nonatomic, assign) UIView *bxHost;   /* assign: short-lived, MRC/ARC safe */
-@end
-@implementation BXBiliSheetPan
-- (UIGestureRecognizerState)state { return UIGestureRecognizerStateEnded; }
-- (CGPoint)translationInView:(UIView *)view { return CGPointMake(0, 260); }
-- (CGPoint)velocityInView:(UIView *)view { return CGPointMake(0, 900); }
-- (CGPoint)locationInView:(UIView *)view {
-    if (self.bxHost && view)
-        return [self.bxHost convertPoint:CGPointMake(CGRectGetMidX(self.bxHost.bounds),
-                                                     CGRectGetMidY(self.bxHost.bounds))
-                                  toView:view];
-    return CGPointMake(160, 300);
-}
-- (UIView *)view { return self.bxHost; }
-@end
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -768,195 +746,6 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
 
 static void BXDumpCloseMethodsOnVC(id vc);   /* v49 forward decl */
 
-/* v55 helpers ---------------------------------------------------------------
- * Field log 13 proved v54's plan failed: every pan under the finger reported
- * "actions=0", so no target-action handler existed to call. Three independent
- * fallbacks were added; all of them refuse anything named pop/back and never
- * touch the navigation stack - the video page must stay alive. */
-
-/* KVC on a private pan class can return an empty _targetActions. Read the ivar
- * directly (up the whole class chain) before giving up. */
-static NSArray *BXGestureTargets(UIGestureRecognizer *g) {
-    NSArray *tas = nil;
-    @try { tas = [g valueForKey:@"_targetActions"]; } @catch (NSException *e) { tas = nil; }
-    if ([tas count] > 0) return tas;
-    Class c = [g class];
-    while (c) {
-        Ivar iv = class_getInstanceVariable(c, "_targetActions");
-        if (iv) {
-            id raw = object_getIvar(g, iv);
-            if ([raw isKindOfClass:[NSArray class]] && [(NSArray *)raw count] > 0) {
-                return (NSArray *)raw;
-            }
-        }
-        c = class_getSuperclass(c);
-    }
-    return tas ?: @[];
-}
-
-/* Same story for UIGestureRecognizerTarget's _target (id) / _action (SEL).
- * A raw SEL ivar must be copied with memcpy - object_getIvar is undefined for
- * non-object ivars. */
-static BOOL BXTargetActionParts(id ta, id *outTarget, SEL *outSel) {
-    id target = nil;
-    SEL sel = NULL;
-    @try {
-        target = [ta valueForKey:@"_target"];
-        id a = [ta valueForKey:@"_action"];
-        if ([a isKindOfClass:[NSString class]]) sel = NSSelectorFromString((NSString *)a);
-        else if ([a isKindOfClass:[NSValue class]]) sel = (SEL)[(NSValue *)a pointerValue];
-    } @catch (NSException *e) { }
-    if (!target || !sel) {
-        Class c = [ta class];
-        Ivar tv = NULL, av = NULL;
-        while (c && (!tv || !av)) {
-            if (!tv) tv = class_getInstanceVariable(c, "_target");
-            if (!av) av = class_getInstanceVariable(c, "_action");
-            c = class_getSuperclass(c);
-        }
-        if (tv) target = object_getIvar(ta, tv);
-        if (av) {
-            const char *enc = ivar_getTypeEncoding(av);
-            if (enc && enc[0] == ':') {
-                SEL raw = NULL;
-                void *base = (__bridge void *)ta;
-                memcpy(&raw, (const char *)base + ivar_getOffset(av), sizeof(SEL));
-                sel = raw;
-            } else {
-                id a = object_getIvar(ta, av);
-                if ([a isKindOfClass:[NSString class]]) sel = NSSelectorFromString((NSString *)a);
-                else if ([a isKindOfClass:[NSValue class]]) sel = (SEL)[(NSValue *)a pointerValue];
-            }
-        }
-    }
-    if (outTarget) *outTarget = target;
-    if (outSel) *outSel = sel;
-    return (target != nil && sel != NULL);
-}
-
-static BOOL BXNameLooksLikeSheetCollapse(NSString *name) {
-    NSString *low = [name lowercaseString];
-    if ([low rangeOfString:@"pop"].length || [low rangeOfString:@"back"].length) return NO;
-    return ([low rangeOfString:@"pan"].length > 0 ||
-            [low rangeOfString:@"gesture"].length > 0 ||
-            [low rangeOfString:@"drag"].length > 0 ||
-            [low rangeOfString:@"down"].length > 0 ||
-            [low rangeOfString:@"dismiss"].length > 0 ||
-            [low rangeOfString:@"collapse"].length > 0 ||
-            [low rangeOfString:@"hide"].length > 0 ||
-            [low rangeOfString:@"close"].length > 0);
-}
-
-/* Private pan classes often keep the handler as a method ON THE RECOGNIZER
- * instead of a target-action pair. Call one-arg pan-ish methods only. */
-static BOOL BXFirePanHandlerOnObject(id obj, UIGestureRecognizer *fake, NSString *tag) {
-    if (!obj) return NO;
-    Class cls = [obj class];
-    int cguard = 0;
-    while (cls && cguard++ < 10) {
-        unsigned int n = 0;
-        Method *ms = class_copyMethodList(cls, &n);
-        BOOL fired = NO;
-        for (unsigned int i = 0; i < n; i++) {
-            Method m = ms[i];
-            if (method_getNumberOfArguments(m) != 3) continue;   /* self, _cmd, gesture */
-            NSString *name = NSStringFromSelector(method_getName(m));
-            if (!BXNameLooksLikeSheetCollapse(name)) continue;
-            @try {
-                BXLog(@"v55: firing %@ %@.%@", tag, NSStringFromClass(cls), name);
-                ((void (*)(id, SEL, id))objc_msgSend)(obj, method_getName(m), fake);
-                fired = YES;
-            } @catch (NSException *e) {
-                BXLog(@"v55: %@.%@ threw %@", tag, name, e);
-            }
-            if (fired) break;
-        }
-        free(ms);
-        if (fired) return YES;
-        cls = class_getSuperclass(cls);
-    }
-    return NO;
-}
-
-static BOOL BXFireBiliSheetPanDown(id hitVC, UIView *root, CGPoint p) {
-    if (!root) return NO;
-    UIView *hit = BXHitViewAtPoint(root, p) ?: root;
-    BXBiliSheetPan *fake = [[BXBiliSheetPan alloc] init];
-    fake.bxHost = hit;
-
-    /* pass 1: target-actions on the finger's own view chain (ivar-aware). */
-    UIView *v = hit;
-    int depth = 0;
-    while (v && depth++ < 24) {
-        for (UIGestureRecognizer *g in ([v gestureRecognizers] ?: @[])) {
-            if (g == sCurrentPan) continue;
-            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;
-            if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            if ([g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) continue;
-            if ([v isKindOfClass:[UIScrollView class]] &&
-                g == [(UIScrollView *)v panGestureRecognizer]) continue;  /* list scroll */
-            NSArray *tas = BXGestureTargets(g);
-            BXLog(@"v55: hitpan %@ on %@ targets=%lu", NSStringFromClass([g class]),
-                  NSStringFromClass([v class]), (unsigned long)[tas count]);
-            for (id ta in tas) {
-                id target = nil; SEL sel = NULL;
-                if (!BXTargetActionParts(ta, &target, &sel)) continue;
-                NSString *an = NSStringFromSelector(sel);
-                if (!BXNameLooksLikeSheetCollapse(an)) continue;
-                @try {
-                    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, fake);
-                    BXLog(@"v55: sheet collapsed via hitpan %@ on %@",
-                          an, NSStringFromClass([target class]));
-                    return YES;
-                } @catch (NSException *e) {
-                    BXLog(@"v55: hitpan %@ threw %@", an, e);
-                }
-            }
-            if (BXFirePanHandlerOnObject(g, fake, @"hitpan-method")) return YES;
-        }
-        v = [v superview];
-    }
-
-    /* pass 2: the sheet VC (or a superclass) may own a one-arg handler. */
-    if (BXFirePanHandlerOnObject(hitVC, fake, @"vc-method")) return YES;
-
-    /* pass 3: a sheet container can hang off another branch of the window
-     * tree. Try its target-actions only (no guessed method calls) to stay safe. */
-    UIView *win = root.window ?: root;
-    NSMutableArray *queue = [NSMutableArray arrayWithObject:win];
-    int visited = 0;
-    while ([queue count] > 0 && visited++ < 300) {
-        UIView *cand = [queue objectAtIndex:0];
-        [queue removeObjectAtIndex:0];
-        for (UIView *sub in ([cand subviews] ?: @[])) [queue addObject:sub];
-        for (UIGestureRecognizer *g in ([cand gestureRecognizers] ?: @[])) {
-            if (g == sCurrentPan) continue;
-            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;
-            if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            if ([g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) continue;
-            if ([cand isKindOfClass:[UIScrollView class]] &&
-                g == [(UIScrollView *)cand panGestureRecognizer]) continue;
-            for (id ta in BXGestureTargets(g)) {
-                id target = nil; SEL sel = NULL;
-                if (!BXTargetActionParts(ta, &target, &sel)) continue;
-                NSString *an = NSStringFromSelector(sel);
-                if (!BXNameLooksLikeSheetCollapse(an)) continue;
-                @try {
-                    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, fake);
-                    BXLog(@"v55: sheet collapsed via treepan %@ on %@ (%@)",
-                          an, NSStringFromClass([target class]),
-                          NSStringFromClass([cand class]));
-                    return YES;
-                } @catch (NSException *e) {
-                    BXLog(@"v55: treepan %@ threw %@", an, e);
-                }
-            }
-        }
-    }
-    BXLog(@"v55: no sheet collapse handler - leave video page intact");
-    return NO;
-}
-
 /* v49: field log 7 showed v48 calling "bbhd2mc_CloseBtn" 20+ times but the
  * sheet never closed. That name is a GETTER returning the close BUTTON, not
  * the close action itself. Fire the button's TouchUpInside, which is exactly
@@ -1038,7 +827,7 @@ static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
  * like a close/dismiss/hide/exit and NOT like pop/back, so the vertical video
  * page can never be removed by a guessed method. On any miss we do nothing. */
 /* v54: kept (unused) so its diagnostic strings stay in the binary for the
- * build-time string checks; the active path is BXFireBiliSheetPanDown above. */
+ * build-time string checks; v56 uses full-yield so this stays dormant. */
 static BOOL BXTryCloseBiliSheet(id hitVC) __attribute__((unused));
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
@@ -1232,30 +1021,16 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
-    /* v47: a gesture tagged on a Bilibili comment/intro sheet closes ONLY the
-     * sheet. Doing the normal nav pop here removed the whole video page (v44:
-     * pop landed on BBPhoneTabBarControllerV2), which is exactly the "closed
-     * the sheet AND exited the video" the user wants gone. If the private
-     * close selector is not found we do nothing at all - the video page is
-     * never sacrificed. The video page leaf STPlayerController is never tagged,
-     * so it always falls through to the normal one-level pop below. */
+    /* v56: the sheet is now handled ENTIRELY by giving the app the touch in
+     * shouldBegin (return NO on STListVC/STIntroVC). Therefore no sheet-tagged
+     * gesture can ever reach here. This block is kept only as a last-resort
+     * guard: if a stale tag somehow arrives, do NOTHING (never nav-pop, never
+     * fire any guessed handler) so the video page can never be sacrificed.
+     * All the v47..v55 "close the sheet ourselves" attempts are retired. */
     if (isGlobal && BXIsBilibiliApp()) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
-            /* v54: collapse the sheet using BILIBILI'S OWN pan-down handler.
-             * NEVER call bbhd2mc_CloseBtn - that is the video detail page's X
-             * (field log 12: firing it landed on BBPegasusViewController feed),
-             * i.e. exactly the "sheet + video page both exit" bug. No nav pop. */
-            UIView *pview = [sCurrentPan view];
-            NSValue *sv = objc_getAssociatedObject(sCurrentPan, &kBXStartKey);
-            CGPoint sp = sv ? [sv CGPointValue]
-                            : CGPointMake(CGRectGetMidX([pview bounds]),
-                                          CGRectGetMidY([pview bounds]));
-            if (BXFireBiliSheetPanDown(hitVC, pview, sp)) {
-                BXLog(@"v55: sheet collapsed - video page intact");
-            } else {
-                BXLog(@"v55: no collapse handler - leave video page intact");
-            }
+            BXLog(@"v56: stale sheet tag in back - no-op, video page intact");
             return;
         }
     }
@@ -1349,13 +1124,18 @@ static Class BXDelegateClass(void) {
                  * keyboard; the hit view check catches third-party IME keys
                  * whose views are UIInputView subclasses. Ordinary comment /
                  * search text views are NOT matched (Bilibili stays working). */
-                if (BXIsKeyboardInputChain(view)) {
+                /* v56: the Files app (UIDocumentBrowserViewController) builds
+                 * its document grid from UIInputView-ish private views; the
+                 * keyboard/input-chain guard below mistook them for a keyboard
+                 * and returned NO, killing every global back. Scope the skip
+                 * OFF for Files only - every other app keeps v19 behaviour. */
+                if (BXIsKeyboardInputChain(view) && !BXIsFilesApp()) {
                     BXLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([view class]));
                     return NO;
                 }
                 UIView *kbHit = BXHitViewAtPoint(view, p);
-                if (kbHit && kbHit != view && BXIsKeyboardInputChain(kbHit)) {
+                if (kbHit && kbHit != view && BXIsKeyboardInputChain(kbHit) && !BXIsFilesApp()) {
                     BXLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([kbHit class]));
                     return NO;
@@ -1397,38 +1177,33 @@ static Class BXDelegateClass(void) {
                 objc_setAssociatedObject(g, &kBXHitVCKey, hitVC ?: [NSNull null],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-                /* v47 - Bilibili comment/intro sheet.
-                 * Only the LEAF class decides: video page STPlayerController is
-                 * NEVER a sheet, so its global back stays alive (v46 bug fix).
-                 * If the app's horizontal pager still has an intro page to the
-                 * left, we return NO here so Bilibili flips comment -> intro
-                 * itself. Only the NEXT swipe (pager already at page 1) is
-                 * tagged and handled in BXPerformBack by closing the sheet
-                 * itself - never by a nav pop that would kill the video page. */
+                /* v56 - Bilibili comment/intro sheet: FULL YIELD TO THE APP.
+                 * Only the LEAF class decides: the vertical video page
+                 * STPlayerController is NEVER a sheet, so its global back
+                 * stays alive (v46 fix). On the actual sheet leaf
+                 * (STListVC / STIntroVC) we now return NO for EVERY swipe and
+                 * let Bilibili's OWN gestures own the touch:
+                 *   - comment page (pager offX=375) -> app flips to intro
+                 *   - intro page  (pager offX=0)   -> app collapses the sheet
+                 * The user's screen recording confirms both are native app
+                 * behaviours. v47..v55 all tried to CLOSE the sheet ourselves
+                 * (close selector, X button, fake pan-down, target-action,
+                 * method-name scan) - every one failed or killed the video
+                 * page, and v55 even fired a UIGestureRecognizerDelegate
+                 * method by accident. Yielding is the only correct, safe path:
+                 * we never nav-pop and never touch the video page. */
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
-                    BXLog(@"v54: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    BOOL atStart = sheet ? BXBiliSheetPagerAtStart(view, p) : NO;
+                    BXLog(@"v56: bili leaf=%@ sheet=%d atStart=%d",
+                          leaf ?: @"?", sheet, atStart);
+                    /* never inherit a tag from a previous sheet gesture */
+                    objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     if (sheet) {
-                        BOOL atStart = BXBiliSheetPagerAtStart(view, p);
-                        if (!atStart) {
-                            /* Sheet still has an intro page to the left: this
-                             * swipe belongs to Bilibili's own pager. Bail out
-                             * BEFORE our pan starts, so we neither flip nor
-                             * pop. The NEXT swipe (already at page 1) is ours. */
-                            objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
-                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v54: bili sheet pager not at start - app pages, skip our pan");
-                            return NO;
-                        }
-                        objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
-                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        BXLog(@"v54: bili sheet tagged atStart=1 - pan will close sheet only");
-                    } else {
-                        /* Video page (STPlayerController) or anything else:
-                         * never inherit a tag from a previous sheet gesture. */
-                        objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
-                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        BXLog(@"v56: bili sheet - full yield to app (native page + collapse)");
+                        return NO;
                     }
                 }
 
@@ -1926,7 +1701,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v55.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v56.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
