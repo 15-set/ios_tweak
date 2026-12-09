@@ -93,6 +93,12 @@ jobs:
             "v66: leftPan setter gated" \
             "v66: bxExportSwipeLog: installed" \
             "bxExportSwipeLog:" \
+            "v67: gate third-party=" "v67: gate pass master=" \
+            "v67: right-edge block wrote leftPan selectedApplications" \
+            "v67: global block wrote PanCake blacklistedApps" \
+            "v67: wrote plist" \
+            "com.anthopak.pancake.registerPrefs" \
+            "handleNavigationTransition:" \
             "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
