@@ -79,16 +79,17 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v49.0.0" "v42: bilibili - skip app-native-back yield" \
+            "init v50.0.0" "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
             "v45: photo-viewer scroll" "v45: skip global back in photo viewer" \
-            "v49: bili leaf=" "v49: bili sheet pager=" \
-            "v49: bili sheet pager not at start - app pages, skip our pan" \
-            "v49: close getter " "v49: sheet closed via" \
-            "v49: sheet close - no known selector" \
-            "v49: sheet VC" "v49: bili sheet tagged atStart=1" \
-            "v49: sheet closed by gesture - no video-page pop" \
-            "v49: sheet close unavailable - deliberately no back" \
+            "v50: bili leaf=" "v50: bili sheet pager=" \
+            "v50: bili sheet pager not at start - app pages, skip our pan" \
+            "v50: close getter " "v50: sheet closed via" \
+            "v50: sheet close - no known selector" \
+            "v50: sheet VC" "v50: bili sheet tagged atStart=1" \
+            "v50: sheet closed by gesture - no video-page pop" \
+            "v50: sheet close unavailable - deliberately no back" \
+            "v50: swallow back right after sheet close - keep video page" \
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
@@ -116,7 +117,7 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
-                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
