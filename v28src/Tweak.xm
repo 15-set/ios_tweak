@@ -15,7 +15,11 @@
 */
 
 #import <UIKit/UIKit.h>
-#import <WebKit/WebKit.h>
+/* v62: WebKit is intentionally NOT imported/linked. WKWebView is resolved at
+ * runtime via objc_getClass so the tweak carries no LC_LOAD_DYLIB on WebKit.
+ * A hard WebKit dependency can fail to load inside restricted system apps
+ * (e.g. Files / com.apple.DocumentsApp), which would prevent the whole dylib
+ * - and thus our constructor / PROBE - from ever running there. */
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -272,10 +276,16 @@ static id BXTopViewController(void) {
 
 static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
     if (!view || depth > 12) return NO;
-    if ([view isKindOfClass:[WKWebView class]]) {
-        WKWebView *web = (WKWebView *)view;
-        if ([web canGoBack]) {
-            [web goBack];
+    /* v62: resolve WKWebView lazily so no WebKit symbols are linked in. */
+    Class wkCls = objc_getClass("WKWebView");
+    if (wkCls && [view isKindOfClass:wkCls]) {
+        SEL canSel = NSSelectorFromString(@"canGoBack");
+        SEL goSel  = NSSelectorFromString(@"goBack");
+        BOOL (*canIMP)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
+        if ([view respondsToSelector:canSel] && canIMP(view, canSel)) {
+            if ([view respondsToSelector:goSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(view, goSel);
+            }
             return YES;
         }
     }
@@ -1524,12 +1534,12 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
          * the dylib was loaded there (and which bundle it saw). */
-        BXLog(@"v61: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
-        NSLog(@"[BXEdgeSwipeBack] v61: PROBE ctor entered bundle=%@ files=%d",
+        BXLog(@"v62: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
+        NSLog(@"[BXEdgeSwipeBack] v62: PROBE ctor entered bundle=%@ files=%d",
               bid ?: @"?", BXIsFilesApp());
 
         BXAddActionMethod();
-        BXLog(@"init v61.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v62.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
@@ -1539,7 +1549,7 @@ __attribute__((constructor)) static void BXInit(void) {
             BXFilesSwizzleNav();
         }
 
-        NSLog(@"[BXEdgeSwipeBack] v61 init bundle=%@ files=%d log=%@",
+        NSLog(@"[BXEdgeSwipeBack] v62 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
