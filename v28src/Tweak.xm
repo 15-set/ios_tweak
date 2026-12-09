@@ -32,6 +32,7 @@ static const char kBXScrollViewKey  = 'c';
 static const char kBXStartOffsetKey = 'o';
 static const char kBXHitVCKey       = 'h';
 static const char kBXConsumedKey    = 'n';  /* this physical gesture already produced a decision */
+static const char kBXBiliSheetKey   = 'B';  /* v47: gesture started on a Bilibili comment/intro sheet */
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -636,41 +637,139 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
  * zoomable scroll view under the finger is the reliable signature of a photo
  * viewer. Detect it by VIEW SHAPE (not by bundle) so every photo viewer is
  * fixed, while ordinary lists/pages keep the exact v19 global back. */
-/* v46: Is the finger inside a Bilibili COMMENT/INTRO page?
- * Field structure (BXEdgeSwipeBack-2.log, v44):
- *   comments: Story.STListVC -> Story.STListContainerVC -> Story.StoryVC
- *   video:    Story.STPlayerController -> Story.StoryVC
- * Both share StoryVC, so StoryVC can NOT discriminate. What discriminates is
- * the exact STList / STIntro class names - and ONLY those. v45 matched the
- * substring "Comment" anywhere up the chain, which also fired on the VIDEO
- * page (it has comment-entry subviews), killing every global back in the app.
- *
- * Walk the FULL parent chain for the exact class; return YES on the first
- * STList / STIntro class. A video-page leaf (STPlayerController) never contains
- * one, so the video page is guaranteed to stay on the normal back path. */
-static BOOL BXInBiliCommentPage(id hitVC, NSString **outLeaf) {
-    id cur = hitVC;
-    NSInteger guard = 0;
+/* v47 - ROOT CAUSE of "pure vertical video page will not go back":
+ * v46 checked the LEAF but then walked the WHOLE parent chain looking for
+ * STListVC. Field log BXEdgeSwipeBack-5.log line 965:
+ *   v46: bili vc chain Story.STPlayerController -> Story.STListVC ->
+ *   v46: bili leaf=Story.STPlayerController inComment=1   <-- WRONG
+ * The video player (STPlayerController) has STListVC as its PARENT, so the
+ * chain walk flagged the video page as a comment page and swallowed every
+ * global back. v47 keys ONLY on the leaf class:
+ *   video page    leaf = Story.STPlayerController  -> normal one-level back
+ *   comment sheet leaf = Story.STListVC / STIntroVC -> sheet handling below
+ * No parent walk, no substring match. */
+static BOOL BXIsBiliSheetLeaf(id hitVC, NSString **outLeaf) {
     NSString *leaf = hitVC ? NSStringFromClass([hitVC class]) : @"";
     if (outLeaf) *outLeaf = leaf;
-    NSMutableString *chain = [NSMutableString string];
-    BOOL found = NO;
-    while (cur && guard++ < 24 && [cur isKindOfClass:[UIViewController class]]) {
-        NSString *cn = NSStringFromClass([cur class]);
-        [chain appendFormat:@"%@ -> ", cn];
-        if ([cn isEqualToString:@"Story.STListVC"] ||
-            [cn isEqualToString:@"STListVC"] ||
-            [cn hasPrefix:@"Story.STList"] ||
-            [cn isEqualToString:@"Story.STIntroVC"] ||
-            [cn isEqualToString:@"STIntroVC"] ||
-            [cn hasPrefix:@"Story.STIntro"]) {
-            found = YES;
-            break;
+    return [leaf isEqualToString:@"Story.STListVC"] ||
+           [leaf isEqualToString:@"STListVC"] ||
+           [leaf isEqualToString:@"Story.STIntroVC"] ||
+           [leaf isEqualToString:@"STIntroVC"];
+}
+
+/* v47: the comment sheet is an app-owned HORIZONTAL pager (comment <-> intro).
+ * Field behaviour: one left-to-right swipe inside it flips comment -> intro
+ * (the app consumes that swipe), and only once the pager sits at its FIRST
+ * page does another left-to-right swipe belong to us. Detect the horizontal
+ * paging scroll view under the finger. "atStart" = its offset.x is at the
+ * first page (>= 0 and within one page width), meaning the app can no longer
+ * page left, so our full-screen back may take over and CLOSE THE SHEET.
+ * If no pager is found we return YES (safe: the sheet cannot page, so a back
+ * there is a close request, never a page flip). */
+static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
+    UIView *v = BXHitViewAtPoint(root, p);
+    NSInteger guard = 0;
+    while (v && guard++ < 24) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            CGFloat page = CGRectGetWidth(sv.bounds);
+            BOOL paging = [sv isPagingEnabled] ||
+                          (page > 0 && sv.contentSize.width > page * 1.5);
+            if (paging && page > 0) {
+                CGFloat offX = [sv contentOffset].x;
+                BOOL atStart = (offX <= page * 0.5);
+                BXLog(@"v47: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
+                      NSStringFromClass([v class]), offX, page, atStart);
+                return atStart;
+            }
         }
-        cur = [cur parentViewController];
+        v = [v superview];
     }
-    BXLog(@"v46: bili vc chain %@", chain);
-    return found;
+    BXLog(@"v47: bili sheet no horizontal pager -> atStart=1");
+    return YES;
+}
+
+static void BXDumpCloseMethodsOnVC(id vc);   /* v47 forward decl */
+
+/* v47: close the comment/intro sheet ONLY - never pop the video page.
+ * The sheet is not a presented VC (presenting=none) and not a nav level in
+ * its own right (one nav pop landed on BBPhoneTabBarControllerV2, i.e. it
+ * removed the whole video page). So instead of pop/dismiss we ask the sheet's
+ * own controller to close itself via its private selector. Selector names are
+ * discovered at runtime; nothing is called unless the VC actually responds.
+ * This is intentionally conservative: on any miss we log and do NOTHING, so
+ * the vertical video page is never accidentally exited. */
+static BOOL BXTryCloseBiliSheet(id hitVC) {
+    if (![hitVC isKindOfClass:[UIViewController class]]) {
+        BXLog(@"v47: sheet close - no hitVC");
+        return NO;
+    }
+    NSArray *candidates = @[
+        @"dismissCommentSheet", @"closeCommentSheet", @"hideCommentSheet",
+        @"dismissCommentView", @"closeCommentView", @"hideCommentView",
+        @"dismissCommentPanel", @"closeCommentPanel", @"hideCommentPanel",
+        @"dismissSheet", @"closeSheet", @"hideSheet",
+        @"dismissPanel", @"closePanel", @"hidePanel",
+        @"dismissComment", @"closeComment", @"hideComment",
+        @"dismissCommentList", @"closeCommentList"
+    ];
+    id cur = hitVC;
+    NSInteger guard = 0;
+    while (cur && guard++ < 8) {
+        NSString *cn = NSStringFromClass([cur class]);
+        for (NSString *name in candidates) {
+            SEL sel = NSSelectorFromString(name);
+            if (![cur respondsToSelector:sel]) continue;
+            /* Only call a zero-argument method (self + _cmd). Never invoke a
+             * selector that expects parameters - objc_msgSend with the wrong
+             * signature can crash instead of throwing. */
+            Method m = class_getInstanceMethod([cur class], sel);
+            if (m && method_getNumberOfArguments(m) != 2) {
+                BXLog(@"v47: sheet close candidate %@ on %@ needs args, skip",
+                      name, cn);
+                continue;
+            }
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(cur, sel);
+                BXLog(@"v47: sheet closed via %@ on %@", name, cn);
+                return YES;
+            } @catch (NSException *e) {
+                BXLog(@"v47: sheet close %@ threw %@ - keep trying", name, e);
+            }
+        }
+        id parent = nil;
+        if ([cur respondsToSelector:@selector(parentViewController)]) {
+            parent = [(UIViewController *)cur parentViewController];
+        }
+        cur = parent;
+    }
+    /* Diagnostic: dump any dismiss/close/hide-style method on the sheet VC so
+     * the next build can call the app's REAL close method instead of guessing. */
+    BXLog(@"v47: sheet close - no known selector, leave video page intact");
+    BXDumpCloseMethodsOnVC(hitVC);
+    return NO;
+}
+
+/* v47 diagnostic: list method names on the sheet VC that look like a close
+ * action. Pure observation - never calls anything. */
+static void BXDumpCloseMethodsOnVC(id vc) {
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    unsigned int count = 0;
+    Method *list = class_copyMethodList([vc class], &count);
+    NSMutableArray *hits = [NSMutableArray array];
+    for (unsigned int i = 0; i < count; i++) {
+        NSString *n = NSStringFromSelector(method_getName(list[i]));
+        NSString *low = [n lowercaseString];
+        if ([low rangeOfString:@"dismiss"].length || [low rangeOfString:@"close"].length ||
+            [low rangeOfString:@"hide"].length || [low rangeOfString:@"pop"].length ||
+            [low rangeOfString:@"back"].length || [low rangeOfString:@"cancel"].length) {
+            [hits addObject:n];
+            if ([hits count] >= 24) break;
+        }
+    }
+    free(list);
+    BXLog(@"v47: sheet VC %@ close-like methods: %@",
+          NSStringFromClass([vc class]), [hits componentsJoinedByString:@", "]);
 }
 
 static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
@@ -781,14 +880,23 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
-    /* v46: exact-class comment/intro guard (see BXInBiliCommentPage).
-     * v45's "Comment"/"STList" substring scan also matched the VIDEO page and
-     * killed every global back. Now only the exact comment/intro VC classes
-     * stop the nav pop; Story.STPlayerController (video) falls straight through
-     * to the normal one-level pop below. */
-    if (isGlobal && BXIsBilibiliApp() && BXInBiliCommentPage(hitVC, NULL)) {
-        BXLog(@"v46: bilibili comment/intro page - no nav pop");
-        return;
+    /* v47: a gesture tagged on a Bilibili comment/intro sheet closes ONLY the
+     * sheet. Doing the normal nav pop here removed the whole video page (v44:
+     * pop landed on BBPhoneTabBarControllerV2), which is exactly the "closed
+     * the sheet AND exited the video" the user wants gone. If the private
+     * close selector is not found we do nothing at all - the video page is
+     * never sacrificed. The video page leaf STPlayerController is never tagged,
+     * so it always falls through to the normal one-level pop below. */
+    if (isGlobal && BXIsBilibiliApp()) {
+        NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
+        if (sheetTag && [sheetTag boolValue]) {
+            if (BXTryCloseBiliSheet(hitVC)) {
+                BXLog(@"v47: sheet closed by gesture - no video-page pop");
+            } else {
+                BXLog(@"v47: sheet close unavailable - deliberately no back");
+            }
+            return;
+        }
     }
 
     UINavigationController *nav = BXNavForViewController(hitVC);
@@ -913,28 +1021,38 @@ static Class BXDelegateClass(void) {
                 objc_setAssociatedObject(g, &kBXHitVCKey, hitVC ?: [NSNull null],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-                /* v46 - Bilibili comment page. v45 matched the substrings
-                 * "STList"/"Comment" anywhere up the parent chain and killed
-                 * ALL global swipes in the app - including the video page the
-                 * user cares about (field log: 38x skip, 0x recognize). Fix:
-                 *  (1) EXACT top VC class only - Story.STListVC (comment list),
-                 *      Story.STIntroVC (intro panel) and their direct container
-                 *      Story.STListContainerVC. No substring scan.
-                 *  (2) VIDEO PAGE IS SACRED: if the hit VC chain contains
-                 *      STPlayerController / StoryVC (the video page) we NEVER
-                 *      bail here - global back on the video page must work.
-                 *
-                 * Field structure (BXEdgeSwipeBack-2.log):
-                 *   comments: Story.STListVC -> STListContainerVC -> StoryVC
-                 *   video:    Story.STPlayerController
-                 * STListContainerVC is shared, so we key on the LEAF class. */
+                /* v47 - Bilibili comment/intro sheet.
+                 * Only the LEAF class decides: video page STPlayerController is
+                 * NEVER a sheet, so its global back stays alive (v46 bug fix).
+                 * If the app's horizontal pager still has an intro page to the
+                 * left, we return NO here so Bilibili flips comment -> intro
+                 * itself. Only the NEXT swipe (pager already at page 1) is
+                 * tagged and handled in BXPerformBack by closing the sheet
+                 * itself - never by a nav pop that would kill the video page. */
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
-                    BOOL inComment = BXInBiliCommentPage(hitVC, &leaf);
-                    BXLog(@"v46: bili leaf=%@ inComment=%d", leaf ?: @"?", inComment);
-                    if (inComment) {
-                        BXLog(@"v46: skip global back in bilibili comment/intro page");
-                        return NO;
+                    BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
+                    BXLog(@"v47: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    if (sheet) {
+                        BOOL atStart = BXBiliSheetPagerAtStart(view, p);
+                        if (!atStart) {
+                            /* Sheet still has an intro page to the left: this
+                             * swipe belongs to Bilibili's own pager. Bail out
+                             * BEFORE our pan starts, so we neither flip nor
+                             * pop. The NEXT swipe (already at page 1) is ours. */
+                            objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            BXLog(@"v47: bili sheet pager not at start - app pages, skip our pan");
+                            return NO;
+                        }
+                        objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        BXLog(@"v47: bili sheet tagged atStart=1 - pan will close sheet only");
+                    } else {
+                        /* Video page (STPlayerController) or anything else:
+                         * never inherit a tag from a previous sheet gesture. */
+                        objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                 }
 
@@ -1421,7 +1539,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v46.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v47.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
