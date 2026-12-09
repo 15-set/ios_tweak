@@ -1765,6 +1765,8 @@ static void BXSweepWindows(void) {
 extern void BXALInstallAppListHook(void);
 /* v65.6: self-contained app list controllers (kept compiled, not used in UI). */
 extern void BXALRegisterSelfControllers(void);
+/* v65.8: ATL fallback - only registers when AltList.framework is truly absent. */
+extern void BXALEnsureATLClass(void);
 
 /* ---------------- v65.8: master switch drives all three providers ---------
  * The top "启用全部返回手势" switch (MasterEnabled) must be a REAL master:
@@ -1858,6 +1860,25 @@ __attribute__((constructor)) static void BXInit(void) {
                        dispatch_get_main_queue(), ^{
             BXSyncMasterToProviders();
         });
+
+        /* v65.8: "全局手势屏蔽 App" / "右侧返回屏蔽 App" are PSLinkListCells
+         * pointing at ATLApplicationListMultiSelectionController - the exact
+         * class PanCake/leftPan use. If the user does NOT have AltList, that
+         * class never registers and both pages are empty. Install a drop-in
+         * fallback with the same name in the Preferences process only. The
+         * helper refuses to register when AltList.framework is installed or
+         * the real class is already present, so the native class always wins.
+         * Retry: Preferences.framework loads lazily after our ctor. */
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            for (NSNumber *d in @[@0.2, @1.0, @2.5, @4.0]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)([d doubleValue] * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    BXALInstallAppListHook();
+                    BXALEnsureATLClass();
+                });
+            }
+        }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
