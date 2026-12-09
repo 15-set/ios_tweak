@@ -300,6 +300,7 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
 /* ---------- installed applications (Path A data source) ---------- */
 static NSArray *BXALInstalledApps(void) {
     NSMutableArray *out = [NSMutableArray array];
+    NSUInteger dropped = 0;
     @try {
         Class wsClass = objc_getClass("LSApplicationWorkspace");
         id ws = [wsClass performSelector:@selector(defaultWorkspace)];
@@ -308,9 +309,23 @@ static NSArray *BXALInstalledApps(void) {
             @try {
                 NSString *bid = [app performSelector:@selector(bundleIdentifier)];
                 if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-                /* v65.1: include system apps. PanCake only owns system apps,
-                 * so the per-app global-block switch must be able to reach
-                 * them; otherwise that switch could never gate PanCake. */
+
+                /* v68: show ONLY real, launchable apps (AltList's "Visible"
+                 * section). allApplications also returns hidden system
+                 * components - purplebuddy, MBHelp, CarPlaySettings, prefs
+                 * shims, daemons - which are not apps and cannot be launched.
+                 * SBAppTags containing "hidden" is exactly the test AltList
+                 * uses to build its Visible section, so the two lists stay
+                 * identical: real App name + its Bundle ID only. */
+                BOOL hidden = NO;
+                @try {
+                    NSArray *tags = [app performSelector:@selector(objectForInfoDictionaryKey:)
+                                              withObject:@"SBAppTags"];
+                    if ([tags isKindOfClass:[NSArray class]] &&
+                        [tags containsObject:@"hidden"]) hidden = YES;
+                } @catch (NSException *e) { /* key absent -> not hidden */ }
+                if (hidden) { dropped++; continue; }
+
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
                 @catch (NSException *e) { /* ignore */ }
@@ -325,6 +340,8 @@ static NSArray *BXALInstalledApps(void) {
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
+    BXALLog([NSString stringWithFormat:@"v68: app list kept=%lu hidden-components-dropped=%lu",
+             (unsigned long)out.count, (unsigned long)dropped]);
     return out;
 }
 
