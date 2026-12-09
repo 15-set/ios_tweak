@@ -707,8 +707,8 @@ static BOOL BXFireCloseButtonOn(id vc, NSString *cn) {
         if (![vc respondsToSelector:sel]) continue;
         Method m = class_getInstanceMethod([vc class], sel);
         if (!m || method_getNumberOfArguments(m) != 2) continue;
-        const char *ret = method_getReturnType(m);
-        if (!ret || ret[0] != '@') continue;   /* object getter only */
+        const char *enc = method_getTypeEncoding(m);
+        if (!enc || enc[0] != '@') continue;   /* object getter only */
         @try {
             id obj = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
             BXLog(@"v49: close getter %@ on %@ -> %@", name, cn,
