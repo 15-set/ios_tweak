@@ -286,6 +286,10 @@ static BOOL BXAppInGlobalBlocked(void) {
 static NSMutableSet *sBXPanCakeSwizzledSetters = nil;
 
 static BOOL BXPanCakeMustStandDown(void) {
+    /* v66: a master OFF means immediately stand down everywhere, including
+     * system apps. The old scope check alone left PanCake alive after the
+     * user turned the top switch off. */
+    if (!BXMasterEnabled()) return YES;
     return !BXIsSystemApp() || BXAppInGlobalBlocked();
 }
 
@@ -339,20 +343,114 @@ static void BXSuppressPanCakeRecognizers(void) {
     free(classes);
 }
 
-/* PanCake may also attach recognizers with objc_setAssociatedObject instead of
- * calling a setter. Re-check the top view controller on every navigation
- * layout so both attachment styles are covered. */
-static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
-    if (!BXPanCakeMustStandDown() || !vc) return;
+/* ---------- v66: runtime gate for leftPan (right-edge provider) ----------
+ * leftPan caches `enabled` at gesture time from its OWN plist. Writing the
+ * pref from Preferences is not enough when the target app is already running
+ * (field report: master OFF but right-edge back still worked). Swizzle the
+ * recognizer setter exactly like PanCake, but only when the master is OFF, so
+ * a freshly attached recognizer is disabled immediately without touching any
+ * third-party dylib bytes. */
+static NSMutableSet *sBXLeftPanSwizzledSetters = nil;
+
+static BOOL BXLeftPanMustStandDown(void) {
+    return !BXMasterEnabled();
+}
+
+static void BXSuppressLeftPanRecognizers(void) {
+    if (!BXLeftPanMustStandDown()) return;
+    if (!sBXLeftPanSwizzledSetters) sBXLeftPanSwizzledSetters = [NSMutableSet set];
+
+    static const char *kSetterNames[] = {
+        "setScreenDismissPanGestureRecognizer:",
+        "setScreenEdgePanGestureRecognizer:",
+    };
+    unsigned count = objc_getClassList(NULL, 0);
+    if (!count) return;
+    Class *classes = (Class *)calloc(count, sizeof(Class));
+    if (!classes) return;
+    objc_getClassList(classes, count);
+
+    for (unsigned i = 0; i < count; i++) {
+        Class cls = classes[i];
+        unsigned declaredCount = 0;
+        Method *declared = class_copyMethodList(cls, &declaredCount);
+        NSMutableSet *declaredSels = [NSMutableSet setWithCapacity:declaredCount];
+        for (unsigned k = 0; k < declaredCount; k++)
+            [declaredSels addObject:NSStringFromSelector(method_getName(declared[k]))];
+        free(declared);
+
+        for (size_t j = 0; j < sizeof(kSetterNames) / sizeof(kSetterNames[0]); j++) {
+            SEL sel = sel_registerName(kSetterNames[j]);
+            if (![declaredSels containsObject:NSStringFromSelector(sel)]) continue;
+            Method m = class_getInstanceMethod(cls, sel);
+            if (!m) continue;
+            NSString *key = [NSString stringWithFormat:@"%@|%s",
+                             NSStringFromClass(cls), kSetterNames[j]];
+            if ([sBXLeftPanSwizzledSetters containsObject:key]) continue;
+            IMP orig = method_getImplementation(m);
+            IMP replacement = imp_implementationWithBlock(^(id me, UIGestureRecognizer *g) {
+                if (orig) ((void (*)(id, SEL, id))orig)(me, sel, g);
+                if ([g isKindOfClass:[UIGestureRecognizer class]]) {
+                    [g setEnabled:NO];
+                    BXLog(@"v66: leftPan recognizer disabled class=%@",
+                          NSStringFromClass([g class]));
+                }
+            });
+            method_setImplementation(m, replacement);
+            [sBXLeftPanSwizzledSetters addObject:key];
+            BXLog(@"v66: leftPan setter gated %@", key);
+        }
+    }
+    free(classes);
+}
+
+/* Both providers also attach recognizers with objc_setAssociatedObject. This
+ * catches the already-attached instances (the setter hook only catches new
+ * ones) on view controllers AND on views, at every navigation layout and on
+ * every settings-change notification. */
+static void BXDisableAssociatedRecognizersOnObject(id obj) {
+    if (!obj) return;
     static const char *kGetterNames[] = {
         "pancake_dismissPanGestureRecognizer",
         "pancake_pushBackPoppedVCEdgePanGestureRecognizer",
+        "screenDismissPanGestureRecognizer",
+        "screenEdgePanGestureRecognizer",
     };
     for (size_t i = 0; i < sizeof(kGetterNames) / sizeof(kGetterNames[0]); i++) {
         SEL sel = sel_registerName(kGetterNames[i]);
-        id g = objc_getAssociatedObject(vc, sel);
+        id g = objc_getAssociatedObject(obj, sel);
         if ([g isKindOfClass:[UIGestureRecognizer class]]) [g setEnabled:NO];
     }
+}
+
+static void BXSuppressThirdPartyAssociatedOnView(UIView *view) {
+    if (!view) return;
+    BXDisableAssociatedRecognizersOnObject(view);
+    for (UIView *sub in [view subviews])
+        BXSuppressThirdPartyAssociatedOnView(sub);
+}
+
+static void BXSuppressThirdPartyAssociatedInWindows(void) {
+    if (BXMasterEnabled()) return;   /* never touch providers when master ON */
+    static BOOL sLoggedMasterOff = NO;
+    if (!sLoggedMasterOff) {
+        sLoggedMasterOff = YES;
+        BXLog(@"v66: master OFF - runtime gate active");
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return;
+    for (UIWindow *w in [app windows])
+        BXSuppressThirdPartyAssociatedOnView([w rootViewController].view ?: w);
+}
+
+static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
+    if (!vc) return;
+    /* master OFF disables BOTH third-party providers; otherwise keep the
+     * original per-provider scopes untouched. */
+    BOOL masterOff = !BXMasterEnabled();
+    if (!masterOff && !BXPanCakeMustStandDown()) return;
+    BXDisableAssociatedRecognizersOnObject(vc);
+    BXSuppressThirdPartyAssociatedOnView([vc view]);
 }
 
 /* EdgeBlockedApps is consumed by the settings editor: toggling it mirrors the
@@ -1759,6 +1857,12 @@ static void BXSweepWindows(void) {
     for (UIWindow *w in [app windows]) BXInstallOnWindow(w);
     UIWindow *key = BXKeyWindow();
     if (key) BXInstallOnWindow(key);
+    /* v66: re-apply the master OFF gate whenever windows are swept (launch,
+     * app becoming active, delayed sweeps). Otherwise third-party recognizers
+     * attached before the switch was flipped stay enabled. */
+    BXSuppressPanCakeRecognizers();
+    BXSuppressLeftPanRecognizers();
+    BXSuppressThirdPartyAssociatedInWindows();
 }
 
 /* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
@@ -1767,6 +1871,8 @@ extern void BXALInstallAppListHook(void);
 extern void BXALRegisterSelfControllers(void);
 /* v65.8: ATL fallback - only registers when AltList.framework is truly absent. */
 extern void BXALEnsureATLClass(void);
+/* v66: one-tap export of OUR log as 全局返回.log (not the stock Bottom-x.log). */
+extern void BXALInstallExportAction(void);
 
 /* ---------------- v65.8: master switch drives all three providers ---------
  * The top "启用全部返回手势" switch (MasterEnabled) must be a REAL master:
@@ -1802,7 +1908,14 @@ static void BXSyncMasterToProviders(void) {
 static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object,
                                 CFDictionaryRef userInfo) {
-    @autoreleasepool { BXSyncMasterToProviders(); }
+    @autoreleasepool {
+        BXSyncMasterToProviders();
+        /* v66: writing prefs only affects newly launched apps. Disable the
+         * recognizers already attached in every running app right now. */
+        BXSuppressPanCakeRecognizers();
+        BXSuppressLeftPanRecognizers();
+        BXSuppressThirdPartyAssociatedInWindows();
+    }
 }
 
 __attribute__((constructor)) static void BXInit(void) {
@@ -1875,6 +1988,7 @@ __attribute__((constructor)) static void BXInit(void) {
                                              (int64_t)([d doubleValue] * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     BXALInstallAppListHook();
+                    BXALInstallExportAction();
                     BXALEnsureATLClass();
                 });
             }
