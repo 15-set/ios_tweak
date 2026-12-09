@@ -298,33 +298,71 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
 }
 
 /* ---------- installed applications (Path A data source) ---------- */
+/* v70: mirror AltList's atl_isHidden EXACTLY instead of the broken v68
+ * objectForInfoDictionaryKey:@"SBAppTags" probe. On iOS 14+ appTags lives on
+ * LSApplicationRecord, not on the bundle proxy, which is why v68 reported
+ * hidden-components-dropped=0 and still showed purplebuddy / MBHelp /
+ * CarPlaySettings / webapp clips as if they were apps. */
+static BOOL BXALTagArrayContainsHidden(id tags) {
+    if (![tags isKindOfClass:[NSArray class]]) return NO;
+    for (id tag in (NSArray *)tags) {
+        if ([tag isKindOfClass:[NSString class]] &&
+            [(NSString *)tag containsString:@"hidden"]) return YES;
+    }
+    return NO;
+}
+
+static id BXALSafeValue(id obj, const char *selName) {
+    if (!obj) return nil;
+    SEL sel = sel_registerName(selName);
+    if (![obj respondsToSelector:sel]) return nil;
+    return [obj performSelector:sel];
+}
+
+static BOOL BXALSafeBool(id obj, const char *selName) {
+    id value = BXALSafeValue(obj, selName);
+    return [value isKindOfClass:[NSNumber class]] ? [(NSNumber *)value boolValue] : NO;
+}
+
+static BOOL BXALAppIsHiddenLikeAltList(id app, NSString *bid) {
+    if (BXALTagArrayContainsHidden(BXALSafeValue(app, "appTags"))) return YES;
+
+    id record = BXALSafeValue(app, "correspondingApplicationRecord");
+    if (BXALTagArrayContainsHidden(BXALSafeValue(record, "appTags"))) return YES;
+    if (BXALSafeBool(record, "launchProhibited")) return YES;
+    if (BXALSafeBool(app, "isLaunchProhibited")) return YES;
+
+    NSURL *bundleURL = BXALSafeValue(app, "bundleURL");
+    if ([bundleURL isKindOfClass:[NSURL class]]) {
+        NSBundle *bundle = [NSBundle bundleWithURL:bundleURL];
+        if (BXALTagArrayContainsHidden([bundle objectForInfoDictionaryKey:@"SBAppTags"]))
+            return YES;
+    }
+
+    if ([[bid lowercaseString] containsString:@"com.apple.webapp"]) return YES;
+    return NO;
+}
+
 static NSArray *BXALInstalledApps(void) {
     NSMutableArray *out = [NSMutableArray array];
     NSUInteger dropped = 0;
     @try {
         Class wsClass = objc_getClass("LSApplicationWorkspace");
         id ws = [wsClass performSelector:@selector(defaultWorkspace)];
-        NSArray *all = [ws performSelector:@selector(allApplications)];
+        /* AltList uses allInstalledApplications (types 0 + 1); v68 used
+         * allApplications. Prefer the same source AltList sees. */
+        NSArray *all = nil;
+        SEL installedSel = sel_registerName("allInstalledApplications");
+        if ([ws respondsToSelector:installedSel])
+            all = [ws performSelector:installedSel];
+        if (![all isKindOfClass:[NSArray class]])
+            all = [ws performSelector:@selector(allApplications)];
         for (id app in all) {
             @try {
                 NSString *bid = [app performSelector:@selector(bundleIdentifier)];
                 if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
 
-                /* v68: show ONLY real, launchable apps (AltList's "Visible"
-                 * section). allApplications also returns hidden system
-                 * components - purplebuddy, MBHelp, CarPlaySettings, prefs
-                 * shims, daemons - which are not apps and cannot be launched.
-                 * SBAppTags containing "hidden" is exactly the test AltList
-                 * uses to build its Visible section, so the two lists stay
-                 * identical: real App name + its Bundle ID only. */
-                BOOL hidden = NO;
-                @try {
-                    NSArray *tags = [app performSelector:@selector(objectForInfoDictionaryKey:)
-                                              withObject:@"SBAppTags"];
-                    if ([tags isKindOfClass:[NSArray class]] &&
-                        [tags containsObject:@"hidden"]) hidden = YES;
-                } @catch (NSException *e) { /* key absent -> not hidden */ }
-                if (hidden) { dropped++; continue; }
+                if (BXALAppIsHiddenLikeAltList(app, bid)) { dropped++; continue; }
 
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
@@ -340,7 +378,7 @@ static NSArray *BXALInstalledApps(void) {
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
-    BXALLog([NSString stringWithFormat:@"v68: app list kept=%lu hidden-components-dropped=%lu",
+    BXALLog([NSString stringWithFormat:@"v70: app list kept=%lu hidden-components-dropped=%lu",
              (unsigned long)out.count, (unsigned long)dropped]);
     return out;
 }
