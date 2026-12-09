@@ -83,7 +83,8 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v62.0.0" "v62: PROBE ctor entered bundle=" \
+            "init v64.0.0" "v64: PROBE ctor entered bundle=" \
+            "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
             "v58: bili sheet leaf=" "v58: bili leaf=" \
@@ -125,9 +126,9 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
-                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" "init v62.0.0" \
                    "v59: files native nav pan installed" "v59: swizzled UINavigationController viewDidAppear:" \
-                   "v61: PROBE ctor entered bundle=" \
+                   "v61: PROBE ctor entered bundle=" "v62: PROBE ctor entered bundle=" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
