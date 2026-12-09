@@ -79,21 +79,16 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v55.0.0" "v42: bilibili - skip app-native-back yield" \
+            "init v56.0.0" "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
             "v45: photo-viewer scroll" "v45: skip global back in photo viewer" \
-            "v54: bili leaf=" "v54: bili sheet pager=" \
-            "v54: sv=" \
+            "v54: bili sheet pager=" "v54: sv=" \
             "v54: bili sheet no horizontal pager -> atStart=0" \
-            "v54: bili sheet pager not at start - app pages, skip our pan" \
-            "v55: hitpan " "v55: firing " \
-            "v55: sheet collapsed via hitpan " "v55: sheet collapsed via treepan " \
-            "v55: sheet collapsed - video page intact" \
-            "v55: no sheet collapse handler - leave video page intact" \
+            "v56: bili leaf=" "v56: bili sheet - full yield to app" \
+            "v56: stale sheet tag in back" \
             "v55: files app - skip app-native-back yield" \
             "v55: files - photo-viewer guard bypassed" \
             "v55: files shouldBegin mode=" "v55: files back global=" \
-            "v54: bili sheet tagged atStart=1" \
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
