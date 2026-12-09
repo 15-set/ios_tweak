@@ -15,6 +15,7 @@
 */
 
 #import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
 /* v62: WebKit is intentionally NOT imported/linked. WKWebView is resolved at
  * runtime via objc_getClass so the tweak carries no LC_LOAD_DYLIB on WebKit.
  * A hard WebKit dependency can fail to load inside restricted system apps
@@ -454,6 +455,7 @@ static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
 /* v67 forward decls (defined later in this file). */
 static UINavigationController *BXFindNav(id vc, NSInteger depth);
 static id BXTopViewController(void);
+static UIWindow *BXKeyWindow(void);
 
 /* ---------------- v67: authoritative third-party runtime gate ----------------
  * Field log 全局返回.log proved the old approach (swizzling PanCake/leftPan
