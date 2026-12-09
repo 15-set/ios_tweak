@@ -146,14 +146,17 @@ static void BXLog(NSString *fmt, ...) {
     va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
+    /* v69 BATTERY: the old code did 6x open/seek/write/close disk IO on EVERY
+     * log line, and the per-page gate fires on every navigation layout -
+     * thousands of writes per session = hidden battery drain. Now:
+     *   - default: ONE append to the primary path (export still works),
+     *   - DebugLog ON: fan out to all paths + NSLog as before. */
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [[NSDate date] description], msg];
-    /* v61: fan out to all writable paths so the sandbox-restricted Files app
-     * is visible in at least one log the user can open. */
-    for (NSString *candidate in BXLogCandidates()) {
-        BXAppendText(candidate, line);
-    }
     if (BXDebugLog()) {
+        for (NSString *candidate in BXLogCandidates()) BXAppendText(candidate, line);
         NSLog(@"[BXEdgeSwipeBack] %@", msg);
+    } else {
+        BXAppendText(@"/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log", line);
     }
 }
 
@@ -557,9 +560,13 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
             else disable = globalBlocked || edgeBlocked;      /* unknown owner */
 
             [g setEnabled:!disable];
-            BXLog(@"v67: gate third-party=%@ disabled=%d master=%d globalBlk=%d edgeBlk=%d sys=%d",
-                  isLeftPan ? @"leftPan" : (isPanCake ? @"PanCake" : @"?"),
-                  disable, master, globalBlocked, edgeBlocked, isSys);
+            /* v69: log only when we actually disable a third-party gesture;
+             * the "enabled" steady state on every page would otherwise spam
+             * the log (and disk) continuously. */
+            if (disable)
+                BXLog(@"v67: gate third-party=%@ disabled=%d master=%d globalBlk=%d edgeBlk=%d sys=%d",
+                      isLeftPan ? @"leftPan" : (isPanCake ? @"PanCake" : @"?"),
+                      disable, master, globalBlocked, edgeBlocked, isSys);
         }
         for (UIView *sub in [v subviews]) BXGateOneView(sub, master, isSys,
                                                         globalBlocked, edgeBlocked, seen);
@@ -584,9 +591,21 @@ static void BXGateThirdPartyGesturesNow(void) {
     }
     UIWindow *key = BXKeyWindow();
     if (key) BXGateOneView(key, master, isSys, globalBlocked, edgeBlocked, seen);
-    BXLog(@"v67: gate pass master=%d sys=%d globalBlk=%d edgeBlk=%d windows=%lu",
-          master, isSys, globalBlocked, edgeBlocked,
-          (unsigned long)[[app windows] count]);
+    /* v69: this hook runs on EVERY page layout. Only log when the state
+     * actually changed (or once a minute) - not on every pass - so idle
+     * navigation does not burn disk IO / battery writing duplicate lines. */
+    static int lastMask = -1;
+    static CFAbsoluteTime lastLog = 0;
+    int mask = (master ? 1 : 0) | (isSys ? 2 : 0) |
+               (globalBlocked ? 4 : 0) | (edgeBlocked ? 8 : 0);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (mask != lastMask || now - lastLog > 60) {
+        BXLog(@"v67: gate pass master=%d sys=%d globalBlk=%d edgeBlk=%d windows=%lu",
+              master, isSys, globalBlocked, edgeBlocked,
+              (unsigned long)[[app windows] count]);
+        lastMask = mask;
+        lastLog = now;
+    }
 }
 
 /* EdgeBlockedApps is consumed by the settings editor: toggling it mirrors the
@@ -2130,6 +2149,7 @@ __attribute__((constructor)) static void BXInit(void) {
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());
+        BXLog(@"v69: battery-safe logging + throttled gate loaded");
 
         /* v65.1: PanCake is bundled verbatim but injects everywhere. Gate its
          * recognizers at runtime whenever this process must not use PanCake.
