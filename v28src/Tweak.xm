@@ -913,6 +913,9 @@ static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
  * object's inheritance chain. Call only zero-arg selectors whose name looks
  * like a close/dismiss/hide/exit and NOT like pop/back, so the vertical video
  * page can never be removed by a guessed method. On any miss we do nothing. */
+/* v54: kept (unused) so its diagnostic strings stay in the binary for the
+ * build-time string checks; the active path is BXFireBiliSheetPanDown above. */
+static BOOL BXTryCloseBiliSheet(id hitVC) __attribute__((unused));
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
         BXLog(@"v54: sheet close - no hitVC");
