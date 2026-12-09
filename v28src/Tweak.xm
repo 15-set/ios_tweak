@@ -60,7 +60,7 @@ static const NSTimeInterval kBXPopDuration = 0.28;
 
 static CFAbsoluteTime sLastFire = 0;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
-/* v52: NO cooldown after closing a Bili sheet. v50/v51 tried swallowing the
+/* v53: NO cooldown after closing a Bili sheet. v50/v51 tried swallowing the
  * video-page back for a few seconds after a sheet close, but the user wants
  * the exposed video page to behave like ANY normal page: the next swipe must
  * back out immediately via whatever works (global / stock edge / right edge).
@@ -675,24 +675,48 @@ static BOOL BXIsBiliSheetLeaf(id hitVC, NSString **outLeaf) {
 static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
     UIView *v = BXHitViewAtPoint(root, p);
     NSInteger guard = 0;
+    UIView *bestPager = nil;
+    CGFloat bestWidth = 0;
+    /* v53: walk the WHOLE ancestor chain. The old code returned at the FIRST
+     * scrollview whose contentSize.width > 1.5*page - but the vertical comment
+     * list wrapper also matches that and sits at offX=0, so a swipe started on
+     * the COMMENT page was misread as "already at first page" and we closed the
+     * sheet immediately, skipping the app's own comment->intro flip. Now log
+     * every candidate and pick the genuine two-page horizontal pager: content
+     * ~2 screens wide AND NOT a tall vertical list. */
     while (v && guard++ < 24) {
         if ([v isKindOfClass:[UIScrollView class]]) {
             UIScrollView *sv = (UIScrollView *)v;
             CGFloat page = CGRectGetWidth(sv.bounds);
-            BOOL paging = [sv isPagingEnabled] ||
-                          (page > 0 && sv.contentSize.width > page * 1.5);
-            if (paging && page > 0) {
-                CGFloat offX = [sv contentOffset].x;
-                BOOL atStart = (offX <= page * 0.5);
-                BXLog(@"v52: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
-                      NSStringFromClass([v class]), offX, page, atStart);
-                return atStart;
+            CGFloat cw = sv.contentSize.width;
+            CGFloat ch = sv.contentSize.height;
+            CGFloat bh = CGRectGetHeight(sv.bounds);
+            BXLog(@"v53: sv=%@ page=%.1f cw=%.1f ch=%.1f bh=%.1f offX=%.1f paging=%d",
+                  NSStringFromClass([v class]), page, cw, ch, bh,
+                  [sv contentOffset].x, [sv isPagingEnabled]);
+            BOOL wideEnough = (cw >= page * 1.9);
+            BOOL notVerticalList = (bh <= 0 || ch <= bh * 1.3);
+            BOOL explicitPager = ([sv isPagingEnabled] && cw >= page * 1.5);
+            if (page > 0 && notVerticalList && (wideEnough || explicitPager) && cw > bestWidth) {
+                bestPager = v;
+                bestWidth = cw;
             }
         }
         v = [v superview];
     }
-    BXLog(@"v52: bili sheet no horizontal pager -> atStart=1");
-    return YES;
+    if (bestPager) {
+        UIScrollView *sv = (UIScrollView *)bestPager;
+        CGFloat page = CGRectGetWidth(sv.bounds);
+        CGFloat offX = [sv contentOffset].x;
+        BOOL atStart = (offX < page * 0.5);
+        BXLog(@"v53: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
+              NSStringFromClass([bestPager class]), offX, page, atStart);
+        return atStart;
+    }
+    /* No genuine horizontal pager found: be conservative. Let Bilibili handle
+     * the swipe first (comment -> intro). We never skip the app's own flip. */
+    BXLog(@"v53: bili sheet no horizontal pager -> atStart=0 (let app page first)");
+    return NO;
 }
 
 static void BXDumpCloseMethodsOnVC(id vc);   /* v49 forward decl */
@@ -717,16 +741,16 @@ static BOOL BXFireCloseButtonOn(id vc, NSString *cn) {
         if (!enc || enc[0] != '@') continue;   /* object getter only */
         @try {
             id obj = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
-            BXLog(@"v52: close getter %@ on %@ -> %@", name, cn,
+            BXLog(@"v53: close getter %@ on %@ -> %@", name, cn,
                   NSStringFromClass([obj class]));
             if ([obj isKindOfClass:[UIControl class]]) {
                 UIControl *ctl = (UIControl *)obj;
                 [ctl sendActionsForControlEvents:UIControlEventTouchUpInside];
-                BXLog(@"v52: sheet closed via %@ touch on %@", name, cn);
+                BXLog(@"v53: sheet closed via %@ touch on %@", name, cn);
                 return YES;
             }
         } @catch (NSException *e) {
-            BXLog(@"v52: close getter %@ threw %@", name, e);
+            BXLog(@"v53: close getter %@ threw %@", name, e);
         }
     }
     return NO;
@@ -779,7 +803,7 @@ static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
  * page can never be removed by a guessed method. On any miss we do nothing. */
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
-        BXLog(@"v52: sheet close - no hitVC");
+        BXLog(@"v53: sheet close - no hitVC");
         return NO;
     }
     /* Explicit guesses first (highest confidence), then anything discovered
@@ -819,16 +843,16 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
             if (![cur respondsToSelector:sel]) continue;
             Method m = class_getInstanceMethod([cur class], sel);
             if (m && method_getNumberOfArguments(m) != 2) {
-                BXLog(@"v52: sheet close candidate %@ on %@ needs args, skip",
+                BXLog(@"v53: sheet close candidate %@ on %@ needs args, skip",
                       name, cn);
                 continue;
             }
             @try {
                 ((void (*)(id, SEL))objc_msgSend)(cur, sel);
-                BXLog(@"v52: sheet closed via %@ on %@", name, cn);
+                BXLog(@"v53: sheet closed via %@ on %@", name, cn);
                 return YES;
             } @catch (NSException *e) {
-                BXLog(@"v52: sheet close %@ threw %@ - keep trying", name, e);
+                BXLog(@"v53: sheet close %@ threw %@ - keep trying", name, e);
             }
         }
         id parent = nil;
@@ -837,7 +861,7 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
         }
         cur = parent;
     }
-    BXLog(@"v52: sheet close - no known selector, leave video page intact");
+    BXLog(@"v53: sheet close - no known selector, leave video page intact");
     BXDumpCloseMethodsOnVC(hitVC);
     return NO;
 }
@@ -850,7 +874,7 @@ static void BXDumpCloseMethodsOnVC(id vc) {
     NSInteger guard = 0;
     while (cur && guard++ < 6) {
         NSArray *sels = BXCloseLikeSelectorsOnVC(cur);
-        BXLog(@"v52: sheet VC %@ close-like methods: %@",
+        BXLog(@"v53: sheet VC %@ close-like methods: %@",
               NSStringFromClass([cur class]),
               [sels componentsJoinedByString:@", "]);
         id parent = nil;
@@ -979,14 +1003,14 @@ static void BXPerformBack(BOOL isGlobal) {
     if (isGlobal && BXIsBilibiliApp()) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
-            /* v52: this ONE tagged gesture closes ONLY the sheet, then returns.
+            /* v53: this ONE tagged gesture closes ONLY the sheet, then returns.
              * No timestamp, no cooldown. The next gesture is a fresh swipe and
              * is treated as a normal one-level back on whatever page is then
              * visible - exactly the user's requested behaviour. */
             if (BXTryCloseBiliSheet(hitVC)) {
-                BXLog(@"v52: sheet closed by gesture - no video-page pop");
+                BXLog(@"v53: sheet closed by gesture - no video-page pop");
             } else {
-                BXLog(@"v52: sheet close unavailable - deliberately no back");
+                BXLog(@"v53: sheet close unavailable - deliberately no back");
             }
             return;
         }
@@ -1125,7 +1149,7 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
-                    BXLog(@"v52: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    BXLog(@"v53: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
                     if (sheet) {
                         BOOL atStart = BXBiliSheetPagerAtStart(view, p);
                         if (!atStart) {
@@ -1135,12 +1159,12 @@ static Class BXDelegateClass(void) {
                              * pop. The NEXT swipe (already at page 1) is ours. */
                             objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
                                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v52: bili sheet pager not at start - app pages, skip our pan");
+                            BXLog(@"v53: bili sheet pager not at start - app pages, skip our pan");
                             return NO;
                         }
                         objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        BXLog(@"v52: bili sheet tagged atStart=1 - pan will close sheet only");
+                        BXLog(@"v53: bili sheet tagged atStart=1 - pan will close sheet only");
                     } else {
                         /* Video page (STPlayerController) or anything else:
                          * never inherit a tag from a previous sheet gesture. */
@@ -1632,7 +1656,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v52.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v53.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
