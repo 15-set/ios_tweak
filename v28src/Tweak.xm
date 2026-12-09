@@ -894,6 +894,87 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
     return NO;
 }
 
+/* v57: collapse ONLY the comment/intro sheet - never the video page.
+ * Field log 15 proved Bili's collapse is a DOWN-swipe, so a yielded
+ * left-swipe on the intro page just sits there (pager already at start).
+ * v47..v55 all failed by calling guessed selectors / the video-page close
+ * button / fake pans / delegate methods. Here we either dismiss the presented
+ * sheet VC (UIKit owns the animation) or slide the half-screen panel view down
+ * ourselves. We NEVER touch the navigation stack, so STPlayerController stays. */
+static BOOL BXTryCollapseBiliSheet(id hitVC) {
+    if (![hitVC isKindOfClass:[UIViewController class]]) {
+        BXLog(@"v57: collapse - no hitVC");
+        return NO;
+    }
+    UIViewController *vc = (UIViewController *)hitVC;
+
+    /* 1) clean path: the sheet is a presented VC -> dismiss exactly that VC */
+    UIViewController *cur = vc;
+    NSInteger guard = 0;
+    while (cur && guard++ < 8) {
+        UIViewController *presenter = [cur presentingViewController];
+        if (presenter && presenter != cur) {
+            BXLog(@"v57: dismiss presented sheet %@ from %@",
+                  NSStringFromClass([cur class]), NSStringFromClass([presenter class]));
+            [presenter dismissViewControllerAnimated:YES completion:nil];
+            return YES;
+        }
+        cur = [cur parentViewController];
+    }
+
+    /* 2) fallback: Bili builds the sheet as a plain subview on the window.
+     * Find the outermost HALF-SCREEN panel above the finger and slide it down.
+     * A full-screen video view never matches (top=0, height=screen), so the
+     * video page can never be removed by mistake. */
+    UIWindow *win = BXKeyWindow();
+    UIView *leaf = [vc view];
+    if (!win || !leaf) {
+        BXLog(@"v57: collapse - no window/leaf");
+        return NO;
+    }
+    CGFloat sh = CGRectGetHeight([win bounds]);
+    CGFloat sw = CGRectGetWidth([win bounds]);
+    UIView *panel = nil;
+    UIView *v = leaf;
+    NSInteger vg = 0;
+    while (v && vg++ < 24) {
+        CGRect wf = [v convertRect:[v bounds] toView:win];
+        BXLog(@"v57: collapse chain %@ y=%.0f h=%.0f w=%.0f",
+              NSStringFromClass([v class]), wf.origin.y, wf.size.height, wf.size.width);
+        if (sw > 0 && sh > 0 &&
+            wf.size.width >= sw * 0.75 &&
+            wf.origin.y >= sh * 0.15 &&
+            wf.size.height >= sh * 0.20 &&
+            wf.size.height <= sh * 0.85) {
+            panel = v;   /* keep climbing: outermost matching panel */
+        }
+        if (v == win) break;
+        v = [v superview];
+    }
+    if (!panel) {
+        BXLog(@"v57: collapse - no half-screen panel found");
+        return NO;
+    }
+
+    UIView *target = panel;
+    BXLog(@"v57: slide down panel %@", NSStringFromClass([target class]));
+    CGRect from = [target frame];
+    CGRect to = from;
+    to.origin.y += CGRectGetHeight(from) + 80.0;
+    [UIView animateWithDuration:0.22
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+                         [target setFrame:to];
+                         [target setAlpha:0.0];
+                     }
+                     completion:^(BOOL finished) {
+                         [target removeFromSuperview];
+                         BXLog(@"v57: panel removed - video page intact");
+                     }];
+    return YES;
+}
+
 /* v48 diagnostic: dump close-like selectors on EVERY VC in the parent chain,
  * including inherited methods. Pure observation - never calls anything. */
 static void BXDumpCloseMethodsOnVC(id vc) {
@@ -1021,16 +1102,17 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
-    /* v56: the sheet is now handled ENTIRELY by giving the app the touch in
-     * shouldBegin (return NO on STListVC/STIntroVC). Therefore no sheet-tagged
-     * gesture can ever reach here. This block is kept only as a last-resort
-     * guard: if a stale tag somehow arrives, do NOTHING (never nav-pop, never
-     * fire any guessed handler) so the video page can never be sacrificed.
-     * All the v47..v55 "close the sheet ourselves" attempts are retired. */
+    /* v57: a gesture tagged on the Bilibili INTRO sheet collapses ONLY the
+     * sheet view - it must never nav-pop the video page underneath. The app's
+     * own left-swipe at this page does nothing (field log 15), so we own it. */
     if (isGlobal && BXIsBilibiliApp()) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
-            BXLog(@"v56: stale sheet tag in back - no-op, video page intact");
+            if (BXTryCollapseBiliSheet(hitVC)) {
+                BXLog(@"v57: sheet collapsed - video page intact");
+            } else {
+                BXLog(@"v57: collapse failed - no nav pop, video page intact");
+            }
             return;
         }
     }
@@ -1196,14 +1278,28 @@ static Class BXDelegateClass(void) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
                     BOOL atStart = sheet ? BXBiliSheetPagerAtStart(view, p) : NO;
-                    BXLog(@"v56: bili leaf=%@ sheet=%d atStart=%d",
+                    BXLog(@"v57: bili leaf=%@ sheet=%d atStart=%d",
                           leaf ?: @"?", sheet, atStart);
                     /* never inherit a tag from a previous sheet gesture */
                     objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
                                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     if (sheet) {
-                        BXLog(@"v56: bili sheet - full yield to app (native page + collapse)");
-                        return NO;
+                        if (!atStart) {
+                            /* Comment page: pager still has the intro page to
+                             * its left. Yield so Bili's own pager flips
+                             * comment -> intro (field log 15 proves this works:
+                             * offX 375 -> 0 after the yield). */
+                            BXLog(@"v57: bili comment page - yield to app pager");
+                            return NO;
+                        }
+                        /* Intro page (pager already at start): field log 15
+                         * proved a yielded left-swipe here does NOTHING - the
+                         * app's collapse is a DOWN-swipe, not a left-swipe. So
+                         * we OWN this gesture and collapse the sheet ourselves
+                         * (slide its container view down). Never a nav pop. */
+                        objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        BXLog(@"v57: bili intro page - tagged, collapse sheet on fire");
                     }
                 }
 
@@ -1701,8 +1797,13 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v56.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v57.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
+        /* v57: NSLog goes to the unified log ( Console / `log stream` ), which
+         * is shared across sandboxes. Even if the per-app file is unreachable,
+         * this proves injection into the Files app. */
+        NSLog(@"[BXEdgeSwipeBack] init v57.0.0 bundle=%@ log=%@",
+              bid ?: @"?", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
          * few times: Preferences.framework may still be loading at ctor time. */
