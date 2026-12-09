@@ -713,6 +713,40 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
+    /* v44: Bilibili's comment drawer is a HALF-SCREEN presented VC layered on
+     * top of the video page. The generic nav-pop below would walk up from the
+     * finger's VC, find the video page's nav and pop it - losing the whole
+     * video level instead of just closing comments ("one swipe skipped a
+     * level"). If the finger is inside a half-screen presented panel, dismiss
+     * that panel first. Scoped to Bilibili + global only; every other app and
+     * the edge gesture keep the exact v19 path. */
+    if (isGlobal && BXIsBilibiliApp()) {
+        CGFloat sh = window ? CGRectGetHeight([window bounds]) : 0.0;
+        id cur = hitVC;
+        NSInteger guard = 0;
+        while (cur && guard++ < 24 && [cur isKindOfClass:[UIViewController class]]) {
+            UIViewController *vc = (UIViewController *)cur;
+            UIViewController *presenting = [vc presentingViewController];
+            UIView *pv = [vc view];
+            CGFloat ph = pv ? CGRectGetHeight([pv bounds]) : 0.0;
+            BOOL halfScreen = (ph > 0 && sh > 0 && ph < sh * 0.92);
+            BXLog(@"v44: bilibili vc chain %@ presenting=%@ ph=%.1f half=%d",
+                  NSStringFromClass([vc class]),
+                  presenting ? NSStringFromClass([presenting class]) : @"none",
+                  ph, halfScreen);
+            if (presenting && halfScreen) {
+                sOurPopAt = CFAbsoluteTimeGetCurrent();
+                UIView *container = [pv superview] ?: pv;
+                BXQuickBackAnimation(container, kCATransitionFade, nil);
+                [vc dismissViewControllerAnimated:NO completion:nil];
+                BXLog(@"v44: bilibili dismiss half-screen panel -> %@ ph=%.1f sh=%.1f",
+                      NSStringFromClass([vc class]), ph, sh);
+                return;
+            }
+            cur = [vc parentViewController];
+        }
+    }
+
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (nav && nav.viewControllers.count > 1) {
         sOurPopAt = CFAbsoluteTimeGetCurrent();
@@ -1144,6 +1178,22 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
                 BXLog(@"v37: ignore list drift for global back movedX=%.1f movedY=%.1f tx=%.1f",
                       movedX, movedY, t.x);
             }
+            /* v44: restore the horizontal-scroll guard that v37 had to disable
+             * for Bilibili. A photo viewer / horizontal pager (Weibo image zoom,
+             * albums, page tabs) moves contentOffset.x by a whole page during a
+             * left->right swipe - that is an in-app page flip, NOT a back swipe.
+             * Consume it so neither Changed nor Ended fires a back. Bilibili is
+             * exempt: its nested pager drifts a few points on the SAME touch we
+             * must treat as back (proven in v37/v42). 30pt + strong horizontal
+             * dominance sits far above that drift and far below a real page
+             * flip, and leaves the v19 feel on ordinary pages byte-identical. */
+            if (!BXIsBilibiliApp() && movedX > 30.0 && movedX > movedY * 1.5) {
+                BXLog(@"v44: horizontal pager scroll, skip global back movedX=%.1f movedY=%.1f tx=%.1f",
+                      movedX, movedY, t.x);
+                objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
         }
     }
 
@@ -1292,7 +1342,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v43.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v44.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
