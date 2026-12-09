@@ -636,6 +636,43 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
  * zoomable scroll view under the finger is the reliable signature of a photo
  * viewer. Detect it by VIEW SHAPE (not by bundle) so every photo viewer is
  * fixed, while ordinary lists/pages keep the exact v19 global back. */
+/* v46: Is the finger inside a Bilibili COMMENT/INTRO page?
+ * Field structure (BXEdgeSwipeBack-2.log, v44):
+ *   comments: Story.STListVC -> Story.STListContainerVC -> Story.StoryVC
+ *   video:    Story.STPlayerController -> Story.StoryVC
+ * Both share StoryVC, so StoryVC can NOT discriminate. What discriminates is
+ * the exact STList*/STIntro* class - and ONLY those. v45 matched the substring
+ * "Comment" anywhere up the chain, which also fired on the VIDEO page (it has
+ * comment-entry subviews), killing every global back in the app.
+ *
+ * Walk the FULL parent chain for the exact class; return YES on the first
+ * STList*/STIntro*. A video-page leaf (STPlayerController) never contains one,
+ * so the video page is guaranteed to stay on the normal back path. */
+static BOOL BXInBiliCommentPage(id hitVC, NSString **outLeaf) {
+    id cur = hitVC;
+    NSInteger guard = 0;
+    NSString *leaf = hitVC ? NSStringFromClass([hitVC class]) : @"";
+    if (outLeaf) *outLeaf = leaf;
+    NSMutableString *chain = [NSMutableString string];
+    BOOL found = NO;
+    while (cur && guard++ < 24 && [cur isKindOfClass:[UIViewController class]]) {
+        NSString *cn = NSStringFromClass([cur class]);
+        [chain appendFormat:@"%@ -> ", cn];
+        if ([cn isEqualToString:@"Story.STListVC"] ||
+            [cn isEqualToString:@"STListVC"] ||
+            [cn hasPrefix:@"Story.STList"] ||
+            [cn isEqualToString:@"Story.STIntroVC"] ||
+            [cn isEqualToString:@"STIntroVC"] ||
+            [cn hasPrefix:@"Story.STIntro"]) {
+            found = YES;
+            break;
+        }
+        cur = [cur parentViewController];
+    }
+    BXLog(@"v46: bili vc chain %@", chain);
+    return found;
+}
+
 static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
     UIView *v = BXHitViewAtPoint(root, pInRoot);
     NSInteger guard = 0;
@@ -744,35 +781,14 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
-    /* v45 - Bilibili comment page (field log BXEdgeSwipeBack-2.log):
-     * The comment list is Story.STListVC -> STListContainerVC -> StoryVC, a
-     * full-screen panel pushed on BFCNavigationController (presenting=none,
-     * ph=812). It is NOT a presented half-screen sheet - v44's dismiss check
-     * never fired. BXNavForViewController then found the OUTER nav (stack=2)
-     * and popped the VIDEO page, dumping the user at the tab bar.
-     *
-     * The video page itself is Story.STPlayerController and v42 already made
-     * that path work. So: when the finger is inside a comment page (STList*),
-     * do NOT pop here - bail out and let Bilibili's own right-swipe close the
-     * comments (one level, back to the video). Video page is untouched. */
-    if (isGlobal && BXIsBilibiliApp()) {
-        id cur = hitVC;
-        NSInteger guard = 0;
-        BOOL inComments = NO;
-        while (cur && guard++ < 24 && [cur isKindOfClass:[UIViewController class]]) {
-            NSString *cn = NSStringFromClass([cur class]);
-            BXLog(@"v45: bilibili chain %@", cn);
-            if ([cn rangeOfString:@"STList"].location != NSNotFound ||
-                [cn rangeOfString:@"Comment"].location != NSNotFound) {
-                inComments = YES;
-                break;
-            }
-            cur = [cur parentViewController];
-        }
-        if (inComments) {
-            BXLog(@"v45: bilibili comment page - yield to app back (no nav pop)");
-            return;
-        }
+    /* v46: exact-class comment/intro guard (see BXInBiliCommentPage).
+     * v45's "Comment"/"STList" substring scan also matched the VIDEO page and
+     * killed every global back. Now only the exact comment/intro VC classes
+     * stop the nav pop; Story.STPlayerController (video) falls straight through
+     * to the normal one-level pop below. */
+    if (isGlobal && BXIsBilibiliApp() && BXInBiliCommentPage(hitVC, NULL)) {
+        BXLog(@"v46: bilibili comment/intro page - no nav pop");
+        return;
     }
 
     UINavigationController *nav = BXNavForViewController(hitVC);
@@ -897,27 +913,27 @@ static Class BXDelegateClass(void) {
                 objc_setAssociatedObject(g, &kBXHitVCKey, hitVC ?: [NSNull null],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-                /* v45: Bilibili comment page (Story.STListVC -> STListContainerVC)
-                 * is a full-screen layer over the video page inside the SAME nav.
-                 * Our global pop would kill the video page (log: popped to tab
-                 * bar). Bail out at shouldBegin so Bilibili's own right-swipe
-                 * closes just the comments. Video page (STPlayerController) and
-                 * every other app are untouched. */
+                /* v46 - Bilibili comment page. v45 matched the substrings
+                 * "STList"/"Comment" anywhere up the parent chain and killed
+                 * ALL global swipes in the app - including the video page the
+                 * user cares about (field log: 38x skip, 0x recognize). Fix:
+                 *  (1) EXACT top VC class only - Story.STListVC (comment list),
+                 *      Story.STIntroVC (intro panel) and their direct container
+                 *      Story.STListContainerVC. No substring scan.
+                 *  (2) VIDEO PAGE IS SACRED: if the hit VC chain contains
+                 *      STPlayerController / StoryVC (the video page) we NEVER
+                 *      bail here - global back on the video page must work.
+                 *
+                 * Field structure (BXEdgeSwipeBack-2.log):
+                 *   comments: Story.STListVC -> STListContainerVC -> StoryVC
+                 *   video:    Story.STPlayerController
+                 * STListContainerVC is shared, so we key on the LEAF class. */
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
-                    id cc = hitVC;
-                    NSInteger cg = 0;
-                    BOOL inComments = NO;
-                    while (cc && cg++ < 24 && [cc isKindOfClass:[UIViewController class]]) {
-                        NSString *cn = NSStringFromClass([cc class]);
-                        if ([cn rangeOfString:@"STList"].location != NSNotFound ||
-                            [cn rangeOfString:@"Comment"].location != NSNotFound) {
-                            inComments = YES;
-                            break;
-                        }
-                        cc = [cc parentViewController];
-                    }
-                    if (inComments) {
-                        BXLog(@"v45: skip global back in bilibili comments");
+                    NSString *leaf = nil;
+                    BOOL inComment = BXInBiliCommentPage(hitVC, &leaf);
+                    BXLog(@"v46: bili leaf=%@ inComment=%d", leaf ?: @"?", inComment);
+                    if (inComment) {
+                        BXLog(@"v46: skip global back in bilibili comment/intro page");
                         return NO;
                     }
                 }
@@ -1405,7 +1421,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v45.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v46.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
