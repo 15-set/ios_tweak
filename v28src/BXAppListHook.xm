@@ -134,6 +134,33 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
     BXALSavePrefs(d);
     BXALLog([NSString stringWithFormat:@"block %@ %@ in %@ -> %@",
              on ? @"ON" : @"OFF", bid, key, on ? @"YES" : @"NO"]);
+
+    /* v65: mirror the right-edge block into leftPan's OWN blacklist so its
+     * closed-source dylib excludes this app natively (no code change).
+     * leftPan reads com.25mao.leftPanPrefs: filterMode=0 means blacklist,
+     * selectedApplications = excluded bundle ids. */
+    if ([key isEqualToString:kBXALEdgeBlockKey]) {
+        @try {
+            NSString *lpDomain = @"com.25mao.leftPanPrefs";
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            NSMutableDictionary *lp = [[ud persistentDomainForName:lpDomain] mutableCopy];
+            if (!lp) lp = [NSMutableDictionary dictionary];
+            NSMutableArray *sel = [lp[@"selectedApplications"] isKindOfClass:[NSArray class]]
+                                   ? [lp[@"selectedApplications"] mutableCopy]
+                                   : [NSMutableArray array];
+            if (on && ![sel containsObject:bid]) [sel addObject:bid];
+            if (!on) [sel removeObject:bid];
+            lp[@"selectedApplications"] = sel;
+            lp[@"filterMode"] = @0;   // blacklist mode
+            lp[@"enabled"] = @YES;    // leftPan must be on for right-edge back
+            [ud setPersistentDomain:lp forName:lpDomain];
+            [ud synchronize];
+            BXALLog([NSString stringWithFormat:@"mirrored edge block %@ -> leftPan blacklist (%lu apps)",
+                     bid, (unsigned long)sel.count]);
+        } @catch (NSException *e) {
+            BXALLog([NSString stringWithFormat:@"leftPan mirror error %@", [e reason] ?: @"?"]);
+        }
+    }
 }
 
 /* ---------- installed applications (Path A data source) ---------- */
