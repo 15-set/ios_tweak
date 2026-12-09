@@ -316,7 +316,7 @@ static id BXALSafeValue(id obj, const char *selName) {
     if (!obj) return nil;
     SEL sel = sel_registerName(selName);
     if (![obj respondsToSelector:sel]) return nil;
-    return [obj performSelector:sel];
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
 static BOOL BXALSafeBool(id obj, const char *selName) {
@@ -354,7 +354,7 @@ static NSArray *BXALInstalledApps(void) {
         NSArray *all = nil;
         SEL installedSel = sel_registerName("allInstalledApplications");
         if ([ws respondsToSelector:installedSel])
-            all = [ws performSelector:installedSel];
+            all = ((id (*)(id, SEL))objc_msgSend)(ws, installedSel);
         if (![all isKindOfClass:[NSArray class]])
             all = [ws performSelector:@selector(allApplications)];
         for (id app in all) {
