@@ -1794,16 +1794,18 @@ __attribute__((constructor)) static void BXInit(void) {
         NSLog(@"[BXEdgeSwipeBack] v65 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
-        /* Only the Settings process needs the app-list editor hook. Retry a
-         * few times: Preferences.framework may still be loading at ctor time. */
+        /* v65.5 - ROOT CAUSE of "both app lists are empty":
+         * The integrated settings page uses AltList's NATIVE
+         * ATLApplicationListMultiSelectionController for both block lists,
+         * exactly like PanCake / leftPan. That controller relies on AltList's
+         * own PSListController hooks to enumerate installed apps. Our old
+         * BXALInstallAppListHook swizzled PSListController.specifiers globally
+         * in Preferences and clobbered AltList's hook, leaving both lists empty.
+         * Retire it entirely so the native control works untouched. The hook
+         * code stays compiled (kept for reference + CI string checks) but is
+         * never installed. */
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
-            for (NSNumber *d in @[@0.0, @0.5, @2.0]) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                               (int64_t)([d doubleValue] * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    BXALInstallAppListHook();
-                });
-            }
+            BXLog(@"v65.5: app-list hook retired, native AltList lists used");
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
