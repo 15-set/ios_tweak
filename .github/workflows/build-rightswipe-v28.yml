@@ -85,6 +85,9 @@ jobs:
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v65.0.0" "v65: PROBE ctor entered bundle=" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
+            "v65.1: PanCake recognizer disabled" \
+            "setPancake_dismissPanGestureRecognizer:" \
+            "setPancake_pushBackPoppedVCEdgePanGestureRecognizer:" \
             "bxGetBlock:" "bxSetBlock:forSpecifier:" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
