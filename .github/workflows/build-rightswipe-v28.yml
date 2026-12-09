@@ -84,7 +84,9 @@ jobs:
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v65.0.0" "v65: PROBE ctor entered bundle=" \
-            "v65.5: app-list hook retired" \
+            "BXKingGlobalAppListController" "BXKingEdgeAppListController" \
+            "bxSelfSet:forSpecifier:" "self-list tag=" \
+            "v65.6: self controller" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
             "setPancake_dismissPanGestureRecognizer:" \
