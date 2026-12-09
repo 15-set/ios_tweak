@@ -79,10 +79,11 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v44.0.0" "v42: bilibili - skip app-native-back yield" \
+            "init v45.0.0" "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
-            "v44: horizontal pager scroll, skip global back" \
-            "v44: bilibili vc chain" "v44: bilibili dismiss half-screen panel" \
+            "v45: photo-viewer scroll" "v45: skip global back in photo viewer" \
+            "v45: skip global back in bilibili comments" \
+            "v45: bilibili comment page - yield to app back (no nav pop)" \
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
@@ -110,7 +111,7 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
-                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
