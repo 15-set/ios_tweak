@@ -93,7 +93,7 @@ jobs:
             "v66: leftPan setter gated" \
             "v66: bxExportSwipeLog: installed" \
             "bxExportSwipeLog:" \
-            "v68: app list kept=%lu hidden-components-dropped=%lu" \
+            "v70: app list kept=%lu hidden-components-dropped=%lu" \
             "v69: battery-safe logging + throttled gate loaded" \
             "v67: gate third-party=" "v67: gate pass master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
