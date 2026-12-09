@@ -84,9 +84,9 @@ jobs:
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v65.0.0" "v65: PROBE ctor entered bundle=" \
-            "BXKingGlobalAppListController" "BXKingEdgeAppListController" \
-            "bxSelfSet:forSpecifier:" "self-list tag=" \
-            "v65.6: self controller" \
+            "v65.8: master-sync observer registered" \
+            "v65.8: master=%d -> PanCake+leftPan enabled synced" \
+            "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
             "setPancake_dismissPanGestureRecognizer:" \
