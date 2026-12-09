@@ -641,13 +641,13 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
  *   comments: Story.STListVC -> Story.STListContainerVC -> Story.StoryVC
  *   video:    Story.STPlayerController -> Story.StoryVC
  * Both share StoryVC, so StoryVC can NOT discriminate. What discriminates is
- * the exact STList*/STIntro* class - and ONLY those. v45 matched the substring
- * "Comment" anywhere up the chain, which also fired on the VIDEO page (it has
- * comment-entry subviews), killing every global back in the app.
+ * the exact STList / STIntro class names - and ONLY those. v45 matched the
+ * substring "Comment" anywhere up the chain, which also fired on the VIDEO
+ * page (it has comment-entry subviews), killing every global back in the app.
  *
  * Walk the FULL parent chain for the exact class; return YES on the first
- * STList*/STIntro*. A video-page leaf (STPlayerController) never contains one,
- * so the video page is guaranteed to stay on the normal back path. */
+ * STList / STIntro class. A video-page leaf (STPlayerController) never contains
+ * one, so the video page is guaranteed to stay on the normal back path. */
 static BOOL BXInBiliCommentPage(id hitVC, NSString **outLeaf) {
     id cur = hitVC;
     NSInteger guard = 0;
