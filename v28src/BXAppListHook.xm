@@ -87,10 +87,39 @@ static NSString *BXALKeyForController(id ctrl) {
     }
     NSString *low = [[mode isKindOfClass:[NSString class]] ? (NSString *)mode : @""
                      lowercaseString];
-    BOOL black = [low containsString:@"black"] || [low containsString:@"\u9ed1"];
+    /* v65.2: the shipped settings page uses mode=whitelist / mode=blocklist.
+     * "blocklist" does NOT contain "black", so the old check silently made the
+     * blacklist page read the WHITELIST key - that is why it looked empty/wrong.
+     * Accept every spelling the stock bundle may pass. */
+    BOOL black = [low containsString:@"black"] || [low containsString:@"block"] ||
+                 [low containsString:@"\u9ed1"];
     BXALLog([NSString stringWithFormat:@"app-list mode=%@ -> %@", mode ?: @"(nil)",
              black ? @"UserBlocklist" : @"UserWhitelist"]);
     return black ? @"UserBlocklist" : @"UserWhitelist";
+}
+
+/* v65.2: bundle ids PanCake / leftPan already block in their OWN prefs. The
+ * unified blacklist page must surface them so there is one place to manage
+ * every back gesture. Read-only merge: we never rewrite a third-party domain
+ * from here, so we cannot corrupt leftPan's whitelist/blacklist mode. */
+static NSArray *BXALThirdPartyBlockedIDs(void) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *pc = [ud persistentDomainForName:@"com.anthopak.pancake"];
+    id a = pc[@"blacklistedApps"];
+    if ([a isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)a];
+    else if ([a isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)a allObjects]];
+    NSDictionary *lp = [ud persistentDomainForName:@"com.25mao.leftPanPrefs"];
+    /* leftPan filterMode 0 == blacklist; 1 == whitelist. Only merge ids when
+     * it is in blacklist mode (the default, and what our edge switch writes). */
+    id fm = lp[@"filterMode"];
+    BOOL lpIsBlacklist = !fm || [fm integerValue] == 0;
+    id b = lp[@"selectedApplications"];
+    if (lpIsBlacklist) {
+        if ([b isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)b];
+        else if ([b isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)b allObjects]];
+    }
+    return out;
 }
 
 static NSArray *BXALReadIDs(NSString *key) {
@@ -98,6 +127,10 @@ static NSArray *BXALReadIDs(NSString *key) {
     NSMutableArray *out = [NSMutableArray array];
     if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
     else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    if ([key isEqualToString:@"UserBlocklist"]) {
+        for (id bid in BXALThirdPartyBlockedIDs())
+            if (![out containsObject:bid]) [out addObject:bid];
+    }
     [out sortUsingSelector:@selector(compare:)];
     return out;
 }
@@ -277,8 +310,9 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         shown++;
     }
 
-    BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu",
-             key, query, (unsigned long)shown, (unsigned long)apps.count]);
+    BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu thirdParty=%lu",
+             key, query, (unsigned long)shown, (unsigned long)apps.count,
+             (unsigned long)BXALThirdPartyBlockedIDs().count]);
     return specs;
 }
 
