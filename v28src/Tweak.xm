@@ -629,6 +629,37 @@ static UIView *BXHitViewAtPoint(UIView *root, CGPoint pInRoot) {
     }
 }
 
+/* v45 - photo viewer guard (field log BXEdgeSwipeBack-3.log, Weibo WBAppWindow):
+ * Opening an image present()s a viewer VC; left->right there flips to the
+ * previous photo. v37 disabled the contentOffset check for Bilibili, so those
+ * flips were read as a global back and the viewer got dismissed. A paging or
+ * zoomable scroll view under the finger is the reliable signature of a photo
+ * viewer. Detect it by VIEW SHAPE (not by bundle) so every photo viewer is
+ * fixed, while ordinary lists/pages keep the exact v19 global back. */
+static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
+    UIView *v = BXHitViewAtPoint(root, pInRoot);
+    NSInteger guard = 0;
+    while (v && guard++ < 24) {
+        if ([v isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            BOOL pagingWide = [sv isPagingEnabled] &&
+                              sv.contentSize.width > CGRectGetWidth(sv.bounds) * 1.2;
+            CGFloat zoom = 1.0;
+            if ([sv respondsToSelector:@selector(zoomScale)]) zoom = [sv zoomScale];
+            /* Only the two unambiguous signatures. A mere pinch recognizer is
+             * NOT enough: maps / WKWebView also pinch, and we must not disable
+             * global back there (WeChat/QQ stay untouched). */
+            if (pagingWide || zoom > 1.01) {
+                BXLog(@"v45: photo-viewer scroll %@ paging=%d zoom=%.2f",
+                      NSStringFromClass([v class]), pagingWide, zoom);
+                return YES;
+            }
+        }
+        v = [v superview];
+    }
+    return NO;
+}
+
 /* v40: convert a point from a view's own coordinates into SCREEN physical
  * coordinates. A full-screen video player can put its pan host view / window
  * under a non-identity transform (mirror/rotate); translationInView: then
@@ -713,37 +744,34 @@ static void BXPerformBack(BOOL isGlobal) {
     id hitVC = objc_getAssociatedObject(sCurrentPan, &kBXHitVCKey);
     if (!hitVC || [hitVC isKindOfClass:[NSNull class]]) hitVC = BXTopViewController();
 
-    /* v44: Bilibili's comment drawer is a HALF-SCREEN presented VC layered on
-     * top of the video page. The generic nav-pop below would walk up from the
-     * finger's VC, find the video page's nav and pop it - losing the whole
-     * video level instead of just closing comments ("one swipe skipped a
-     * level"). If the finger is inside a half-screen presented panel, dismiss
-     * that panel first. Scoped to Bilibili + global only; every other app and
-     * the edge gesture keep the exact v19 path. */
+    /* v45 - Bilibili comment page (field log BXEdgeSwipeBack-2.log):
+     * The comment list is Story.STListVC -> STListContainerVC -> StoryVC, a
+     * full-screen panel pushed on BFCNavigationController (presenting=none,
+     * ph=812). It is NOT a presented half-screen sheet - v44's dismiss check
+     * never fired. BXNavForViewController then found the OUTER nav (stack=2)
+     * and popped the VIDEO page, dumping the user at the tab bar.
+     *
+     * The video page itself is Story.STPlayerController and v42 already made
+     * that path work. So: when the finger is inside a comment page (STList*),
+     * do NOT pop here - bail out and let Bilibili's own right-swipe close the
+     * comments (one level, back to the video). Video page is untouched. */
     if (isGlobal && BXIsBilibiliApp()) {
-        CGFloat sh = window ? CGRectGetHeight([window bounds]) : 0.0;
         id cur = hitVC;
         NSInteger guard = 0;
+        BOOL inComments = NO;
         while (cur && guard++ < 24 && [cur isKindOfClass:[UIViewController class]]) {
-            UIViewController *vc = (UIViewController *)cur;
-            UIViewController *presenting = [vc presentingViewController];
-            UIView *pv = [vc view];
-            CGFloat ph = pv ? CGRectGetHeight([pv bounds]) : 0.0;
-            BOOL halfScreen = (ph > 0 && sh > 0 && ph < sh * 0.92);
-            BXLog(@"v44: bilibili vc chain %@ presenting=%@ ph=%.1f half=%d",
-                  NSStringFromClass([vc class]),
-                  presenting ? NSStringFromClass([presenting class]) : @"none",
-                  ph, halfScreen);
-            if (presenting && halfScreen) {
-                sOurPopAt = CFAbsoluteTimeGetCurrent();
-                UIView *container = [pv superview] ?: pv;
-                BXQuickBackAnimation(container, kCATransitionFade, nil);
-                [vc dismissViewControllerAnimated:NO completion:nil];
-                BXLog(@"v44: bilibili dismiss half-screen panel -> %@ ph=%.1f sh=%.1f",
-                      NSStringFromClass([vc class]), ph, sh);
-                return;
+            NSString *cn = NSStringFromClass([cur class]);
+            BXLog(@"v45: bilibili chain %@", cn);
+            if ([cn rangeOfString:@"STList"].location != NSNotFound ||
+                [cn rangeOfString:@"Comment"].location != NSNotFound) {
+                inComments = YES;
+                break;
             }
-            cur = [vc parentViewController];
+            cur = [cur parentViewController];
+        }
+        if (inComments) {
+            BXLog(@"v45: bilibili comment page - yield to app back (no nav pop)");
+            return;
         }
     }
 
@@ -841,6 +869,16 @@ static Class BXDelegateClass(void) {
                     return NO;
                 }
 
+                /* v45: photo viewer (Weibo/Photos image zoom). Let the app own
+                 * the touch so left->right flips the photo instead of dismissing
+                 * the viewer as a back. Bilibili is excluded (its video page
+                 * needs the global back); edge mode is untouched. */
+                if (mode == kBXModeGlobal && !BXIsBilibiliApp() &&
+                    BXInPhotoViewerAtPoint(view, p)) {
+                    BXLog(@"v45: skip global back in photo viewer");
+                    return NO;
+                }
+
                 objc_setAssociatedObject(g, &kBXStartKey, [NSValue valueWithCGPoint:p],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 /* v40: also remember the physical screen start point. */
@@ -858,6 +896,31 @@ static Class BXDelegateClass(void) {
                 UIViewController *hitVC = BXViewControllerAtPoint(view, p, view);
                 objc_setAssociatedObject(g, &kBXHitVCKey, hitVC ?: [NSNull null],
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+                /* v45: Bilibili comment page (Story.STListVC -> STListContainerVC)
+                 * is a full-screen layer over the video page inside the SAME nav.
+                 * Our global pop would kill the video page (log: popped to tab
+                 * bar). Bail out at shouldBegin so Bilibili's own right-swipe
+                 * closes just the comments. Video page (STPlayerController) and
+                 * every other app are untouched. */
+                if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
+                    id cc = hitVC;
+                    NSInteger cg = 0;
+                    BOOL inComments = NO;
+                    while (cc && cg++ < 24 && [cc isKindOfClass:[UIViewController class]]) {
+                        NSString *cn = NSStringFromClass([cc class]);
+                        if ([cn rangeOfString:@"STList"].location != NSNotFound ||
+                            [cn rangeOfString:@"Comment"].location != NSNotFound) {
+                            inComments = YES;
+                            break;
+                        }
+                        cc = [cc parentViewController];
+                    }
+                    if (inComments) {
+                        BXLog(@"v45: skip global back in bilibili comments");
+                        return NO;
+                    }
+                }
 
                 /* Remember the list under the start point and its offset, so
                  * at the end we can tell a real scroll from a back swipe. */
@@ -1342,7 +1405,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v44.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v45.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
