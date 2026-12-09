@@ -829,44 +829,91 @@ static NSArray *BXALFallbackReadIDs(id me) {
     return out;
 }
 
+/* v67: leftPan's dylib reads its settings with
+ * [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/
+ * com.25mao.leftPanPrefs.plist"] directly - NOT through NSUserDefaults. On a
+ * rootless JB the live file lives under /var/jb/var/mobile/Library/Preferences.
+ * Writing only the NSUserDefaults domain therefore never reached the dylib.
+ * Write every candidate path directly so the next gesture reads the new list. */
+static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict) {
+    NSArray *dirs = @[
+        @"/var/mobile/Library/Preferences",
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+    ];
+    for (NSString *dir in dirs) {
+        NSString *path = [dir stringByAppendingPathComponent:fileName];
+        @try {
+            if ([dict writeToFile:path atomically:YES])
+                BXALLog([NSString stringWithFormat:@"v67: wrote plist %@", path]);
+        } @catch (NSException *e) { /* try next path */ }
+    }
+}
+
 static void BXALFallbackWriteIDs(id me, NSArray *ids) {
     NSString *key = nil;
     NSString *domain = BXALFallbackDomainAndKey(me, &key);
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
 
     if ([domain isEqualToString:@"com.25mao.leftPanPrefs"]) {
-        /* Mirror into our own edge key too: the integrated tweak still reads
-         * EdgeBlockedApps for its per-app gate, and older versions of this
-         * settings page wrote there. Both lists must agree. */
+        /* v67: RIGHT-EDGE BLOCK -> leftPan only. Write a real plist file at
+         * every candidate path (that is what leftPan actually reads), plus the
+         * NSUserDefaults domain for the settings UI, plus our own mirror key
+         * for the in-process runtime gate. */
         @try {
             NSMutableDictionary *lp = [[ud persistentDomainForName:domain] mutableCopy];
             if (!lp) lp = [NSMutableDictionary dictionary];
             lp[key] = ids;
             lp[@"filterMode"] = @0;   /* 0 = blacklist; 1 + empty = blocks all */
+            lp[@"enabled"] = @YES;
             [ud setPersistentDomain:lp forName:domain];
             [ud synchronize];
+            BXALWritePlistEverywhere(@"com.25mao.leftPanPrefs.plist", lp);
 
             NSMutableDictionary *bx = BXALPrefs();
             bx[kBXALEdgeBlockKey] = ids;
-            BXALSavePrefs(bx);       /* also posts com.colorblack.bottomx.settings.changed */
+            BXALSavePrefs(bx);       /* posts com.colorblack.bottomx.settings.changed */
 
             CFNotificationCenterPostNotification(
                 CFNotificationCenterGetDarwinNotifyCenter(),
                 CFSTR("com.25mao.leftPanPrefs/ReloadPrefs"), NULL, NULL, TRUE);
-            BXALLog([NSString stringWithFormat:@"v65.8: fallback wrote leftPan selectedApplications (%lu apps)",
+            BXALLog([NSString stringWithFormat:@"v67: right-edge block wrote leftPan selectedApplications (%lu apps)",
                      (unsigned long)ids.count]);
         } @catch (NSException *e) {
-            BXALLog([NSString stringWithFormat:@"v65.8: fallback leftPan write error %@",
+            BXALLog([NSString stringWithFormat:@"v67: leftPan write error %@",
                      [e reason] ?: @"?"]);
         }
         return;
     }
 
+    /* v67: GLOBAL BLOCK -> our global back (via settings.changed) AND PanCake's
+     * native blacklist. PanCake reads com.anthopak.pancake/blacklistedApps and
+     * reloads via PrefsBridge (distributed notification), so write BOTH the
+     * plist file and the domain, then poke both reload paths. */
     NSMutableDictionary *bx = BXALPrefs();
     bx[key] = ids;
     BXALSavePrefs(bx);
-    BXALLog([NSString stringWithFormat:@"v65.8: fallback wrote %@ (%lu apps)",
-             key, (unsigned long)ids.count]);
+    @try {
+        NSString *pcDomain = @"com.anthopak.pancake";
+        NSMutableDictionary *pc = [[ud persistentDomainForName:pcDomain] mutableCopy];
+        if (!pc) pc = [NSMutableDictionary dictionary];
+        pc[@"blacklistedApps"] = ids;
+        [ud setPersistentDomain:pc forName:pcDomain];
+        [ud synchronize];
+        BXALWritePlistEverywhere(@"com.anthopak.pancake.plist", pc);
+        /* PanCake's PrefsBridge uses NSDistributedNotificationCenter. */
+        @try {
+            [[NSDistributedNotificationCenter defaultCenter]
+                postNotificationName:@"com.anthopak.pancake.registerPrefs"
+                              object:nil userInfo:nil deliverImmediately:YES];
+        } @catch (NSException *e) { /* ignore */ }
+        BXALLog([NSString stringWithFormat:@"v67: global block wrote PanCake blacklistedApps (%lu apps)",
+                 (unsigned long)ids.count]);
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v67: PanCake blacklist write error %@",
+                 [e reason] ?: @"?"]);
+    }
 }
 
 static void BXALFallbackSetBlock(id me, NSString *bid, BOOL on) {
