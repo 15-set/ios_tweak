@@ -23,6 +23,29 @@
 #include <stdarg.h>
 #include <math.h>
 
+/* v54: a synthetic pan that reports "a downward swipe just ended". We pass it
+ * to Bilibili's OWN half-screen-sheet pan handler so the app collapses the
+ * comment/intro panel the same way a real finger swipe down would - that keeps
+ * the vertical video page alive. state/translation are overridden; the handler
+ * reads them through these getters. Never attached to a window, never takes a
+ * real touch, so it cannot accidentally become a navigation pop. */
+@interface BXBiliSheetPan : UIPanGestureRecognizer
+@property (nonatomic, assign) UIView *bxHost;   /* assign: short-lived, MRC/ARC safe */
+@end
+@implementation BXBiliSheetPan
+- (UIGestureRecognizerState)state { return UIGestureRecognizerStateEnded; }
+- (CGPoint)translationInView:(UIView *)view { return CGPointMake(0, 260); }
+- (CGPoint)velocityInView:(UIView *)view { return CGPointMake(0, 900); }
+- (CGPoint)locationInView:(UIView *)view {
+    if (self.bxHost && view)
+        return [self.bxHost convertPoint:CGPointMake(CGRectGetMidX(self.bxHost.bounds),
+                                                     CGRectGetMidY(self.bxHost.bounds))
+                                  toView:view];
+    return CGPointMake(160, 300);
+}
+- (UIView *)view { return self.bxHost; }
+@end
+
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
 static const char kBXStartScreenKey = 'S';  /* v40: start point in screen physical coords */
@@ -60,7 +83,7 @@ static const NSTimeInterval kBXPopDuration = 0.28;
 
 static CFAbsoluteTime sLastFire = 0;
 static CFAbsoluteTime sOurPopAt = 0;   /* when WE started a pop: ignore our own transition */
-/* v53: NO cooldown after closing a Bili sheet. v50/v51 tried swallowing the
+/* v54: NO cooldown after closing a Bili sheet. v50/v51 tried swallowing the
  * video-page back for a few seconds after a sheet close, but the user wants
  * the exposed video page to behave like ANY normal page: the next swipe must
  * back out immediately via whatever works (global / stock edge / right edge).
@@ -561,6 +584,20 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
+/* v54: stock Files app (com.apple.DocumentsApp). Its global back was dead:
+ * no nav found from the hit VC, and we yielded to its own pan. Scope fixes to
+ * this bundle only - every other app keeps the exact v19 behaviour. */
+static BOOL BXIsFilesApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        yes = [bid isEqualToString:@"com.apple.DocumentsApp"] ||
+              [bid isEqualToString:@"com.apple.files"];
+    });
+    return yes;
+}
+
 /*
  * v19: apps such as Xiaohongshu ship their OWN full-screen global back pan
  * (not the stock UIScreenEdgePanGestureRecognizer). Our global pan lives on
@@ -585,6 +622,15 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
      * (field-confirmed in BXEdgeSwipeBack.log). Scoped to Bilibili only. */
     if (BXIsBilibiliApp()) {
         BXLog(@"v42: bilibili - skip app-native-back yield");
+        return NO;
+    }
+
+    /* v54 - stock Files app: its UIDocumentBrowserViewController installs
+     * selection / drag pans that look like an app-native back to the check
+     * below, so we yielded and nobody returned. Files uses a normal nav stack;
+     * never yield there, our one-level pop is the correct back. */
+    if (BXIsFilesApp()) {
+        BXLog(@"v54: files app - skip app-native-back yield");
         return NO;
     }
 
@@ -677,7 +723,7 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
     NSInteger guard = 0;
     UIView *bestPager = nil;
     CGFloat bestWidth = 0;
-    /* v53: walk the WHOLE ancestor chain. The old code returned at the FIRST
+    /* v54: walk the WHOLE ancestor chain. The old code returned at the FIRST
      * scrollview whose contentSize.width > 1.5*page - but the vertical comment
      * list wrapper also matches that and sits at offX=0, so a swipe started on
      * the COMMENT page was misread as "already at first page" and we closed the
@@ -691,7 +737,7 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
             CGFloat cw = sv.contentSize.width;
             CGFloat ch = sv.contentSize.height;
             CGFloat bh = CGRectGetHeight(sv.bounds);
-            BXLog(@"v53: sv=%@ page=%.1f cw=%.1f ch=%.1f bh=%.1f offX=%.1f paging=%d",
+            BXLog(@"v54: sv=%@ page=%.1f cw=%.1f ch=%.1f bh=%.1f offX=%.1f paging=%d",
                   NSStringFromClass([v class]), page, cw, ch, bh,
                   [sv contentOffset].x, [sv isPagingEnabled]);
             BOOL wideEnough = (cw >= page * 1.9);
@@ -709,17 +755,77 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
         CGFloat page = CGRectGetWidth(sv.bounds);
         CGFloat offX = [sv contentOffset].x;
         BOOL atStart = (offX < page * 0.5);
-        BXLog(@"v53: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
+        BXLog(@"v54: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
               NSStringFromClass([bestPager class]), offX, page, atStart);
         return atStart;
     }
     /* No genuine horizontal pager found: be conservative. Let Bilibili handle
      * the swipe first (comment -> intro). We never skip the app's own flip. */
-    BXLog(@"v53: bili sheet no horizontal pager -> atStart=0 (let app page first)");
+    BXLog(@"v54: bili sheet no horizontal pager -> atStart=0 (let app page first)");
     return NO;
 }
 
 static void BXDumpCloseMethodsOnVC(id vc);   /* v49 forward decl */
+
+/* v54: invoke Bilibili's OWN downward "collapse sheet" pan handler.
+ * ROOT CAUSE of "closing the sheet also exits the video page": bbhd2mc_CloseBtn
+ * is the X of the VIDEO DETAIL page (field log 12: after firing it the leaf
+ * became BBPegasusViewController, the recommendation feed). The half-screen
+ * comment/intro sheet instead has a pan recognizer that collapses ONLY the
+ * panel when dragged down. Find it on the view chain under the finger and call
+ * its target-action with a synthetic downward-ended pan. No nav pop, ever. */
+static BOOL BXFireBiliSheetPanDown(id hitVC, UIView *root, CGPoint p) {
+    (void)hitVC;
+    if (!root) return NO;
+    UIView *v = BXHitViewAtPoint(root, p);
+    NSInteger depth = 0;
+    while (v && depth++ < 20) {
+        NSArray *gs = [v gestureRecognizers] ?: @[];
+        for (UIGestureRecognizer *g in gs) {
+            if (g == sCurrentPan) continue;
+            if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours */
+            if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+            if ([g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) continue;
+            if ([v isKindOfClass:[UIScrollView class]] &&
+                g == [(UIScrollView *)v panGestureRecognizer]) continue;  /* list scroll */
+            NSString *gc = NSStringFromClass([g class]);
+            NSArray *tas = nil;
+            @try { tas = [g valueForKey:@"_targetActions"]; } @catch (NSException *e) { tas = nil; }
+            BXLog(@"v54: bili sheet pan %@ on %@ actions=%lu", gc,
+                  NSStringFromClass([v class]), (unsigned long)[tas count]);
+            for (id ta in (tas ?: @[])) {
+                id target = nil; NSString *an = nil;
+                @try {
+                    target = [ta valueForKey:@"_target"];
+                    id a = [ta valueForKey:@"_action"];
+                    if ([a isKindOfClass:[NSString class]]) an = a;
+                    else if (a) an = NSStringFromSelector((SEL)a);
+                } @catch (NSException *e) { }
+                if (!target || !an) continue;
+                SEL sel = NSSelectorFromString(an);
+                Method m = class_getInstanceMethod([target class], sel);
+                if (m && method_getNumberOfArguments(m) != 3) {
+                    BXLog(@"v54: skip %@ needs %lu args", an,
+                          (unsigned long)(method_getNumberOfArguments(m) - 2));
+                    continue;
+                }
+                @try {
+                    BXBiliSheetPan *fake = [[BXBiliSheetPan alloc] init];
+                    fake.bxHost = v;
+                    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, fake);
+                    BXLog(@"v54: sheet collapsed via %@ on %@ (fake pan-down)",
+                          an, NSStringFromClass([target class]));
+                    return YES;
+                } @catch (NSException *e) {
+                    BXLog(@"v54: pan-down %@ threw %@", an, e);
+                }
+            }
+        }
+        v = [v superview];
+    }
+    BXLog(@"v54: no app pan-down handler found - leave video page intact");
+    return NO;
+}
 
 /* v49: field log 7 showed v48 calling "bbhd2mc_CloseBtn" 20+ times but the
  * sheet never closed. That name is a GETTER returning the close BUTTON, not
@@ -741,16 +847,16 @@ static BOOL BXFireCloseButtonOn(id vc, NSString *cn) {
         if (!enc || enc[0] != '@') continue;   /* object getter only */
         @try {
             id obj = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
-            BXLog(@"v53: close getter %@ on %@ -> %@", name, cn,
+            BXLog(@"v54: close getter %@ on %@ -> %@", name, cn,
                   NSStringFromClass([obj class]));
             if ([obj isKindOfClass:[UIControl class]]) {
                 UIControl *ctl = (UIControl *)obj;
                 [ctl sendActionsForControlEvents:UIControlEventTouchUpInside];
-                BXLog(@"v53: sheet closed via %@ touch on %@", name, cn);
+                BXLog(@"v54: sheet closed via %@ touch on %@", name, cn);
                 return YES;
             }
         } @catch (NSException *e) {
-            BXLog(@"v53: close getter %@ threw %@", name, e);
+            BXLog(@"v54: close getter %@ threw %@", name, e);
         }
     }
     return NO;
@@ -803,7 +909,7 @@ static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
  * page can never be removed by a guessed method. On any miss we do nothing. */
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
-        BXLog(@"v53: sheet close - no hitVC");
+        BXLog(@"v54: sheet close - no hitVC");
         return NO;
     }
     /* Explicit guesses first (highest confidence), then anything discovered
@@ -843,16 +949,16 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
             if (![cur respondsToSelector:sel]) continue;
             Method m = class_getInstanceMethod([cur class], sel);
             if (m && method_getNumberOfArguments(m) != 2) {
-                BXLog(@"v53: sheet close candidate %@ on %@ needs args, skip",
+                BXLog(@"v54: sheet close candidate %@ on %@ needs args, skip",
                       name, cn);
                 continue;
             }
             @try {
                 ((void (*)(id, SEL))objc_msgSend)(cur, sel);
-                BXLog(@"v53: sheet closed via %@ on %@", name, cn);
+                BXLog(@"v54: sheet closed via %@ on %@", name, cn);
                 return YES;
             } @catch (NSException *e) {
-                BXLog(@"v53: sheet close %@ threw %@ - keep trying", name, e);
+                BXLog(@"v54: sheet close %@ threw %@ - keep trying", name, e);
             }
         }
         id parent = nil;
@@ -861,7 +967,7 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
         }
         cur = parent;
     }
-    BXLog(@"v53: sheet close - no known selector, leave video page intact");
+    BXLog(@"v54: sheet close - no known selector, leave video page intact");
     BXDumpCloseMethodsOnVC(hitVC);
     return NO;
 }
@@ -874,7 +980,7 @@ static void BXDumpCloseMethodsOnVC(id vc) {
     NSInteger guard = 0;
     while (cur && guard++ < 6) {
         NSArray *sels = BXCloseLikeSelectorsOnVC(cur);
-        BXLog(@"v53: sheet VC %@ close-like methods: %@",
+        BXLog(@"v54: sheet VC %@ close-like methods: %@",
               NSStringFromClass([cur class]),
               [sels componentsJoinedByString:@", "]);
         id parent = nil;
@@ -1003,20 +1109,32 @@ static void BXPerformBack(BOOL isGlobal) {
     if (isGlobal && BXIsBilibiliApp()) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
-            /* v53: this ONE tagged gesture closes ONLY the sheet, then returns.
-             * No timestamp, no cooldown. The next gesture is a fresh swipe and
-             * is treated as a normal one-level back on whatever page is then
-             * visible - exactly the user's requested behaviour. */
-            if (BXTryCloseBiliSheet(hitVC)) {
-                BXLog(@"v53: sheet closed by gesture - no video-page pop");
+            /* v54: collapse the sheet using BILIBILI'S OWN pan-down handler.
+             * NEVER call bbhd2mc_CloseBtn - that is the video detail page's X
+             * (field log 12: firing it landed on BBPegasusViewController feed),
+             * i.e. exactly the "sheet + video page both exit" bug. No nav pop. */
+            UIView *pview = [sCurrentPan view];
+            NSValue *sv = objc_getAssociatedObject(sCurrentPan, &kBXStartKey);
+            CGPoint sp = sv ? [sv CGPointValue]
+                            : CGPointMake(CGRectGetMidX([pview bounds]),
+                                          CGRectGetMidY([pview bounds]));
+            if (BXFireBiliSheetPanDown(hitVC, pview, sp)) {
+                BXLog(@"v54: sheet collapsed via app pan-down - no video-page pop");
             } else {
-                BXLog(@"v53: sheet close unavailable - deliberately no back");
+                BXLog(@"v54: no sheet pan-down handler - leave video page intact");
             }
             return;
         }
     }
 
     UINavigationController *nav = BXNavForViewController(hitVC);
+    if (BXIsFilesApp()) {
+        BXLog(@"v54: files back global=%d hitVC=%@ nav=%@ stack=%lu top=%@",
+              isGlobal, NSStringFromClass([hitVC class]),
+              nav ? NSStringFromClass([nav class]) : @"none",
+              nav ? (unsigned long)[nav viewControllers].count : 0UL,
+              NSStringFromClass([BXTopViewController() class]));
+    }
     if (nav && nav.viewControllers.count > 1) {
         sOurPopAt = CFAbsoluteTimeGetCurrent();
         /* v18: no animated pop. iOS's own pop animation blocks touches for its
@@ -1149,7 +1267,7 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
-                    BXLog(@"v53: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    BXLog(@"v54: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
                     if (sheet) {
                         BOOL atStart = BXBiliSheetPagerAtStart(view, p);
                         if (!atStart) {
@@ -1159,12 +1277,12 @@ static Class BXDelegateClass(void) {
                              * pop. The NEXT swipe (already at page 1) is ours. */
                             objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
                                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v53: bili sheet pager not at start - app pages, skip our pan");
+                            BXLog(@"v54: bili sheet pager not at start - app pages, skip our pan");
                             return NO;
                         }
                         objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        BXLog(@"v53: bili sheet tagged atStart=1 - pan will close sheet only");
+                        BXLog(@"v54: bili sheet tagged atStart=1 - pan will close sheet only");
                     } else {
                         /* Video page (STPlayerController) or anything else:
                          * never inherit a tag from a previous sheet gesture. */
@@ -1200,6 +1318,12 @@ static Class BXDelegateClass(void) {
                 }
                 BXLog(@"diag41: shouldBegin result mode=%ld ok=%d x=%.1f y=%.1f view=%@",
                       (long)mode, ok, p.x, p.y, NSStringFromClass([view class]));
+                if (BXIsFilesApp()) {
+                    BXLog(@"v54: files shouldBegin mode=%ld ok=%d hitVC=%@ view=%@",
+                          (long)mode, ok,
+                          NSStringFromClass([BXViewControllerAtPoint(view, p, view) class]),
+                          NSStringFromClass([view class]));
+                }
                 return ok;
             } @catch (NSException *e) {
                 BXLog(@"shouldBegin exception: %@", e);
@@ -1656,7 +1780,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v53.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v54.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
