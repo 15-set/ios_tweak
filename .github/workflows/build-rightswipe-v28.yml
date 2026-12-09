@@ -89,6 +89,8 @@ jobs:
             "setPancake_dismissPanGestureRecognizer:" \
             "setPancake_pushBackPoppedVCEdgePanGestureRecognizer:" \
             "bxGetBlock:" "bxSetBlock:forSpecifier:" \
+            "v65.2" "com.anthopak.pancake" "com.25mao.leftPanPrefs" \
+            "blacklistedApps" "selectedApplications" "UserBlocklist" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
