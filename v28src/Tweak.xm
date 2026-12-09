@@ -207,13 +207,130 @@ static BOOL BXMasterEnabled(void) {
     return BXPrefBool(@"MasterEnabled", NO);
 }
 
+/* ---------------- v65: three-way integration helpers ----------------
+ * The single deb bundles three tweaks with disjoint scopes:
+ *   - system apps (com.apple.*): PanCake owns the global left->right back,
+ *     leftPan owns the right-edge back; OUR global pan stands down.
+ *   - other apps: OUR global pan owns left->right; leftPan owns right-edge.
+ *   - right edge is always leftPan's job: our EDGE pan is never installed.
+ * All decisions below are scoped to OUR dylib only; PanCake/leftPan binaries
+ * are shipped byte-for-byte and gated by their own prefs / filter. */
+
+static NSNumber *BXPrefNumber(NSString *key) {
+    if (!key.length) return nil;
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    double d = 0;
+    BOOL got = NO;
+    if (cfKey && cfDomain) {
+        CFPropertyListRef v = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID())
+            got = CFNumberGetValue((CFNumberRef)v, kCFNumberDoubleType, &d);
+        if (v) CFRelease(v);
+    }
+    if (cfKey) CFRelease(cfKey);
+    if (cfDomain) CFRelease(cfDomain);
+    return got ? @(d) : nil;
+}
+
+static double BXPrefDouble(NSString *key, double fallback) {
+    NSNumber *n = BXPrefNumber(key);
+    return n ? [n doubleValue] : fallback;
+}
+
+static BOOL BXIsSystemApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        yes = [bid hasPrefix:@"com.apple."];
+    });
+    return yes;
+}
+
+/* Per-app switches written by the black/white-list editor. A bundle id in
+ * GlobalBlockedApps disables BOTH global-back providers in that app (ours +
+ * PanCake); a bundle id in EdgeBlockedApps disables the right-edge provider
+ * (leftPan). PanCake/leftPan read their own prefs for the actual binary gate
+ * (see build script: shared prefs are seeded at install/respring time); OUR
+ * dylib enforces its half here in-process. */
+static NSSet *BXBlockedSet(NSString *key) {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXDomain];
+    id raw = d[key];
+    NSMutableSet *out = [NSMutableSet set];
+    if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
+    else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    return out;
+}
+
+static BOOL BXAppInGlobalBlocked(void) {
+    static BOOL blocked = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        blocked = [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
+    });
+    return blocked;
+}
+
+static BOOL BXAppInEdgeBlocked(void) {
+    static BOOL blocked = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        blocked = [BXBlockedSet(@"EdgeBlockedApps") containsObject:bid];
+    });
+    return blocked;
+}
+
+/* Our EDGE pan is retired: leftPan owns every right-edge back. Kept as a
+ * function (not deleted) so the v42 code path stays in the binary. We still
+ * read the legacy EdgeSwipeBackEnabled key (v42 semantics preserved) but the
+ * integrated build always yields the right edge to leftPan. */
 static BOOL BXEdgeEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    BOOL legacy = BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    (void)legacy;
+    return NO;
+}
+
+/* The Files app (com.apple.*) is now a SYSTEM app: PanCake owns its left->right
+ * global back in the integrated build. The v60 native nav pan (our PanCake-style
+ * replica) is retained in the binary but must stand down there or it would
+ * double-pop against the real PanCake. Non-system apps never had it. */
+static BOOL BXShouldInstallFilesNativePan(void) {
+    return BXIsFilesApp() && !BXIsSystemApp();  /* effectively NO: Files is com.apple.* */
 }
 
 static BOOL BXGlobalEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    if (!BXMasterEnabled()) return NO;
+    if (!BXPrefBool(@"GlobalSwipeBackEnabled", YES)) return NO;
+    /* System apps: PanCake is the global-back provider there. */
+    if (BXIsSystemApp()) return NO;
+    /* Per-app global switch (covers PanCake's half too via seeded prefs). */
+    if (BXAppInGlobalBlocked()) return NO;
+    return YES;
 }
+
+/* v65: user-tunable speed / range. Defaults restore the exact v42 feel:
+ * speed 1.0 -> 0.08s fade; range 1.0 -> 52px / 36px gates. These sliders
+ * affect OUR pop only (BXQuickBackAnimation + our gesture gates); PanCake is
+ * a separate binary and never reads these keys. */
+static NSTimeInterval BXPopDuration(void) {
+    double s = BXPrefDouble(@"BackSpeed", 1.0);
+    if (s < 0.3) s = 0.3;
+    if (s > 3.0) s = 3.0;
+    return kBXPopDuration * s;
+}
+
+static double BXRangeScale(void) {
+    double s = BXPrefDouble(@"GestureRange", 1.0);
+    if (s < 0.5) s = 0.5;
+    if (s > 2.0) s = 2.0;
+    return s;
+}
+
+static CGFloat BXTriggerDistance(void) { return kBXTriggerDistance * BXRangeScale(); }
+static CGFloat BXChangedTriggerDist(void) { return kBXChangedTriggerDist * BXRangeScale(); }
 
 /* ---------------- helpers ---------------- */
 
@@ -309,7 +426,7 @@ static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = kBXPopDuration;
+    tr.duration = BXPopDuration();
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
@@ -1359,17 +1476,19 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (d.x >= kBXTriggerDistance * 0.55)
-                          : (d.x <= -kBXTriggerDistance * 0.55);
+    CGFloat trigDist = BXTriggerDistance();
+    CGFloat changedDist = BXChangedTriggerDist();
+    BOOL dirOK = isGlobal ? (d.x >= trigDist * 0.55)
+                          : (d.x <= -trigDist * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
          * Still requires horizontal dominance (checked below), so scrolling a
          * list cannot fire this. */
-        enough = dirOK && (fabs(d.x) >= kBXChangedTriggerDist);
+        enough = dirOK && (fabs(d.x) >= changedDist);
     } else {
         BOOL fastEnough = isGlobal ? (sv.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
-        enough = dirOK && (fabs(d.x) >= kBXTriggerDistance || fastEnough);
+        enough = dirOK && (fabs(d.x) >= trigDist || fastEnough);
     }
 
     if (!isGlobal && startValue) {
@@ -1570,22 +1689,24 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
          * the dylib was loaded there (and which bundle it saw). */
-        BXLog(@"v64: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
-        NSLog(@"[BXEdgeSwipeBack] v64: PROBE ctor entered bundle=%@ files=%d",
-              bid ?: @"?", BXIsFilesApp());
+        BXLog(@"v65: PROBE ctor entered bundle=%@ files=%d sys=%d",
+              bid ?: @"?", BXIsFilesApp(), BXIsSystemApp());
+        NSLog(@"[BXEdgeSwipeBack] v65: PROBE ctor entered bundle=%@ files=%d sys=%d",
+              bid ?: @"?", BXIsFilesApp(), BXIsSystemApp());
 
         BXAddActionMethod();
-        BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
+              bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
          * _layoutTopViewController so every pushed page gets the native pop
          * pan on its own view. Other apps are never swizzled. */
-        if (BXIsFilesApp()) {
+        if (BXShouldInstallFilesNativePan()) {
             BXFilesSwizzleNav();
         }
 
-        NSLog(@"[BXEdgeSwipeBack] v64 init bundle=%@ files=%d log=%@",
+        NSLog(@"[BXEdgeSwipeBack] v65 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
