@@ -32,6 +32,14 @@ static const char kBXScrollViewKey  = 'c';
 static const char kBXStartOffsetKey = 'o';
 static const char kBXHitVCKey       = 'h';
 static const char kBXConsumedKey    = 'n';  /* this physical gesture already produced a decision */
+static const char kBXFilesNativePanKey = 'f';  /* v59: PanCake-style native nav pan on nav.view */
+static const char kBXFilesNavRefKey    = 'N';  /* v59: nav ref stored on the native pan */
+
+/* v59: set to YES once the native PanCake-style pan is installed inside the
+ * Files app. While it is installed our window pan yields there (the native
+ * pan drives the pop), preventing a double back. If installation fails we
+ * stay NO and the original window-pan path remains the fallback. */
+static BOOL sBXFilesNativePanInstalled = NO;
 
 static NSString *const kBXDomain = @"com.colorblack.bottomx";
 
@@ -577,6 +585,106 @@ static BOOL BXIsFilesApp(void) {
     return yes;
 }
 
+/* ============================================================================
+ * v59 - PanCake-style native navigation back, FILES APP ONLY.
+ *
+ * PanCake returns inside the system Files app because it hooks
+ * UINavigationController and installs a UIPanGestureRecognizer on the nav's
+ * own view whose target is the stock interactivePopGestureRecognizer's
+ * delegate (the _UINavigationControllerInteractiveGestureCoordinator) and
+ * whose action is the private handleNavigationTransition:. That drives
+ * UIKit's OWN interactive pop - it never touches hitTest, the VC chain, our
+ * guard chain or our window pan, which is exactly why it works in Files while
+ * our window-pan pipeline does not.
+ *
+ * Scoped strictly to BXIsFilesApp(). Every other app, the v42 return path,
+ * the v19 feel/thresholds and the stock side swipe are left untouched:
+ *  - the stock interactivePopGestureRecognizer is NOT disabled;
+ *  - our new pan yields the left edge band to the stock pop, so native side
+ *    swipe is preserved;
+ *  - once installed, our window pan yields in Files to avoid a double pop.
+ * ==========================================================================*/
+static IMP sBXNavViewDidAppearIMP = NULL;
+
+static Class BXFilesNativePanDelegateClass(void) {
+    static Class cls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cls = objc_allocateClassPair([NSObject class], "BXFilesNativePanDelegate", 0);
+        if (!cls) return;
+        class_addProtocol(cls, @protocol(UIGestureRecognizerDelegate));
+
+        IMP beginIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
+            @try {
+                UINavigationController *nav = objc_getAssociatedObject(g, &kBXFilesNavRefKey);
+                if (!nav || [[nav viewControllers] count] < 2) return NO;
+                /* Left edge belongs to the stock interactivePopGestureRecognizer:
+                 * leave native side swipe fully intact. */
+                CGPoint p = [(UIPanGestureRecognizer *)g locationInView:[g view]];
+                if (p.x < kBXEdgeBand) return NO;
+                UIGestureRecognizer *ipg = nil;
+                @try { ipg = [nav interactivePopGestureRecognizer]; } @catch (NSException *e) { }
+                if (ipg && ([ipg state] == UIGestureRecognizerStateBegan ||
+                            [ipg state] == UIGestureRecognizerStateChanged)) return NO;
+                return YES;
+            } @catch (NSException *e) { return NO; }
+        });
+        class_addMethod(cls, @selector(gestureRecognizerShouldBegin:), beginIMP, "B@:@");
+
+        IMP simIMP = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g,
+                                                       UIGestureRecognizer *o) {
+            return YES;   /* coexist with list scroll pans and the stock pop */
+        });
+        class_addMethod(cls,
+                        @selector(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:),
+                        simIMP, "B@:@@");
+        objc_registerClassPair(cls);
+    });
+    return cls;
+}
+
+static void BXInstallFilesNativePanOnNav(UINavigationController *nav) {
+    if (!BXIsFilesApp()) return;
+    if (![nav isKindOfClass:[UINavigationController class]]) return;
+    UIView *navView = [nav view];
+    if (!navView) return;
+    if (objc_getAssociatedObject(nav, &kBXFilesNativePanKey)) return;  /* once per nav */
+
+    id target = nil;
+    SEL action = NSSelectorFromString(@"handleNavigationTransition:");
+    @try { target = [[nav interactivePopGestureRecognizer] delegate]; }
+    @catch (NSException *e) { target = nil; }
+    if (!target || ![target respondsToSelector:action]) {
+        BXLog(@"v59: files native pop target unavailable - keep window pan");
+        return;
+    }
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:target
+                                                                          action:action];
+    [pan setDelegate:(id)BXFilesNativePanDelegateClass()];
+    objc_setAssociatedObject(pan, &kBXFilesNavRefKey, nav, OBJC_ASSOCIATION_ASSIGN);
+    [navView addGestureRecognizer:pan];
+    objc_setAssociatedObject(nav, &kBXFilesNativePanKey, pan,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    sBXFilesNativePanInstalled = YES;
+    BXLog(@"v59: files native nav pan installed target=%@", NSStringFromClass([target class]));
+}
+
+static void BXFilesSwizzleNav(void) {
+    Class cls = [UINavigationController class];
+    SEL sel = @selector(viewDidAppear:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    sBXNavViewDidAppearIMP = method_getImplementation(m);
+    IMP newIMP = imp_implementationWithBlock(^(UINavigationController *me, BOOL animated) {
+        if (sBXNavViewDidAppearIMP)
+            ((void (*)(id, SEL, BOOL))sBXNavViewDidAppearIMP)(me, sel, animated);
+        BXInstallFilesNativePanOnNav(me);
+    });
+    method_setImplementation(m, newIMP);
+    BXLog(@"v59: swizzled UINavigationController viewDidAppear:");
+}
+
 /*
  * v19: apps such as Xiaohongshu ship their OWN full-screen global back pan
  * (not the stock UIScreenEdgePanGestureRecognizer). Our global pan lives on
@@ -819,6 +927,17 @@ static Class BXDelegateClass(void) {
                 BXLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
                 BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
                 if (!enabled) { BXLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
+
+                /* v59: in the Files app, once our native nav pan (PanCake-style
+                 * handleNavigationTransition:) is installed, the window pan must
+                 * stand down entirely. Otherwise the same right-swipe would be
+                 * handled twice (native pop + our pop) -> two levels / stuck.
+                 * If the native pan failed to install, we stay on the original
+                 * window-pan path as a fallback. */
+                if (BXIsFilesApp() && sBXFilesNativePanInstalled) {
+                    BXLog(@"v59: files window-pan yields to native nav pan");
+                    return NO;
+                }
 
                 UIView *view = [g view];
                 CGFloat width = CGRectGetWidth(view.bounds);
@@ -1360,12 +1479,17 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v58.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v59.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
-        /* v58: unconditional NSLog so the Files app's own log path is visible
-         * in the unified log even when its sandbox Documents file is hard to
-         * locate. Diagnostic only - no behaviour change. */
-        NSLog(@"[BXEdgeSwipeBack] v58 init bundle=%@ files=%d log=%@",
+
+        /* v59: PanCake-style native nav back, Files app only. Hook before any
+         * navigation controller presents so its viewDidAppear installs our
+         * native pop pan. Other apps are never swizzled. */
+        if (BXIsFilesApp()) {
+            BXFilesSwizzleNav();
+        }
+
+        NSLog(@"[BXEdgeSwipeBack] v59 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
