@@ -794,15 +794,21 @@ static BOOL BXFireBiliSheetPanDown(id hitVC, UIView *root, CGPoint p) {
             BXLog(@"v54: bili sheet pan %@ on %@ actions=%lu", gc,
                   NSStringFromClass([v class]), (unsigned long)[tas count]);
             for (id ta in (tas ?: @[])) {
-                id target = nil; NSString *an = nil;
+                id target = nil; SEL sel = NULL; NSString *an = nil;
                 @try {
                     target = [ta valueForKey:@"_target"];
                     id a = [ta valueForKey:@"_action"];
-                    if ([a isKindOfClass:[NSString class]]) an = a;
-                    else if (a) an = NSStringFromSelector((SEL)a);
+                    if ([a isKindOfClass:[NSString class]]) {
+                        an = a;
+                        sel = NSSelectorFromString(an);
+                    } else if ([a isKindOfClass:[NSValue class]]) {
+                        /* KVC wraps a raw SEL ivar in NSValue; get the pointer
+                         * back as void* then to SEL (allowed under ARC). */
+                        sel = (SEL)[(NSValue *)a pointerValue];
+                        an = sel ? NSStringFromSelector(sel) : @"?";
+                    }
                 } @catch (NSException *e) { }
-                if (!target || !an) continue;
-                SEL sel = NSSelectorFromString(an);
+                if (!target || !sel) continue;
                 Method m = class_getInstanceMethod([target class], sel);
                 if (m && method_getNumberOfArguments(m) != 3) {
                     BXLog(@"v54: skip %@ needs %lu args", an,
