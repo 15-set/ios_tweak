@@ -683,3 +683,224 @@ void BXALRegisterSelfControllers(void) {
     }
     BXALRegisterSelfController(edgeCls, kBXALEdgeBlockKey, @"edge");
 }
+
+/* ================= v65.8: safety-net ATL class ============================
+ * Our two list cells use ATLApplicationListMultiSelectionController - the same
+ * class PanCake/leftPan use, supplied by AltList.framework. On a device where
+ * com.opa334.altlist is missing, that class does not exist and both pages are
+ * empty. As a safety net we register a class of the SAME name if the real one
+ * is absent. It reads defaults/key from its own PSSpecifier (exactly how the
+ * real ATL controller is configured) and renders installed apps with real
+ * PSSwitchCell rows via the proven BXALBuildSpecs path. This guarantees the
+ * lists show apps whether or not AltList is installed. The real AltList class
+ * always wins when present (we check objc_getClass first). */
+/* Which preference domain/key does this ATL cell actually point at?
+ * Our two list cells are configured exactly like leftPan/PanCake:
+ *   - 全局手势屏蔽 App  -> com.colorblack.bottomx / GlobalBlockedApps
+ *   - 右侧返回屏蔽 App  -> com.25mao.leftPanPrefs / selectedApplications
+ * Read/write the declared domain so the fallback is a true drop-in replacement
+ * for ATLApplicationListMultiSelectionController (not a second, fake list). */
+static NSString *BXALFallbackDomainAndKey(id me, NSString **outKey) {
+    NSString *domain = kBXALDomain;
+    NSString *key = @"";
+    @try {
+        PSSpecifier *sp = [me performSelector:@selector(specifier)];
+        NSString *d = [sp propertyForKey:@"defaults"];
+        NSString *k = [sp propertyForKey:@"key"];
+        if ([d isKindOfClass:[NSString class]] && d.length) domain = d;
+        if ([k isKindOfClass:[NSString class]] && k.length) key = k;
+    } @catch (NSException *e) { /* ignore */ }
+
+    if ([key isEqualToString:@"selectedApplications"] ||
+        [domain isEqualToString:@"com.25mao.leftPanPrefs"]) {
+        if (outKey) *outKey = @"selectedApplications";
+        return @"com.25mao.leftPanPrefs";
+    }
+    if (outKey) *outKey = kBXALGlobalBlockKey;
+    return kBXALDomain;
+}
+
+static NSArray *BXALFallbackReadIDs(id me) {
+    NSString *key = nil;
+    NSString *domain = BXALFallbackDomainAndKey(me, &key);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *d = [ud persistentDomainForName:domain] ?: @{};
+    NSMutableArray *out = [NSMutableArray array];
+    id raw = d[key];
+    if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
+    else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    /* leftPan's list inherits our old EdgeBlockedApps entries from 0.5.x. */
+    if ([domain isEqualToString:@"com.25mao.leftPanPrefs"]) {
+        NSDictionary *bx = [ud persistentDomainForName:kBXALDomain] ?: @{};
+        id legacy = bx[kBXALEdgeBlockKey];
+        if ([legacy isKindOfClass:[NSArray class]]) {
+            for (id bid in (NSArray *)legacy) if (![out containsObject:bid]) [out addObject:bid];
+        } else if ([legacy isKindOfClass:[NSSet class]]) {
+            for (id bid in (NSSet *)legacy) if (![out containsObject:bid]) [out addObject:bid];
+        }
+    }
+    [out sortUsingSelector:@selector(compare:)];
+    return out;
+}
+
+static void BXALFallbackWriteIDs(id me, NSArray *ids) {
+    NSString *key = nil;
+    NSString *domain = BXALFallbackDomainAndKey(me, &key);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+
+    if ([domain isEqualToString:@"com.25mao.leftPanPrefs"]) {
+        /* Mirror into our own edge key too: the integrated tweak still reads
+         * EdgeBlockedApps for its per-app gate, and older versions of this
+         * settings page wrote there. Both lists must agree. */
+        @try {
+            NSMutableDictionary *lp = [[ud persistentDomainForName:domain] mutableCopy];
+            if (!lp) lp = [NSMutableDictionary dictionary];
+            lp[key] = ids;
+            lp[@"filterMode"] = @0;   /* 0 = blacklist; 1 + empty = blocks all */
+            [ud setPersistentDomain:lp forName:domain];
+            [ud synchronize];
+
+            NSMutableDictionary *bx = BXALPrefs();
+            bx[kBXALEdgeBlockKey] = ids;
+            BXALSavePrefs(bx);       /* also posts com.colorblack.bottomx.settings.changed */
+
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFSTR("com.25mao.leftPanPrefs/ReloadPrefs"), NULL, NULL, TRUE);
+            BXALLog([NSString stringWithFormat:@"v65.8: fallback wrote leftPan selectedApplications (%lu apps)",
+                     (unsigned long)ids.count]);
+        } @catch (NSException *e) {
+            BXALLog([NSString stringWithFormat:@"v65.8: fallback leftPan write error %@",
+                     [e reason] ?: @"?"]);
+        }
+        return;
+    }
+
+    NSMutableDictionary *bx = BXALPrefs();
+    bx[key] = ids;
+    BXALSavePrefs(bx);
+    BXALLog([NSString stringWithFormat:@"v65.8: fallback wrote %@ (%lu apps)",
+             key, (unsigned long)ids.count]);
+}
+
+static void BXALFallbackSetBlock(id me, NSString *bid, BOOL on) {
+    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (bid.length == 0) return;
+    NSMutableArray *ids = [BXALFallbackReadIDs(me) mutableCopy];
+    BOOL had = [ids containsObject:bid];
+    if (on && !had) [ids addObject:bid];
+    if (!on && had) [ids removeObject:bid];
+    if (had == on) return;
+    BXALFallbackWriteIDs(me, [ids sortedArrayUsingSelector:@selector(compare:)]);
+    @try { [me performSelector:@selector(reloadSpecifiers)]; }
+    @catch (NSException *e) { /* ignore */ }
+}
+
+/* Safety valve: AltList.framework itself is the dependency. If it is
+ * installed we MUST NOT register a class with the same name - the framework
+ * registers ATLApplicationListMultiSelectionController when leftPanPrefs.bundle
+ * loads, and a duplicate registration would break it. The fallback is only
+ * for devices where the framework is genuinely absent. */
+static BOOL BXALAltListFrameworkPresent(void) {
+    NSArray *paths = @[
+        @"/var/jb/Library/Frameworks/AltList.framework/AltList",
+        @"/private/var/jb/Library/Frameworks/AltList.framework/AltList",
+        @"/Library/Frameworks/AltList.framework/AltList",
+        @"/usr/lib/AltList.framework/AltList",
+    ];
+    for (NSString *p in paths)
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) return YES;
+    return NO;
+}
+
+void BXALEnsureATLClass(void) {
+    if (objc_getClass("ATLApplicationListMultiSelectionController")) {
+        BXALLog(@"v65.8: real ATL class present - using native AltList lists");
+        return;
+    }
+    if (BXALAltListFrameworkPresent()) {
+        BXALLog(@"v65.8: AltList framework installed - waiting for native class");
+        return;
+    }
+    Class ps = objc_getClass("PSListController");
+    if (!ps) { BXALLog(@"v65.8: PSListController not ready for ATL fallback"); return; }
+
+    Class cls = objc_allocateClassPair(ps, "ATLApplicationListMultiSelectionController", 0);
+    if (!cls) {
+        BXALLog(@"v65.8: ATL fallback allocate failed (class may have appeared)");
+        return;
+    }
+    objc_registerClassPair(cls);
+
+    IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
+        NSMutableArray *specs = [NSMutableArray array];
+        @try {
+            BXALPrepare(me);   /* same search bar PanCake/leftPan lists have */
+            NSString *key = nil;
+            (void)BXALFallbackDomainAndKey(me, &key);
+            NSString *query = objc_getAssociatedObject(me, &kBXALQueryKey) ?: @"";
+            NSString *q = [query lowercaseString];
+            NSArray *ids = BXALFallbackReadIDs(me);
+            NSArray *apps = BXALInstalledApps();
+
+            NSString *hint = [key isEqualToString:kBXALGlobalBlockKey]
+                ? @"打开=关闭该 App 的全局返回（非系统走本插件，系统走 PanCake）；系统原生侧滑不受影响。"
+                : @"打开=关闭该 App 的右侧边缘左滑返回（写入左滑返回黑名单）。";
+            PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（搜索 / 开关）"];
+            [group setProperty:hint forKey:@"footerText"];
+            [specs addObject:group];
+
+            NSUInteger shown = 0;
+            for (NSDictionary *app in apps) {
+                NSString *bid = app[@"id"];
+                NSString *name = app[@"name"];
+                if (q.length > 0 &&
+                    ![[name lowercaseString] containsString:q] &&
+                    ![[bid lowercaseString] containsString:q]) continue;
+                BOOL on = [ids containsObject:bid];
+                NSString *label = [NSString stringWithFormat:@"%@%@  ·  %@",
+                                   on ? @"\u2713 " : @"", name, bid];
+                PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+                                                     target:me
+                                                        set:@selector(bxFallbackSet:forSpecifier:)
+                                                        get:@selector(bxFallbackGet:)
+                                                     detail:nil
+                                                       cell:PSSwitchCell
+                                                       edit:nil];
+                [row setProperty:bid forKey:@"bxBundleId"];
+                [row setProperty:key forKey:@"bxBlockKey"];
+                [specs addObject:row];
+                shown++;
+            }
+            /* CRITICAL: fill the _specifiers ivar Preferences actually reads. */
+            @try { [me performSelector:@selector(setSpecifiers:) withObject:specs]; }
+            @catch (NSException *e) { /* ignore */ }
+            BXALLog([NSString stringWithFormat:@"v65.8: ATL fallback specs key=%@ shown=%lu/%lu",
+                     key, (unsigned long)shown, (unsigned long)apps.count]);
+        } @catch (NSException *e) {
+            BXALLog([NSString stringWithFormat:@"v65.8: ATL fallback error %@",
+                     [e reason] ?: @"?"]);
+        }
+        return specs;
+    });
+    class_addMethod(cls, @selector(specifiers), specIMP, "@@:");
+
+    IMP getIMP = imp_implementationWithBlock(^NSNumber *(id me, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        return @([BXALFallbackReadIDs(me) containsObject:bid]);
+    });
+    class_addMethod(cls, sel_registerName("bxFallbackGet:"), getIMP, "@@:@");
+
+    IMP setIMP = imp_implementationWithBlock(^void(id me, NSNumber *val, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        BXALFallbackSetBlock(me, bid, [val boolValue]);
+    });
+    class_addMethod(cls, sel_registerName("bxFallbackSet:forSpecifier:"), setIMP, "v@:@@");
+
+    /* Keep the old selector names too, in case a cached nib/plist still wires
+     * these rows to the v65.6 self-controller selectors. */
+    class_addMethod(cls, sel_registerName("bxGetBlock:"), getIMP, "@@:@");
+    class_addMethod(cls, sel_registerName("bxSetBlock:forSpecifier:"), setIMP, "v@:@@");
+
+    BXALLog(@"v65.8: ATL fallback class registered (AltList absent)");
+}
