@@ -216,6 +216,9 @@ static BOOL BXMasterEnabled(void) {
  * All decisions below are scoped to OUR dylib only; PanCake/leftPan binaries
  * are shipped byte-for-byte and gated by their own prefs / filter. */
 
+/* forward decl: BXIsFilesApp is defined with the Files-app block below. */
+static BOOL BXIsFilesApp(void);
+
 static NSNumber *BXPrefNumber(NSString *key) {
     if (!key.length) return nil;
     CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
