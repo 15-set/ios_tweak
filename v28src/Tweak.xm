@@ -819,7 +819,8 @@ static BOOL BXTargetActionParts(id ta, id *outTarget, SEL *outSel) {
             const char *enc = ivar_getTypeEncoding(av);
             if (enc && enc[0] == ':') {
                 SEL raw = NULL;
-                memcpy(&raw, (const char *)ta + ivar_getOffset(av), sizeof(SEL));
+                void *base = (__bridge void *)ta;
+                memcpy(&raw, (const char *)base + ivar_getOffset(av), sizeof(SEL));
                 sel = raw;
             } else {
                 id a = object_getIvar(ta, av);
