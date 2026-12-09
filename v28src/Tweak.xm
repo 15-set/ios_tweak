@@ -276,15 +276,11 @@ static BOOL BXAppInGlobalBlocked(void) {
     return blocked;
 }
 
-static BOOL BXAppInEdgeBlocked(void) {
-    static BOOL blocked = NO;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        blocked = [BXBlockedSet(@"EdgeBlockedApps") containsObject:bid];
-    });
-    return blocked;
-}
+/* EdgeBlockedApps is consumed by the settings editor: toggling it mirrors the
+ * bundle id into leftPan's own blacklist (com.25mao.leftPanPrefs /
+ * selectedApplications, filterMode=0), so the closed-source leftPan dylib
+ * excludes that app natively - no hook, no code change. OUR dylib has no edge
+ * pan of its own in the integrated build, so there is nothing to gate here. */
 
 /* Our EDGE pan is retired: leftPan owns every right-edge back. Kept as a
  * function (not deleted) so the v42 code path stays in the binary. We still
