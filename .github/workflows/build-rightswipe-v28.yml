@@ -91,9 +91,7 @@ jobs:
             "v54: no sheet pan-down handler - leave video page intact" \
             "v54: files app - skip app-native-back yield" \
             "v54: files shouldBegin mode=" "v54: files back global=" \
-            "v54: close getter " "v54: sheet closed via" \
-            "v54: sheet close - no known selector" \
-            "v54: sheet VC" "v54: bili sheet tagged atStart=1" \
+            "v54: bili sheet tagged atStart=1" \
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
