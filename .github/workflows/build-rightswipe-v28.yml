@@ -27,8 +27,20 @@ jobs:
       - name: 安装依赖
         run: |
           set -e
-          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
-          command -v ldid; command -v dpkg-deb
+          # v70: `brew upgrade` 会卡在 Homebrew auto-update 数十分钟；runner
+          # 通常已带 ldid/xz/dpkg-deb，只在确实缺失时才安装，并关闭自动更新。
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_ANALYTICS=1
+          for tool in ldid xz dpkg-deb; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              case "$tool" in
+                dpkg-deb) brew install dpkg ;;
+                *) brew install "$tool" ;;
+              esac
+            fi
+          done
+          command -v ldid; command -v xz; command -v dpkg-deb
 
       - name: 安装 theos
         run: |
