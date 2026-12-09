@@ -106,26 +106,30 @@ static BOOL BXAppendText(NSString *path, NSString *text) {
     }
 }
 
+static NSArray *BXLogCandidates(void) {
+    return @[
+        /* v61: write to EVERY writable candidate, not just the first one.
+         * Different apps have different sandboxes: a sandboxed app such as the
+         * Files app often cannot reach /var/mobile/Media but CAN write its own
+         * container Documents, while an unsandboxed app can write the shared
+         * paths. Writing all of them means the Files app's lines always land
+         * in a file we can actually read. */
+        @"/var/jb/var/mobile/Media/BXEdgeSwipeBack.log",
+        @"/var/mobile/Media/BXEdgeSwipeBack.log",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BXEdgeSwipeBack.log"]
+    ];
+}
+
 static NSString *BXLogPath(void) {
     static NSString *path = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSArray *candidates = @[
-            /* v60: a single SHARED, sandbox-free log so the Files app's lines
-             * show up in the very same file as every other app. Filza / a file
-             * manager can read /var/mobile/Media directly. */
-            @"/var/jb/var/mobile/Media/BXEdgeSwipeBack.log",
-            @"/var/mobile/Media/BXEdgeSwipeBack.log",
-            @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
-            @"/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
-            @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
-            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BXEdgeSwipeBack.log"]
-        ];
+        NSArray *candidates = BXLogCandidates();
         for (NSString *candidate in candidates) {
-            if (BXAppendText(candidate, @"")) {
-                path = candidate;
-                break;
-            }
+            if (BXAppendText(candidate, @"")) { path = candidate; break; }
         }
         if (!path) path = candidates.lastObject;
     });
@@ -138,8 +142,11 @@ static void BXLog(NSString *fmt, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [[NSDate date] description], msg];
-    NSString *p = BXLogPath();
-    if (p) BXAppendText(p, line);
+    /* v61: fan out to all writable paths so the sandbox-restricted Files app
+     * is visible in at least one log the user can open. */
+    for (NSString *candidate in BXLogCandidates()) {
+        BXAppendText(candidate, line);
+    }
     if (BXDebugLog()) {
         NSLog(@"[BXEdgeSwipeBack] %@", msg);
     }
@@ -1514,8 +1521,15 @@ __attribute__((constructor)) static void BXInit(void) {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
+        /* v61: earliest possible probe. Written before ANY other call so that
+         * even if a later hook crashes in a given process we still get proof
+         * the dylib was loaded there (and which bundle it saw). */
+        BXLog(@"v61: PROBE ctor entered bundle=%@ files=%d", bid ?: @"?", BXIsFilesApp());
+        NSLog(@"[BXEdgeSwipeBack] v61: PROBE ctor entered bundle=%@ files=%d",
+              bid ?: @"?", BXIsFilesApp());
+
         BXAddActionMethod();
-        BXLog(@"init v60.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v61.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
@@ -1525,7 +1539,7 @@ __attribute__((constructor)) static void BXInit(void) {
             BXFilesSwizzleNav();
         }
 
-        NSLog(@"[BXEdgeSwipeBack] v60 init bundle=%@ files=%d log=%@",
+        NSLog(@"[BXEdgeSwipeBack] v61 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
