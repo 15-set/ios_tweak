@@ -2071,10 +2071,17 @@ static void BXSyncMasterToProviders(void) {
     /* v67: PanCake loads settings through PrefsBridge over the DISTRIBUTED
      * center (name: com.anthopak.pancake.registerPrefs), which the Darwin
      * notify above never reaches. Poke both so a running PanCake re-reads. */
+    /* Runtime lookup: the Theos SDK does not expose the private
+     * NSDistributedNotificationCenter class declaration. */
     @try {
-        [[NSDistributedNotificationCenter defaultCenter]
-            postNotificationName:@"com.anthopak.pancake.registerPrefs"
-                          object:nil userInfo:nil deliverImmediately:YES];
+        Class dnc = objc_getClass("NSDistributedNotificationCenter");
+        if (dnc) {
+            id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
+            if (center)
+                ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
+                    center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
+                    @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
+        }
     } @catch (NSException *e) { /* ignore */ }
     BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
     BXLog(@"v67: master=%d -> PanCake+leftPan synced (domain+plist+distributed)", master);
