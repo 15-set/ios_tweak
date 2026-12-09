@@ -276,6 +276,75 @@ static BOOL BXAppInGlobalBlocked(void) {
     return blocked;
 }
 
+/* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
+ * into EVERY UIKit process. Its own `enabled` preference is global, so it
+ * cannot express "system apps only". To honour the contract without changing
+ * a single byte of PanCake.dylib, hook the setters of its two recognizers at
+ * runtime in processes where PanCake must stand down (non-system apps, or an
+ * app in GlobalBlockedApps) and force the recognizers disabled. The original
+ * setter still runs - we only flip `enabled` afterwards. */
+static NSMutableSet *sBXPanCakeSwizzledSetters = nil;
+
+static BOOL BXPanCakeMustStandDown(void) {
+    return !BXIsSystemApp() || BXAppInGlobalBlocked();
+}
+
+static void BXSuppressPanCakeRecognizers(void) {
+    if (!BXPanCakeMustStandDown()) return;
+    if (!sBXPanCakeSwizzledSetters) sBXPanCakeSwizzledSetters = [NSMutableSet set];
+
+    static const char *kSetterNames[] = {
+        "setPancake_dismissPanGestureRecognizer:",
+        "setPancake_pushBackPoppedVCEdgePanGestureRecognizer:",
+    };
+    unsigned count = objc_getClassList(NULL, 0);
+    if (!count) return;
+    Class *classes = (Class *)calloc(count, sizeof(Class));
+    if (!classes) return;
+    objc_getClassList(classes, count);
+
+    for (unsigned i = 0; i < count; i++) {
+        Class cls = classes[i];
+        for (size_t j = 0; j < sizeof(kSetterNames) / sizeof(kSetterNames[0]); j++) {
+            SEL sel = sel_registerName(kSetterNames[j]);
+            Method m = class_getInstanceMethod(cls, sel);
+            if (!m) continue;
+            NSString *key = [NSString stringWithFormat:@"%@|%s",
+                             NSStringFromClass(cls), kSetterNames[j]];
+            if ([sBXPanCakeSwizzledSetters containsObject:key]) continue;
+            IMP orig = method_getImplementation(m);
+            IMP replacement = imp_implementationWithBlock(^(id me, UIGestureRecognizer *g) {
+                if (orig) ((void (*)(id, SEL, id))orig)(me, sel, g);
+                if ([g isKindOfClass:[UIGestureRecognizer class]]) {
+                    [g setEnabled:NO];
+                    BXLog(@"v65.1: PanCake recognizer disabled class=%@",
+                          NSStringFromClass([g class]));
+                }
+            });
+            method_setImplementation(m, replacement);
+            [sBXPanCakeSwizzledSetters addObject:key];
+            BXLog(@"v65.1: PanCake setter gated %@", key);
+        }
+    }
+    free(classes);
+}
+
+/* PanCake may also attach recognizers with objc_setAssociatedObject instead of
+ * calling a setter. Re-check the top view controller on every navigation
+ * layout so both attachment styles are covered. */
+static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
+    if (!BXPanCakeMustStandDown() || !vc) return;
+    static const char *kGetterNames[] = {
+        "pancake_dismissPanGestureRecognizer",
+        "pancake_pushBackPoppedVCEdgePanGestureRecognizer",
+    };
+    for (size_t i = 0; i < sizeof(kGetterNames) / sizeof(kGetterNames[0]); i++) {
+        SEL sel = sel_registerName(kGetterNames[i]);
+        id g = objc_getAssociatedObject(vc, sel);
+        if ([g isKindOfClass:[UIGestureRecognizer class]]) [g setEnabled:NO];
+    }
+}
+
 /* EdgeBlockedApps is consumed by the settings editor: toggling it mirrors the
  * bundle id into leftPan's own blacklist (com.25mao.leftPanPrefs /
  * selectedApplications, filterMode=0), so the closed-source leftPan dylib
@@ -845,6 +914,11 @@ static void BXFilesSwizzleNav(void) {
     IMP newIMP = imp_implementationWithBlock(^(UINavigationController *me) {
         if (sBXNavLayoutTopIMP)
             ((void (*)(id, SEL))sBXNavLayoutTopIMP)(me, sBXNavLayoutTopSEL);
+        /* v65.1: total control runs in EVERY app; the Files-only logic below
+         * still checks its own scope before installing the native pan. */
+        UIViewController *topVC = nil;
+        @try { topVC = [me topViewController]; } @catch (NSException *e) { }
+        BXSuppressPanCakeAssociatedOnVC(topVC);
         BXInstallFilesNativePanOnTopVC(me);
     });
     method_setImplementation(m, newIMP);
@@ -1698,12 +1772,14 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());
 
-        /* v60: PanCake-style native nav back, Files app only. Hook
-         * _layoutTopViewController so every pushed page gets the native pop
-         * pan on its own view. Other apps are never swizzled. */
-        if (BXShouldInstallFilesNativePan()) {
-            BXFilesSwizzleNav();
-        }
+        /* v65.1: PanCake is bundled verbatim but injects everywhere. Gate its
+         * recognizers at runtime whenever this process must not use PanCake.
+         * The nav-layout hook is installed in all apps; its Files-only native
+         * pan still checks BXShouldInstallFilesNativePan() before doing work. */
+        BXSuppressPanCakeRecognizers();
+        BXLog(@"v65.1: files native pan path available=%d",
+              BXShouldInstallFilesNativePan());
+        BXFilesSwizzleNav();
 
         NSLog(@"[BXEdgeSwipeBack] v65 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
@@ -1744,6 +1820,7 @@ __attribute__((constructor)) static void BXInit(void) {
         for (NSNumber *delay in @[@0.2, @1.0, @3.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
+                BXSuppressPanCakeRecognizers();  /* late-loaded categories */
                 BXSweepWindows();
             });
         }
