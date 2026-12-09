@@ -903,11 +903,17 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
         [ud setPersistentDomain:pc forName:pcDomain];
         [ud synchronize];
         BXALWritePlistEverywhere(@"com.anthopak.pancake.plist", pc);
-        /* PanCake's PrefsBridge uses NSDistributedNotificationCenter. */
+        /* PanCake's PrefsBridge uses the distributed center; look it up at
+         * runtime (private class, no SDK declaration). */
         @try {
-            [[NSDistributedNotificationCenter defaultCenter]
-                postNotificationName:@"com.anthopak.pancake.registerPrefs"
-                              object:nil userInfo:nil deliverImmediately:YES];
+            Class dnc = objc_getClass("NSDistributedNotificationCenter");
+            if (dnc) {
+                id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
+                if (center)
+                    ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
+                        center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
+                        @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
+            }
         } @catch (NSException *e) { /* ignore */ }
         BXALLog([NSString stringWithFormat:@"v67: global block wrote PanCake blacklistedApps (%lu apps)",
                  (unsigned long)ids.count]);
