@@ -678,18 +678,53 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
             if (paging && page > 0) {
                 CGFloat offX = [sv contentOffset].x;
                 BOOL atStart = (offX <= page * 0.5);
-                BXLog(@"v48: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
+                BXLog(@"v49: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
                       NSStringFromClass([v class]), offX, page, atStart);
                 return atStart;
             }
         }
         v = [v superview];
     }
-    BXLog(@"v48: bili sheet no horizontal pager -> atStart=1");
+    BXLog(@"v49: bili sheet no horizontal pager -> atStart=1");
     return YES;
 }
 
-static void BXDumpCloseMethodsOnVC(id vc);   /* v48 forward decl */
+static void BXDumpCloseMethodsOnVC(id vc);   /* v49 forward decl */
+
+/* v49: field log 7 showed v48 calling "bbhd2mc_CloseBtn" 20+ times but the
+ * sheet never closed. That name is a GETTER returning the close BUTTON, not
+ * the close action itself. Fire the button's TouchUpInside, which is exactly
+ * what a real tap on the app's X does. Only object-returning zero-arg getters
+ * are treated this way; a void method with the same name is left to the
+ * normal candidate loop below. */
+static BOOL BXFireCloseButtonOn(id vc, NSString *cn) {
+    NSArray *getters = @[
+        @"bbhd2mc_CloseBtn", @"bbhd2mc_CloseButton",
+        @"closeBtn", @"closeButton", @"dismissBtn", @"dismissButton"
+    ];
+    for (NSString *name in getters) {
+        SEL sel = NSSelectorFromString(name);
+        if (![vc respondsToSelector:sel]) continue;
+        Method m = class_getInstanceMethod([vc class], sel);
+        if (!m || method_getNumberOfArguments(m) != 2) continue;
+        const char *ret = method_getReturnType(m);
+        if (!ret || ret[0] != '@') continue;   /* object getter only */
+        @try {
+            id obj = ((id (*)(id, SEL))objc_msgSend)(vc, sel);
+            BXLog(@"v49: close getter %@ on %@ -> %@", name, cn,
+                  NSStringFromClass([obj class]));
+            if ([obj isKindOfClass:[UIControl class]]) {
+                UIControl *ctl = (UIControl *)obj;
+                [ctl sendActionsForControlEvents:UIControlEventTouchUpInside];
+                BXLog(@"v49: sheet closed via %@ touch on %@", name, cn);
+                return YES;
+            }
+        } @catch (NSException *e) {
+            BXLog(@"v49: close getter %@ threw %@", name, e);
+        }
+    }
+    return NO;
+}
 
 /* v48: v47 only inspected STListVC's OWN class and found nothing
  * (field log 6: "sheet VC Story.STListVC close-like methods:" was empty).
@@ -738,7 +773,7 @@ static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
  * page can never be removed by a guessed method. On any miss we do nothing. */
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
-        BXLog(@"v48: sheet close - no hitVC");
+        BXLog(@"v49: sheet close - no hitVC");
         return NO;
     }
     /* Explicit guesses first (highest confidence), then anything discovered
@@ -757,12 +792,20 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
     NSInteger guard = 0;
     while (cur && guard++ < 8) {
         NSString *cn = NSStringFromClass([cur class]);
+        /* v49: a close-BUTTON getter must be fired, not merely called. */
+        if (BXFireCloseButtonOn(cur, cn)) return YES;
         NSMutableArray *tryNow = [NSMutableArray arrayWithArray:preferred];
         for (NSString *n in BXCloseLikeSelectorsOnVC(cur)) {
             if ([tryNow containsObject:n]) continue;
             NSString *low = [n lowercaseString];
             /* Never call anything that looks like a navigation pop/back. */
             if ([low rangeOfString:@"pop"].length || [low rangeOfString:@"back"].length) continue;
+            /* v49: closeBtn-style getters are handled above; calling them as
+             * void actions did nothing and wasted the whole chain walk. */
+            if ([low rangeOfString:@"closebtn"].length ||
+                [low rangeOfString:@"closebutton"].length ||
+                [low rangeOfString:@"dismissbtn"].length ||
+                [low rangeOfString:@"dismissbutton"].length) continue;
             [tryNow addObject:n];
         }
         for (NSString *name in tryNow) {
@@ -770,16 +813,16 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
             if (![cur respondsToSelector:sel]) continue;
             Method m = class_getInstanceMethod([cur class], sel);
             if (m && method_getNumberOfArguments(m) != 2) {
-                BXLog(@"v48: sheet close candidate %@ on %@ needs args, skip",
+                BXLog(@"v49: sheet close candidate %@ on %@ needs args, skip",
                       name, cn);
                 continue;
             }
             @try {
                 ((void (*)(id, SEL))objc_msgSend)(cur, sel);
-                BXLog(@"v48: sheet closed via %@ on %@", name, cn);
+                BXLog(@"v49: sheet closed via %@ on %@", name, cn);
                 return YES;
             } @catch (NSException *e) {
-                BXLog(@"v48: sheet close %@ threw %@ - keep trying", name, e);
+                BXLog(@"v49: sheet close %@ threw %@ - keep trying", name, e);
             }
         }
         id parent = nil;
@@ -788,7 +831,7 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
         }
         cur = parent;
     }
-    BXLog(@"v48: sheet close - no known selector, leave video page intact");
+    BXLog(@"v49: sheet close - no known selector, leave video page intact");
     BXDumpCloseMethodsOnVC(hitVC);
     return NO;
 }
@@ -801,7 +844,7 @@ static void BXDumpCloseMethodsOnVC(id vc) {
     NSInteger guard = 0;
     while (cur && guard++ < 6) {
         NSArray *sels = BXCloseLikeSelectorsOnVC(cur);
-        BXLog(@"v48: sheet VC %@ close-like methods: %@",
+        BXLog(@"v49: sheet VC %@ close-like methods: %@",
               NSStringFromClass([cur class]),
               [sels componentsJoinedByString:@", "]);
         id parent = nil;
@@ -931,9 +974,9 @@ static void BXPerformBack(BOOL isGlobal) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
             if (BXTryCloseBiliSheet(hitVC)) {
-                BXLog(@"v48: sheet closed by gesture - no video-page pop");
+                BXLog(@"v49: sheet closed by gesture - no video-page pop");
             } else {
-                BXLog(@"v48: sheet close unavailable - deliberately no back");
+                BXLog(@"v49: sheet close unavailable - deliberately no back");
             }
             return;
         }
@@ -1072,7 +1115,7 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
-                    BXLog(@"v48: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    BXLog(@"v49: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
                     if (sheet) {
                         BOOL atStart = BXBiliSheetPagerAtStart(view, p);
                         if (!atStart) {
@@ -1082,12 +1125,12 @@ static Class BXDelegateClass(void) {
                              * pop. The NEXT swipe (already at page 1) is ours. */
                             objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
                                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v48: bili sheet pager not at start - app pages, skip our pan");
+                            BXLog(@"v49: bili sheet pager not at start - app pages, skip our pan");
                             return NO;
                         }
                         objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        BXLog(@"v48: bili sheet tagged atStart=1 - pan will close sheet only");
+                        BXLog(@"v49: bili sheet tagged atStart=1 - pan will close sheet only");
                     } else {
                         /* Video page (STPlayerController) or anything else:
                          * never inherit a tag from a previous sheet gesture. */
@@ -1579,7 +1622,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v48.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v49.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
