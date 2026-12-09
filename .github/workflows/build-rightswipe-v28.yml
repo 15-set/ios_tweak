@@ -72,6 +72,10 @@ jobs:
           install_name_tool -id '@rpath/BXEdgeSwipeBack.dylib' "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           ldid -S "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit' && { echo "FATAL: 依赖越狱路径"; exit 1; } || true
+          # v62: WebKit must NOT be a hard dependency. A strong WebKit load can
+          # fail inside restricted system apps (Files), preventing the dylib
+          # and its constructor from loading at all.
+          otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qi 'WebKit.framework' && { echo "FATAL: 强依赖 WebKit（文件App会加载失败）"; exit 1; } || true
 
           echo "=== 必须存在：键盘+短信抑制判定 + v19 返回语义 ==="
           for s in \
@@ -79,7 +83,7 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v61.0.0" "v61: PROBE ctor entered bundle=" \
+            "init v62.0.0" "v62: PROBE ctor entered bundle=" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
             "v58: bili sheet leaf=" "v58: bili leaf=" \
@@ -121,8 +125,9 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
-                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" \
                    "v59: files native nav pan installed" "v59: swizzled UINavigationController viewDidAppear:" \
+                   "v61: PROBE ctor entered bundle=" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
