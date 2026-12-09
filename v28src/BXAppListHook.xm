@@ -34,6 +34,12 @@ static const char kBXALUpdaterKey  = 'u';
 static const char kBXALReadyKey    = 'r';
 static const char kBXALPatchedKey  = 't';
 
+/* v65: per-app switches. GlobalBlockedApps disables BOTH global-back providers
+ * (PanCake in system apps + our tweak in other apps); EdgeBlockedApps disables
+ * the right-edge provider (leftPan). Both live in com.colorblack.bottomx. */
+static NSString *const kBXALGlobalBlockKey = @"GlobalBlockedApps";
+static NSString *const kBXALEdgeBlockKey   = @"EdgeBlockedApps";
+
 /* ---------- logging (same file the gesture tweak writes) ---------- */
 static void BXALLog(NSString *msg) {
     @try {
@@ -112,6 +118,40 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
     d[key] = [NSSet setWithArray:ids];
     BXALSavePrefs(d);
     [ctrl performSelector:@selector(reloadSpecifiers)];
+}
+
+/* v65: add/remove one bundle id to a named blocking set. */
+static void BXALToggleBlockSet(id ctrl, NSString *bid, NSString *key) {
+    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (bid.length == 0 || key.length == 0) return;
+    NSMutableArray *ids = [BXALReadIDs(key) mutableCopy];
+    if ([ids containsObject:bid]) {
+        [ids removeObject:bid];
+        BXALLog([NSString stringWithFormat:@"block OFF %@ in %@", bid, key]);
+    } else {
+        [ids addObject:bid];
+        BXALLog([NSString stringWithFormat:@"block ON %@ in %@", bid, key]);
+    }
+    NSMutableDictionary *d = BXALPrefs();
+    d[key] = [NSSet setWithArray:ids];
+    BXALSavePrefs(d);
+    [ctrl performSelector:@selector(reloadSpecifiers)];
+}
+
+/* v65: set a block switch to an explicit BOOL (used by PSSwitchCell setter). */
+static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
+    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (bid.length == 0 || key.length == 0) return;
+    NSMutableArray *ids = [BXALReadIDs(key) mutableCopy];
+    BOOL had = [ids containsObject:bid];
+    if (on && !had) [ids addObject:bid];
+    if (!on && had) [ids removeObject:bid];
+    if (had == on) return;  /* no change */
+    NSMutableDictionary *d = BXALPrefs();
+    d[key] = [NSSet setWithArray:ids];
+    BXALSavePrefs(d);
+    BXALLog([NSString stringWithFormat:@"block %@ %@ in %@ -> %@",
+             on ? @"ON" : @"OFF", bid, key, on ? @"YES" : @"NO"]);
 }
 
 /* ---------- installed applications (Path A data source) ---------- */
@@ -196,6 +236,32 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         [row setProperty:@"bxToggleApp:" forKey:@"action"];
         [row setProperty:bid forKey:@"bxBundleId"];
         [specs addObject:row];
+
+        /* v65: two switches under each app row.
+         *  - 全局手势屏蔽: GlobalBlockedApps (PanCake + our global back)
+         *  - 右侧返回屏蔽: EdgeBlockedApps (leftPan) */
+        NSString *indent = @"    ";
+        PSSpecifier *gsw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@全局手势屏蔽", indent]
+                                                         target:ctrl
+                                                            set:@selector(bxSetBlock:forSpecifier:)
+                                                            get:@selector(bxGetBlock:)
+                                                         detail:nil
+                                                           cell:PSSwitchCell
+                                                           edit:nil];
+        [gsw setProperty:bid forKey:@"bxBundleId"];
+        [gsw setProperty:kBXALGlobalBlockKey forKey:@"bxBlockKey"];
+        [specs addObject:gsw];
+
+        PSSpecifier *esw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@右侧返回屏蔽", indent]
+                                                         target:ctrl
+                                                            set:@selector(bxSetBlock:forSpecifier:)
+                                                            get:@selector(bxGetBlock:)
+                                                         detail:nil
+                                                           cell:PSSwitchCell
+                                                           edit:nil];
+        [esw setProperty:bid forKey:@"bxBundleId"];
+        [esw setProperty:kBXALEdgeBlockKey forKey:@"bxBlockKey"];
+        [specs addObject:esw];
         shown++;
     }
 
@@ -268,6 +334,23 @@ static void BXALPatchTargetClass(void) {
         BXALToggleBundle(me, bid);
     });
     class_addMethod(target, sel_registerName("bxToggleApp:"), toggleIMP, "v@:@");
+
+    /* v65: PSSwitchCell getter/setter. The specifier carries bxBundleId +
+     * bxBlockKey so one pair of methods serves every app row. */
+    IMP blockGetIMP = imp_implementationWithBlock(^NSNumber *(id me, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        NSString *key = [sp propertyForKey:@"bxBlockKey"] ?: @"";
+        BOOL on = [BXALReadIDs(key) containsObject:bid];
+        return @(on);
+    });
+    class_addMethod(target, sel_registerName("bxGetBlock:"), blockGetIMP, "@@:@");
+
+    IMP blockSetIMP = imp_implementationWithBlock(^void(id me, NSNumber *val, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        NSString *key = [sp propertyForKey:@"bxBlockKey"] ?: @"";
+        BXALSetBlock(me, bid, key, [val boolValue]);
+    });
+    class_addMethod(target, sel_registerName("bxSetBlock:forSpecifier:"), blockSetIMP, "v@:@@");
 
     IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
         return BXALOurSpecifiers(me);
