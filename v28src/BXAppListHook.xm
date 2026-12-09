@@ -129,7 +129,7 @@ static void BXALExportSwipeLog(id me) {
     }
 }
 
-static void BXALInstallExportAction(void) {
+void BXALInstallExportAction(void) {
     Class root = objc_getClass("BottomxRootListController");
     if (!root) {
         BXALLog(@"v66: BottomxRootListController not ready for export action");
