@@ -86,6 +86,8 @@ jobs:
             "init v65.0.0" "v65: PROBE ctor entered bundle=" \
             "v65.8: master-sync observer registered" \
             "v65.8: master=%d -> PanCake+leftPan enabled synced" \
+            "v65.8: ATL fallback class registered (AltList absent)" \
+            "v65.8: ATL fallback specs key=%@ shown=%lu/%lu" \
             "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
