@@ -88,6 +88,11 @@ jobs:
             "v65.8: master=%d -> PanCake+leftPan enabled synced" \
             "v65.8: ATL fallback class registered (AltList absent)" \
             "v65.8: ATL fallback specs key=%@ shown=%lu/%lu" \
+            "v66: dlopen AltList OK" \
+            "v66: master OFF - runtime gate active" \
+            "v66: leftPan setter gated" \
+            "v66: bxExportSwipeLog: installed" \
+            "bxExportSwipeLog:" \
             "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
             "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
