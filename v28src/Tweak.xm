@@ -678,63 +678,108 @@ static BOOL BXBiliSheetPagerAtStart(UIView *root, CGPoint p) {
             if (paging && page > 0) {
                 CGFloat offX = [sv contentOffset].x;
                 BOOL atStart = (offX <= page * 0.5);
-                BXLog(@"v47: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
+                BXLog(@"v48: bili sheet pager=%@ offX=%.1f page=%.1f atStart=%d",
                       NSStringFromClass([v class]), offX, page, atStart);
                 return atStart;
             }
         }
         v = [v superview];
     }
-    BXLog(@"v47: bili sheet no horizontal pager -> atStart=1");
+    BXLog(@"v48: bili sheet no horizontal pager -> atStart=1");
     return YES;
 }
 
-static void BXDumpCloseMethodsOnVC(id vc);   /* v47 forward decl */
+static void BXDumpCloseMethodsOnVC(id vc);   /* v48 forward decl */
 
-/* v47: close the comment/intro sheet ONLY - never pop the video page.
- * The sheet is not a presented VC (presenting=none) and not a nav level in
- * its own right (one nav pop landed on BBPhoneTabBarControllerV2, i.e. it
- * removed the whole video page). So instead of pop/dismiss we ask the sheet's
- * own controller to close itself via its private selector. Selector names are
- * discovered at runtime; nothing is called unless the VC actually responds.
- * This is intentionally conservative: on any miss we log and do NOTHING, so
- * the vertical video page is never accidentally exited. */
+/* v48: v47 only inspected STListVC's OWN class and found nothing
+ * (field log 6: "sheet VC Story.STListVC close-like methods:" was empty).
+ * The real close method lives on a SUPERCLASS or on the outer container
+ * STListContainerVC. Collect zero-arg close-like selectors across the whole
+ * inheritance chain of a VC. "pop"/"back" are deliberately excluded from
+ * CALLING (they can remove the video page); they are only logged. */
+static NSArray *BXCloseLikeSelectorsOnVC(id vc) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    Class cls = [vc class];
+    NSInteger guard = 0;
+    while (cls && guard++ < 10) {
+        unsigned int count = 0;
+        Method *list = class_copyMethodList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            Method m = list[i];
+            /* zero-argument only: self + _cmd */
+            if (method_getNumberOfArguments(m) != 2) continue;
+            NSString *n = NSStringFromSelector(method_getName(m));
+            if ([seen containsObject:n]) continue;
+            NSString *low = [n lowercaseString];
+            if ([low rangeOfString:@"close"].length ||
+                [low rangeOfString:@"dismiss"].length ||
+                [low rangeOfString:@"hide"].length ||
+                [low rangeOfString:@"remove"].length ||
+                [low rangeOfString:@"exit"].length ||
+                [low rangeOfString:@"cancel"].length ||
+                [low rangeOfString:@"finish"].length ||
+                [low rangeOfString:@"pop"].length ||
+                [low rangeOfString:@"back"].length) {
+                [seen addObject:n];
+                [out addObject:n];
+            }
+        }
+        free(list);
+        cls = class_getSuperclass(cls);
+    }
+    return out;
+}
+
+/* v48: close the comment/intro sheet ONLY - never pop the video page.
+ * Walk leaf -> parentViewController (8 levels) AND every class in each
+ * object's inheritance chain. Call only zero-arg selectors whose name looks
+ * like a close/dismiss/hide/exit and NOT like pop/back, so the vertical video
+ * page can never be removed by a guessed method. On any miss we do nothing. */
 static BOOL BXTryCloseBiliSheet(id hitVC) {
     if (![hitVC isKindOfClass:[UIViewController class]]) {
-        BXLog(@"v47: sheet close - no hitVC");
+        BXLog(@"v48: sheet close - no hitVC");
         return NO;
     }
-    NSArray *candidates = @[
+    /* Explicit guesses first (highest confidence), then anything discovered
+     * on the inheritance chain. */
+    NSArray *preferred = @[
         @"dismissCommentSheet", @"closeCommentSheet", @"hideCommentSheet",
         @"dismissCommentView", @"closeCommentView", @"hideCommentView",
         @"dismissCommentPanel", @"closeCommentPanel", @"hideCommentPanel",
         @"dismissSheet", @"closeSheet", @"hideSheet",
         @"dismissPanel", @"closePanel", @"hidePanel",
         @"dismissComment", @"closeComment", @"hideComment",
-        @"dismissCommentList", @"closeCommentList"
+        @"dismissCommentList", @"closeCommentList",
+        @"close", @"dismiss", @"hide", @"exit", @"cancel"
     ];
     id cur = hitVC;
     NSInteger guard = 0;
     while (cur && guard++ < 8) {
         NSString *cn = NSStringFromClass([cur class]);
-        for (NSString *name in candidates) {
+        NSMutableArray *tryNow = [NSMutableArray arrayWithArray:preferred];
+        for (NSString *n in BXCloseLikeSelectorsOnVC(cur)) {
+            if ([tryNow containsObject:n]) continue;
+            NSString *low = [n lowercaseString];
+            /* Never call anything that looks like a navigation pop/back. */
+            if ([low rangeOfString:@"pop"].length || [low rangeOfString:@"back"].length) continue;
+            [tryNow addObject:n];
+        }
+        for (NSString *name in tryNow) {
             SEL sel = NSSelectorFromString(name);
             if (![cur respondsToSelector:sel]) continue;
-            /* Only call a zero-argument method (self + _cmd). Never invoke a
-             * selector that expects parameters - objc_msgSend with the wrong
-             * signature can crash instead of throwing. */
             Method m = class_getInstanceMethod([cur class], sel);
             if (m && method_getNumberOfArguments(m) != 2) {
-                BXLog(@"v47: sheet close candidate %@ on %@ needs args, skip",
+                BXLog(@"v48: sheet close candidate %@ on %@ needs args, skip",
                       name, cn);
                 continue;
             }
             @try {
                 ((void (*)(id, SEL))objc_msgSend)(cur, sel);
-                BXLog(@"v47: sheet closed via %@ on %@", name, cn);
+                BXLog(@"v48: sheet closed via %@ on %@", name, cn);
                 return YES;
             } @catch (NSException *e) {
-                BXLog(@"v47: sheet close %@ threw %@ - keep trying", name, e);
+                BXLog(@"v48: sheet close %@ threw %@ - keep trying", name, e);
             }
         }
         id parent = nil;
@@ -743,33 +788,28 @@ static BOOL BXTryCloseBiliSheet(id hitVC) {
         }
         cur = parent;
     }
-    /* Diagnostic: dump any dismiss/close/hide-style method on the sheet VC so
-     * the next build can call the app's REAL close method instead of guessing. */
-    BXLog(@"v47: sheet close - no known selector, leave video page intact");
+    BXLog(@"v48: sheet close - no known selector, leave video page intact");
     BXDumpCloseMethodsOnVC(hitVC);
     return NO;
 }
 
-/* v47 diagnostic: list method names on the sheet VC that look like a close
- * action. Pure observation - never calls anything. */
+/* v48 diagnostic: dump close-like selectors on EVERY VC in the parent chain,
+ * including inherited methods. Pure observation - never calls anything. */
 static void BXDumpCloseMethodsOnVC(id vc) {
     if (![vc isKindOfClass:[UIViewController class]]) return;
-    unsigned int count = 0;
-    Method *list = class_copyMethodList([vc class], &count);
-    NSMutableArray *hits = [NSMutableArray array];
-    for (unsigned int i = 0; i < count; i++) {
-        NSString *n = NSStringFromSelector(method_getName(list[i]));
-        NSString *low = [n lowercaseString];
-        if ([low rangeOfString:@"dismiss"].length || [low rangeOfString:@"close"].length ||
-            [low rangeOfString:@"hide"].length || [low rangeOfString:@"pop"].length ||
-            [low rangeOfString:@"back"].length || [low rangeOfString:@"cancel"].length) {
-            [hits addObject:n];
-            if ([hits count] >= 24) break;
+    id cur = vc;
+    NSInteger guard = 0;
+    while (cur && guard++ < 6) {
+        NSArray *sels = BXCloseLikeSelectorsOnVC(cur);
+        BXLog(@"v48: sheet VC %@ close-like methods: %@",
+              NSStringFromClass([cur class]),
+              [sels componentsJoinedByString:@", "]);
+        id parent = nil;
+        if ([cur respondsToSelector:@selector(parentViewController)]) {
+            parent = [(UIViewController *)cur parentViewController];
         }
+        cur = parent;
     }
-    free(list);
-    BXLog(@"v47: sheet VC %@ close-like methods: %@",
-          NSStringFromClass([vc class]), [hits componentsJoinedByString:@", "]);
 }
 
 static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
@@ -891,9 +931,9 @@ static void BXPerformBack(BOOL isGlobal) {
         NSNumber *sheetTag = objc_getAssociatedObject(sCurrentPan, &kBXBiliSheetKey);
         if (sheetTag && [sheetTag boolValue]) {
             if (BXTryCloseBiliSheet(hitVC)) {
-                BXLog(@"v47: sheet closed by gesture - no video-page pop");
+                BXLog(@"v48: sheet closed by gesture - no video-page pop");
             } else {
-                BXLog(@"v47: sheet close unavailable - deliberately no back");
+                BXLog(@"v48: sheet close unavailable - deliberately no back");
             }
             return;
         }
@@ -1032,7 +1072,7 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeGlobal && BXIsBilibiliApp()) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
-                    BXLog(@"v47: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
+                    BXLog(@"v48: bili leaf=%@ sheet=%d", leaf ?: @"?", sheet);
                     if (sheet) {
                         BOOL atStart = BXBiliSheetPagerAtStart(view, p);
                         if (!atStart) {
@@ -1042,12 +1082,12 @@ static Class BXDelegateClass(void) {
                              * pop. The NEXT swipe (already at page 1) is ours. */
                             objc_setAssociatedObject(g, &kBXBiliSheetKey, nil,
                                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v47: bili sheet pager not at start - app pages, skip our pan");
+                            BXLog(@"v48: bili sheet pager not at start - app pages, skip our pan");
                             return NO;
                         }
                         objc_setAssociatedObject(g, &kBXBiliSheetKey, @(YES),
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        BXLog(@"v47: bili sheet tagged atStart=1 - pan will close sheet only");
+                        BXLog(@"v48: bili sheet tagged atStart=1 - pan will close sheet only");
                     } else {
                         /* Video page (STPlayerController) or anything else:
                          * never inherit a tag from a previous sheet gesture. */
@@ -1539,7 +1579,7 @@ __attribute__((constructor)) static void BXInit(void) {
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         BXAddActionMethod();
-        BXLog(@"init v47.0.0 bundle=%@", bid ?: @"?");
+        BXLog(@"init v48.0.0 bundle=%@", bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* Only the Settings process needs the app-list editor hook. Retry a
