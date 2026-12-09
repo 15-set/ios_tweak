@@ -26,6 +26,7 @@
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <dlfcn.h>
 
 static NSString *const kBXALDomain = @"com.colorblack.bottomx";
 static const char kBXALQueryKey    = 'q';
@@ -56,6 +57,91 @@ static void BXALLog(NSString *msg) {
             [fh closeFile];
         }
     } @catch (NSException *e) { /* ignore */ }
+}
+
+/* ---------- v66: export OUR gesture log under the plugin's own name --------
+ * The stock Bottom-xPrefs `exportDiagnosticLogs:` exports
+ * /var/mobile/Library/Logs/Bottom-x/Bottom-x.log - ROUTE_TRACE lines from a
+ * different subsystem. That is why the user's shared log contained no
+ * v65/v66 markers. This action merges our swipeback log candidates and shares
+ * them as "全局返回.log". */
+static NSArray *BXALSharedLogPaths(void) {
+    return @[
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+        @"/var/jb/var/mobile/Media/BXEdgeSwipeBack.log",
+        @"/var/mobile/Media/BXEdgeSwipeBack.log",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/BXEdgeSwipeBack.log"]
+    ];
+}
+
+static void BXALExportSwipeLog(id me) {
+    @try {
+        NSMutableData *merged = [NSMutableData data];
+        for (NSString *path in BXALSharedLogPaths()) {
+            NSData *d = [NSData dataWithContentsOfFile:path];
+            if (!d.length) continue;
+            NSString *head = [NSString stringWithFormat:@"\n===== %@ =====\n", path];
+            [merged appendData:[head dataUsingEncoding:NSUTF8StringEncoding]];
+            [merged appendData:d];
+            NSUInteger len = [merged length];
+            const unsigned char *bytes = [merged bytes];
+            if (len && bytes && bytes[len - 1] != '\n')
+                [merged appendData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        }
+        if (!merged.length) {
+            NSString *hint = @"(no gesture log yet - turn on 记录调试日志 and reproduce once)\n";
+            merged = [[hint dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        }
+        NSString *name = @"\u5168\u5c40\u8fd4\u56de.log";  /* 全局返回.log */
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+        if (![merged writeToFile:tmp atomically:YES]) {
+            BXALLog(@"v66: export write failed");
+            return;
+        }
+        NSURL *url = [NSURL fileURLWithPath:tmp];
+        UIActivityViewController *vc =
+            [[UIActivityViewController alloc] initWithActivityItems:@[url]
+                                                applicationActivities:nil];
+        UIViewController *presenter =
+            [me isKindOfClass:[UIViewController class]] ? (UIViewController *)me : nil;
+        if (!presenter) {
+            UIWindow *key = [[UIApplication sharedApplication] keyWindow];
+            presenter = [key rootViewController];
+        }
+        if (!presenter) {
+            BXALLog(@"v66: export has no presenter");
+            return;
+        }
+        if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad) {
+            vc.popoverPresentationController.sourceView = presenter.view;
+            vc.popoverPresentationController.sourceRect =
+                CGRectMake(presenter.view.bounds.size.width / 2,
+                           presenter.view.bounds.size.height - 60, 1, 1);
+        }
+        [presenter presentViewController:vc animated:YES completion:nil];
+        BXALLog(@"v66: exported gesture log as 全局返回.log (%lu bytes)",
+                (unsigned long)merged.length);
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v66: export error %@", [e reason] ?: @"?"]);
+    }
+}
+
+static void BXALInstallExportAction(void) {
+    Class root = objc_getClass("BottomxRootListController");
+    if (!root) {
+        BXALLog(@"v66: BottomxRootListController not ready for export action");
+        return;
+    }
+    SEL sel = sel_registerName("bxExportSwipeLog:");
+    if (class_getInstanceMethod(root, sel)) return;
+    IMP imp = imp_implementationWithBlock(^void(id me, id sp) {
+        BXALExportSwipeLog(me);
+    });
+    class_addMethod(root, sel, imp, "v@:@");
+    BXALLog(@"v66: bxExportSwipeLog: installed");
 }
 
 /* ---------- preference domain ---------- */
@@ -796,30 +882,36 @@ static void BXALFallbackSetBlock(id me, NSString *bid, BOOL on) {
     @catch (NSException *e) { /* ignore */ }
 }
 
-/* Safety valve: AltList.framework itself is the dependency. If it is
- * installed we MUST NOT register a class with the same name - the framework
- * registers ATLApplicationListMultiSelectionController when leftPanPrefs.bundle
- * loads, and a duplicate registration would break it. The fallback is only
- * for devices where the framework is genuinely absent. */
-static BOOL BXALAltListFrameworkPresent(void) {
-    NSArray *paths = @[
-        @"/var/jb/Library/Frameworks/AltList.framework/AltList",
-        @"/private/var/jb/Library/Frameworks/AltList.framework/AltList",
-        @"/Library/Frameworks/AltList.framework/AltList",
-        @"/usr/lib/AltList.framework/AltList",
-    ];
-    for (NSString *p in paths)
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) return YES;
-    return NO;
+/* v66: load AltList.framework ourselves instead of shipping leftPan's
+ * PreferenceLoader entry. The old entry made a "左滑返回" row appear in the
+ * Settings plugin list even after the standalone package was uninstalled.
+ * dlopen registers ATLApplicationListMultiSelectionController without any
+ * visible entry; the same-name fallback below is used only if the framework
+ * is genuinely missing or fails to load. */
+static void BXALForceLoadAltListFramework(void) {
+    static BOOL tried = NO;
+    if (tried) return;
+    tried = YES;
+    const char *paths[] = {
+        "/var/jb/Library/Frameworks/AltList.framework/AltList",
+        "/private/var/jb/Library/Frameworks/AltList.framework/AltList",
+        "/Library/Frameworks/AltList.framework/AltList",
+        "/usr/lib/AltList.framework/AltList",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        void *h = dlopen(paths[i], RTLD_LAZY | RTLD_LOCAL);
+        if (h) {
+            BXALLog([NSString stringWithFormat:@"v66: dlopen AltList OK %s", paths[i]]);
+            return;
+        }
+    }
+    BXALLog(@"v66: AltList framework not loadable - fallback list will be used");
 }
 
 void BXALEnsureATLClass(void) {
+    BXALForceLoadAltListFramework();
     if (objc_getClass("ATLApplicationListMultiSelectionController")) {
         BXALLog(@"v65.8: real ATL class present - using native AltList lists");
-        return;
-    }
-    if (BXALAltListFrameworkPresent()) {
-        BXALLog(@"v65.8: AltList framework installed - waiting for native class");
         return;
     }
     Class ps = objc_getClass("PSListController");
