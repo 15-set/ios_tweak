@@ -120,24 +120,6 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
     [ctrl performSelector:@selector(reloadSpecifiers)];
 }
 
-/* v65: add/remove one bundle id to a named blocking set. */
-static void BXALToggleBlockSet(id ctrl, NSString *bid, NSString *key) {
-    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (bid.length == 0 || key.length == 0) return;
-    NSMutableArray *ids = [BXALReadIDs(key) mutableCopy];
-    if ([ids containsObject:bid]) {
-        [ids removeObject:bid];
-        BXALLog([NSString stringWithFormat:@"block OFF %@ in %@", bid, key]);
-    } else {
-        [ids addObject:bid];
-        BXALLog([NSString stringWithFormat:@"block ON %@ in %@", bid, key]);
-    }
-    NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
-    BXALSavePrefs(d);
-    [ctrl performSelector:@selector(reloadSpecifiers)];
-}
-
 /* v65: set a block switch to an explicit BOOL (used by PSSwitchCell setter). */
 static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
     bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
