@@ -131,6 +131,18 @@ static NSArray *BXALReadIDs(NSString *key) {
         for (id bid in BXALThirdPartyBlockedIDs())
             if (![out containsObject:bid]) [out addObject:bid];
     }
+    /* v65.6: the right-edge list must reflect leftPan's OWN blacklist too,
+     * otherwise a block made in leftPan's settings looks OFF in our list. */
+    if ([key isEqualToString:kBXALEdgeBlockKey]) {
+        NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
+                            persistentDomainForName:@"com.25mao.leftPanPrefs"];
+        id sel = lp[@"selectedApplications"];
+        if ([sel isKindOfClass:[NSArray class]]) {
+            for (id bid in (NSArray *)sel) if (![out containsObject:bid]) [out addObject:bid];
+        } else if ([sel isKindOfClass:[NSSet class]]) {
+            for (id bid in (NSSet *)sel) if (![out containsObject:bid]) [out addObject:bid];
+        }
+    }
     [out sortUsingSelector:@selector(compare:)];
     return out;
 }
@@ -521,4 +533,153 @@ void BXALInstallAppListHook(void) {
     }
 
     BXALLog(@"[BXAppList] v37 path-A ready");
+}
+
+/* ================= v65.6: fully self-contained app list controllers =========
+ * WHY: 0.5.4/0.5.5 pointed both lists at AltList's
+ * ATLApplicationListMultiSelectionController. AltList is an EXTERNAL package;
+ * when it is not installed that class does not exist, so both pages push an
+ * empty/nil controller -> the user sees no apps at all. The older built-in
+ * BottomxAppListController depends on classes that were removed earlier and
+ * also renders empty. Neither can be trusted.
+ *
+ * FIX: register OUR OWN PSListController subclasses at runtime. They enumerate
+ * installed apps with LSApplicationWorkspace (already proven: 269 apps) and
+ * render real PSSwitchCell rows using the same get/set methods below. No
+ * dependency on AltList, no dependency on any preference-bundle controller.
+ * Each list binds one block key via an associated object set in -init.
+ */
+static const char kBXALSelfKeyKey  = 'k';
+static const char kBXALSelfTagKey  = 'g';
+
+static NSString *BXALSelfKey(id me) {
+    NSString *k = objc_getAssociatedObject(me, &kBXALSelfKeyKey);
+    return [k isKindOfClass:[NSString class]] ? k : kBXALGlobalBlockKey;
+}
+
+static NSArray *BXALSelfSpecifiers(id me) {
+    NSString *key = BXALSelfKey(me);
+    NSString *tag = objc_getAssociatedObject(me, &kBXALSelfTagKey) ?: @"";
+    NSString *query = objc_getAssociatedObject(me, &kBXALQueryKey) ?: @"";
+    NSString *q = [query lowercaseString];
+    NSArray *ids = BXALReadIDs(key);
+    NSArray *apps = BXALInstalledApps();
+    NSMutableArray *specs = [NSMutableArray array];
+
+    NSString *hint = [key isEqualToString:kBXALGlobalBlockKey]
+        ? @"打开=关闭该 App 的全局返回（非系统走本插件，系统走 PanCake）；系统原生侧滑不受影响。"
+        : @"打开=关闭该 App 的右侧边缘左滑返回（直接写入左滑返回插件黑名单）。";
+    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用"];
+    [group setProperty:hint forKey:@"footerText"];
+    [specs addObject:group];
+
+    NSUInteger shown = 0;
+    for (NSDictionary *app in apps) {
+        NSString *bid = app[@"id"];
+        NSString *name = app[@"name"];
+        if (q.length > 0 &&
+            ![[name lowercaseString] containsString:q] &&
+            ![[bid lowercaseString] containsString:q]) continue;
+        BOOL on = [ids containsObject:bid];
+        NSString *label = [NSString stringWithFormat:@"%@%@  ·  %@",
+                           on ? @"\u2713 " : @"", name, bid];
+        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+                                                         target:me
+                                                            set:@selector(bxSelfSet:forSpecifier:)
+                                                            get:@selector(bxSelfGet:)
+                                                         detail:nil
+                                                           cell:PSSwitchCell
+                                                           edit:nil];
+        [row setProperty:bid forKey:@"bxBundleId"];
+        [specs addObject:row];
+        shown++;
+    }
+    BXALLog([NSString stringWithFormat:@"self-list tag=%@ key=%@ shown=%lu/%lu",
+             tag, key, (unsigned long)shown, (unsigned long)apps.count]);
+    return specs;
+}
+
+static void BXALRegisterSelfController(Class cls, NSString *key, NSString *tag) {
+    if (!cls) return;
+    if (objc_getAssociatedObject((id)cls, &kBXALPatchedKey)) return;
+    NSString *capturedKey = [key copy];
+    NSString *capturedTag = [tag copy];
+
+    /* inject the per-instance key in init so both subclasses share the code */
+    IMP initIMP = imp_implementationWithBlock(^id(id me) {
+        objc_setAssociatedObject(me, &kBXALSelfKeyKey, capturedKey,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(me, &kBXALSelfTagKey, capturedTag,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return me;
+    });
+    class_addMethod(cls, sel_registerName("bxSelfInit"), initIMP, "@@:");
+
+    Method initM = class_getInstanceMethod(cls, @selector(init));
+    if (initM) {
+        IMP origInit = method_getImplementation(initM);
+        IMP both = imp_implementationWithBlock(^id(id me) {
+            id r = ((id (*)(id, SEL))origInit)(me, @selector(init));
+            objc_setAssociatedObject(r, &kBXALSelfKeyKey, capturedKey,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(r, &kBXALSelfTagKey, capturedTag,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return r;
+        });
+        method_setImplementation(initM, both);
+    }
+
+    IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
+        return BXALSelfSpecifiers(me);
+    });
+    class_addMethod(cls, @selector(specifiers), specIMP, "@@:");
+
+    IMP getIMP = imp_implementationWithBlock(^NSNumber *(id me, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        return @([BXALReadIDs(BXALSelfKey(me)) containsObject:bid]);
+    });
+    class_addMethod(cls, sel_registerName("bxSelfGet:"), getIMP, "@@:@");
+
+    IMP setIMP = imp_implementationWithBlock(^void(id me, NSNumber *val, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+        BXALSetBlock(me, bid, BXALSelfKey(me), [val boolValue]);
+        @try { [me performSelector:@selector(reloadSpecifiers)]; }
+        @catch (NSException *e) { /* ignore */ }
+    });
+    class_addMethod(cls, sel_registerName("bxSelfSet:forSpecifier:"), setIMP, "v@:@@");
+
+    IMP searchIMP = imp_implementationWithBlock(^void(id me, UISearchController *sc) {
+        NSString *t = sc.searchBar.text ?: @"";
+        objc_setAssociatedObject(me, &kBXALQueryKey, t,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { [me performSelector:@selector(reloadSpecifiers)]; }
+        @catch (NSException *e) { /* ignore */ }
+    });
+    class_addMethod(cls, @selector(updateSearchResultsForSearchController:),
+                    searchIMP, "v@:@");
+
+    objc_setAssociatedObject((id)cls, &kBXALPatchedKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BXALLog([NSString stringWithFormat:@"v65.6: self controller %@ key=%@ ready",
+             NSStringFromClass(cls), key]);
+}
+
+/* Called from the Preferences process. Registers two concrete subclasses of
+ * PSListController - the class the settings app instantiates for a PSLinkCell
+ * detail. Uses dynamic lookup so Preferences.framework need not be linked. */
+void BXALRegisterSelfControllers(void) {
+    Class ps = objc_getClass("PSListController");
+    if (!ps) { BXALLog(@"v65.6: PSListController not loaded yet"); return; }
+    Class globalCls = objc_getClass("BXKingGlobalAppListController");
+    if (!globalCls) {
+        globalCls = objc_allocateClassPair(ps, "BXKingGlobalAppListController", 0);
+        if (globalCls) objc_registerClassPair(globalCls);
+    }
+    BXALRegisterSelfController(globalCls, kBXALGlobalBlockKey, @"global");
+    Class edgeCls = objc_getClass("BXKingEdgeAppListController");
+    if (!edgeCls) {
+        edgeCls = objc_allocateClassPair(ps, "BXKingEdgeAppListController", 0);
+        if (edgeCls) objc_registerClassPair(edgeCls);
+    }
+    BXALRegisterSelfController(edgeCls, kBXALEdgeBlockKey, @"edge");
 }
