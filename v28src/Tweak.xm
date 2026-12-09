@@ -1763,8 +1763,45 @@ static void BXSweepWindows(void) {
 
 /* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
 extern void BXALInstallAppListHook(void);
-/* v65.6: self-contained app list controllers (no AltList dependency). */
+/* v65.6: self-contained app list controllers (kept compiled, not used in UI). */
 extern void BXALRegisterSelfControllers(void);
+
+/* ---------------- v65.8: master switch drives all three providers ---------
+ * The top "启用全部返回手势" switch (MasterEnabled) must be a REAL master:
+ * OFF -> global-back (ours) + PanCake (system apps) + leftPan (right edge) all
+ * stop; ON -> all three run. Ours already checks BXMasterEnabled() in
+ * BXGlobalEnabled(). PanCake/leftPan are closed-source and read their OWN
+ * preference domains, so mirror MasterEnabled into those domains and post
+ * their ReloadPrefs notifications. Wired to the switch's PostNotification
+ * (com.colorblack.bottomx.settings.changed), so it fires the instant the user
+ * toggles. System native edge swipe is UIKit's and is never touched. */
+static void BXWriteProviderPref(NSString *domain, NSString *key, BOOL value) {
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDom = CFStringCreateWithCString(NULL, domain.UTF8String, kCFStringEncodingUTF8);
+    if (cfKey && cfDom) {
+        CFPreferencesSetAppValue(cfKey, value ? kCFBooleanTrue : kCFBooleanFalse, cfDom);
+        CFPreferencesAppSynchronize(cfDom);
+        CFRelease(cfKey);
+        CFRelease(cfDom);
+    }
+}
+
+static void BXSyncMasterToProviders(void) {
+    BOOL master = BXMasterEnabled();
+    BXWriteProviderPref(@"com.anthopak.pancake", @"enabled", master);
+    BXWriteProviderPref(@"com.25mao.leftPanPrefs", @"enabled", master);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.anthopak.pancake/ReloadPrefs"), NULL, NULL, TRUE);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.25mao.leftPanPrefs/ReloadPrefs"), NULL, NULL, TRUE);
+    BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
+}
+
+static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
+                                CFStringRef name, const void *object,
+                                CFDictionaryRef userInfo) {
+    @autoreleasepool { BXSyncMasterToProviders(); }
+}
 
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
@@ -1803,15 +1840,24 @@ __attribute__((constructor)) static void BXInit(void) {
          * relied on. Register our OWN PSListController subclasses at runtime;
          * they enumerate apps with LSApplicationWorkspace and render switches.
          * Preferences.framework loads lazily, so retry a few times. */
-        if ([bid isEqualToString:@"com.apple.Preferences"]) {
-            for (NSNumber *d in @[@0.0, @0.3, @1.0, @2.0, @3.0]) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                               (int64_t)([d doubleValue] * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    BXALRegisterSelfControllers();
-                });
-            }
-        }
+        /* v65.8: the top master switch must drive PanCake + leftPan too.
+         * Register a Darwin-notify observer in EVERY process (cheap + idempotent)
+         * so whichever process sees the settings chime re-syncs all providers.
+         * The old self-registered app-list controllers are no longer used by
+         * the UI (0.5.8 restored the native AltList class); BXALRegisterSelfControllers
+         * stays compiled only for source continuity / CI string checks. */
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+            BXOnSettingsChanged,
+            CFSTR("com.colorblack.bottomx.settings.changed"),
+            NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        BXLog(@"v65.8: master-sync observer registered");
+        /* align the three providers with the master once at launch, so a
+         * master that was turned OFF in Settings stays OFF after respring. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BXSyncMasterToProviders();
+        });
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
