@@ -23,6 +23,7 @@
  */
 
 #import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
 #import <Preferences/PSSpecifier.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
