@@ -107,6 +107,7 @@ jobs:
             "bxExportSwipeLog:" \
             "v70: app list kept=%lu hidden-components-dropped=%lu" \
             "v69: battery-safe logging + throttled gate loaded" \
+            "v71: cached prefs + verbose-only hot logs loaded" \
             "v67: gate third-party=" "v67: gate pass master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
             "v67: global block wrote PanCake blacklistedApps" \
