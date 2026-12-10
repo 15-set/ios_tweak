@@ -1,0 +1,120 @@
+name: build-hzui-v1
+
+on:
+  push:
+    branches: [hzui-v1]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: hzsrc
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+
+      - name: 安装依赖
+        run: |
+          set -e
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_ANALYTICS=1
+          for tool in ldid xz dpkg-deb; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              case "$tool" in
+                dpkg-deb) brew install dpkg >/dev/null 2>&1 || true ;;
+                *) brew install "$tool" >/dev/null 2>&1 || true ;;
+              esac
+            fi
+          done
+          if ! command -v ldid >/dev/null 2>&1; then
+            for d in /usr/local/Cellar/ldid/*/bin/ldid /opt/homebrew/Cellar/ldid/*/bin/ldid; do
+              if [ -x "$d" ]; then ln -sf "$d" /usr/local/bin/ldid; break; fi
+            done
+          fi
+          command -v ldid || { echo "FATAL: ldid 不可用"; exit 1; }
+
+      - name: 安装 theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          unset THEOS_PACKAGE_SCHEME
+          make clean
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包并校验 dylib
+        run: |
+          set -e
+          LIPO=$(xcrun -f lipo)
+          unset THEOS_PACKAGE_SCHEME
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'HZUIEnhance.dylib' | head -1)
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/HZUIEnhance.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/HZUIEnhance.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/HZUIEnhance.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/HZUIEnhance.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          install_name_tool -id '@rpath/HZUIEnhance.dylib' "$RUNNER_TEMP/HZUIEnhance.dylib"
+          ldid -S "$RUNNER_TEMP/HZUIEnhance.dylib"
+
+          echo "=== 必须存在的字符串 ==="
+          for s in \
+            "HZUIEnhance ctor (v3.3.5)" \
+            "%init done - hooked hello120hzPreRootListController" \
+            "hello120hzPreRootListController" \
+            "specifiers hook fired" \
+            "removed promo cell:" \
+            "specifiers: kept=" \
+            "exported report" \
+            "bxHZExportReport:" \
+            "hzCap" "com.king.hz100" "cn.zqbb.fix120hz" \
+            "UIActivityViewController" "Hello120Hz" \
+            "UIApplicationDidBecomeActiveNotification"; do
+            grep -Fq "$s" "$RUNNER_TEMP/HZUIEnhance.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/HZUIEnhance.dylib" "$RUNNER_TEMP/art/HZUIEnhance.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add HZUIEnhance.dylib
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build HZUIEnhance dylib v3.3.5"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-hzui-v1
+          echo "已上传 HZUIEnhance.dylib"

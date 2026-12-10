@@ -1,0 +1,9 @@
+Package: com.king.hzuienhance
+Name: HZUIEnhance
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Maintainer: WorkBuddy
+Author: WorkBuddy
+Section: Tweaks
+Depends: mobilesubstrate | ellekit, firmware (>= 15.0)
+Description: Settings-page cleanup + diagnostic export for Hello 120Hz.
