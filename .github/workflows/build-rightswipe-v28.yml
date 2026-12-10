@@ -127,7 +127,7 @@ jobs:
             "v74: respring button attached to live controller" \
             "v74: live-page respring button scan done" \
             "v75: respring executing" \
-            "v75: SBSRelaunchAction sent (RestartRenderServer)" \
+            "v81: SBSRelaunchAction RestartRenderServer sent" \
             "v75: active-page respring recheck installed" \
             "v81: respring begin (unbuffered logger live)" \
             "v81: FBSystemService class found" \
