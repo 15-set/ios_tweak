@@ -127,12 +127,12 @@ jobs:
             "v74: respring button attached to live controller" \
             "v74: live-page respring button scan done" \
             "v75: respring executing" \
-            "v81: SBSRelaunchAction RestartRenderServer sent" \
             "v75: active-page respring recheck installed" \
             "v81: respring begin (unbuffered logger live)" \
-            "v81: FBSystemService class found" \
-            "v81: killall -9 SpringBoard spawned" \
-            "v81: killing self (Preferences) for cold start" \
+            "v82: killall -9 SpringBoard spawned FIRST" \
+            "v82: SBSRelaunchAction RestartRenderServer sent" \
+            "v82: killing self (Preferences) for cold start" \
+            "v82: global block wrote PanCake blacklistedApps (%lu apps): %@" \
             "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
             "v79: respring+export actions rechecked from specifiers" \
             "v79: viewWillAppear recheck installed" \
@@ -142,7 +142,7 @@ jobs:
             "v76: provider gate active" \
             "v77: provider prefs synced (one-way) master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
-            "v67: global block wrote PanCake blacklistedApps" \
+            "v82: global block wrote PanCake blacklistedApps (%lu apps): %@" \
             "v67: wrote plist" \
             "com.anthopak.pancake.registerPrefs" \
             "handleNavigationTransition:" \

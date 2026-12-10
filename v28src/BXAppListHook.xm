@@ -250,62 +250,23 @@ static void BXALDoRespring(void) {
         if (dlopen(fw[i], RTLD_LAZY)) BXALRespringLog("v81: dlopen ok");
     }
 
-    /* step 1: FBSystemService exitAndRelaunch:YES - real black-screen respring. */
-    @try {
-        Class fb = objc_getClass("FBSystemService");
-        BXALRespringLog(fb ? "v81: FBSystemService class found" : "v81: FBSystemService class NIL");
-        if (fb) {
-            SEL sharedSel = sel_registerName("sharedInstance");
-            id svc = ((id (*)(id, SEL))objc_msgSend)((id)fb, sharedSel);
-            SEL ex = sel_registerName("exitAndRelaunch:");
-            BXALRespringLog(svc ? "v81: FBSystemService sharedInstance ok" : "v81: FBSystemService svc NIL");
-            if (svc && [svc respondsToSelector:ex]) {
-                BXALRespringLog("v81: calling exitAndRelaunch:YES");
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(svc, ex, YES);
-                BXALRespringLog("v81: exitAndRelaunch dispatched");
-            } else {
-                BXALRespringLog("v81: exitAndRelaunch: selector NOT responded");
-            }
-        }
-    } @catch (NSException *e) {
-        BXALRespringLog("v81: FBSystemService path threw exception");
-    }
-
-    /* step 2: SBSRelaunchAction RestartRenderServer (soft fallback). */
-    @try {
-        Class actionCls = objc_getClass("SBSRelaunchAction");
-        Class svcCls = objc_getClass("FBSSystemService");
-        BXALRespringLog(actionCls ? "v81: SBSRelaunchAction class found" : "v81: SBSRelaunchAction class NIL");
-        BXALRespringLog(svcCls ? "v81: FBSSystemService class found" : "v81: FBSSystemService class NIL");
-        SEL mkSel = sel_registerName("actionWithReason:options:targetURL:");
-        SEL sharedSel = sel_registerName("sharedService");
-        SEL sendSel = sel_registerName("sendActions:withResult:");
-        if (actionCls && svcCls &&
-            [actionCls respondsToSelector:mkSel] &&
-            [svcCls respondsToSelector:sharedSel]) {
-            id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, sharedSel);
-            id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
-                actionCls, mkSel, @"RestartRenderServer", (NSUInteger)0, nil);
-            if (svc && action && [svc respondsToSelector:sendSel]) {
-                NSSet *actions = [NSSet setWithObject:action];
-                ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sendSel, actions, nil);
-                BXALRespringLog("v81: SBSRelaunchAction RestartRenderServer sent");
-            } else {
-                BXALRespringLog("v81: SBSRelaunchAction build failed");
-            }
-        }
-    } @catch (NSException *e) {
-        BXALRespringLog("v81: SBSRelaunchAction path threw exception");
-    }
-
-    /* step 3: killall -9 SpringBoard (launchd relaunches it). RootHide paths. */
+    /* v82: THE RootHide hang fix. 全局返回(12).log stopped right after
+     * "v81: FBSystemService class found" - the very next line (sharedInstance)
+     * never printed, so [fb sharedInstance] HANGS/CRASHES inside the sandboxed
+     * Preferences process on RootHide. Because it was step 1 (before killall),
+     * the hang blocked SBSRelaunchAction, killall AND kill-self: no respring.
+     * Fix: NEVER call sharedInstance here. Use the two paths that do not need
+     * it - killall -9 SpringBoard (real relaunch by launchd) and
+     * SBSRelaunchAction - BEFORE anything else, each in its own @try so one
+     * hanging call cannot block the rest. */
+    /* step 1 (v82): killall -9 SpringBoard FIRST - the reliable RootHide path. */
     @try {
         const char *args[] = { "killall", "-9", "SpringBoard", NULL };
         pid_t pid = -1;
         const char *paths[] = {
             "/var/jb/usr/bin/killall", "/var/jb/bin/killall",
             "/usr/bin/killall", "/bin/killall",
-            "/var/jb/usr/bin/killall", NULL
+            "/private/var/jb/usr/bin/killall", NULL
         };
         BOOL spawned = NO;
         for (int i = 0; paths[i]; i++) {
@@ -313,18 +274,44 @@ static void BXALDoRespring(void) {
                 if (posix_spawn(&pid, paths[i], NULL, NULL,
                                 (char *const *)args, environ) == 0) {
                     spawned = YES;
-                    BXALRespringLog("v81: killall -9 SpringBoard spawned");
+                    BXALRespringLog("v82: killall -9 SpringBoard spawned FIRST");
                     break;
                 }
             }
         }
-        if (!spawned) BXALRespringLog("v81: killall -9 SpringBoard NOT spawned (no path/permission)");
+        if (!spawned) BXALRespringLog("v82: killall -9 SpringBoard NOT spawned");
     } @catch (NSException *e) {
-        BXALRespringLog("v81: killall path threw exception");
+        BXALRespringLog("v82: killall path threw exception");
     }
 
-    /* step 4: SIGKILL ourselves so Settings re-injects cold on next open. */
-    BXALRespringLog("v81: killing self (Preferences) for cold start");
+    /* step 2 (v82): SBSRelaunchAction via FBSSystemService. Same class of
+     * private singleton as FBSystemService - on RootHide `sharedService` can
+     * hang too. It runs AFTER killall, so if killall worked SpringBoard is
+     * already dying and this is only a redundant fallback. Keep it isolated. */
+    @try {
+        Class actionCls = objc_getClass("SBSRelaunchAction");
+        Class svcCls = objc_getClass("FBSSystemService");
+        BXALRespringLog(actionCls ? "v82: SBSRelaunchAction class found" : "v82: SBSRelaunchAction class NIL");
+        SEL mkSel = sel_registerName("actionWithReason:options:targetURL:");
+        SEL sharedSel = sel_registerName("sharedService");
+        SEL sendSel = sel_registerName("sendActions:withResult:");
+        if (actionCls && svcCls && [svcCls respondsToSelector:sharedSel]) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, sharedSel);
+            id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
+                actionCls, mkSel, @"RestartRenderServer", (NSUInteger)0, nil);
+            if (svc && action && [svc respondsToSelector:sendSel]) {
+                NSSet *actions = [NSSet setWithObject:action];
+                ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sendSel, actions, nil);
+                BXALRespringLog("v82: SBSRelaunchAction RestartRenderServer sent");
+            }
+        }
+    } @catch (NSException *e) {
+        BXALRespringLog("v82: SBSRelaunchAction path threw exception");
+    }
+
+    /* step 3 (v82): SIGKILL ourselves so Settings re-injects cold. Moved ahead
+     * of any further private-API call so a hang cannot prevent the cold start. */
+    BXALRespringLog("v82: killing self (Preferences) for cold start");
     kill(getpid(), SIGKILL);
 }
 
@@ -530,9 +517,37 @@ void BXALInstallRespringButton(void) {
 }
 
 /* ---------- preference domain ---------- */
+/* v82: LIVE read of an entire preference domain. `persistentDomainForName` is
+ * a process-local cached snapshot fixed at first use; a cross-process write
+ * (native AltList in Preferences, or another app's settings page) is invisible
+ * to it. v80 fixed the RUNTIME reader in Tweak.xm, but the SETTINGS writer here
+ * still used the stale API: toggling a block read the stale domain, wrote one
+ * key, then setPersistentDomain pushed the WHOLE stale snapshot back - silently
+ * reverting the list. 全局返回(12).log is the proof: momo toggled -> 11 ids,
+ * then a stale read wrote it back to 10 and momo was never blocked. Fix by
+ * reading every domain live via cfprefsd, exactly like v80's runtime side. */
+static NSMutableDictionary *BXALLiveDomain(NSString *domain) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    if (!domain.length) return out;
+    CFStringRef cfDom = CFStringCreateWithCString(NULL, domain.UTF8String,
+                                                  kCFStringEncodingUTF8);
+    if (!cfDom) return out;
+    CFArrayRef keys = CFPreferencesCopyKeyList(cfDom, kCFPreferencesCurrentUser,
+                                               kCFPreferencesAnyHost);
+    if (keys) {
+        for (id k in (__bridge NSArray *)keys) {
+            if (![k isKindOfClass:[NSString class]]) continue;
+            CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)k, cfDom);
+            if (v) { [out setObject:(__bridge id)v forKey:k]; CFRelease(v); }
+        }
+        CFRelease(keys);
+    }
+    CFRelease(cfDom);
+    return out;
+}
+
 static NSMutableDictionary *BXALPrefs(void) {
-    NSDictionary *d = [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXALDomain];
-    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
+    return BXALLiveDomain(kBXALDomain);
 }
 
 static void BXALSavePrefs(NSMutableDictionary *d) {
@@ -576,11 +591,11 @@ static NSString *BXALKeyForController(id ctrl) {
 static NSArray *BXALThirdPartyBlockedIDs(void) {
     NSMutableArray *out = [NSMutableArray array];
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSDictionary *pc = [ud persistentDomainForName:@"com.anthopak.pancake"];
+    NSDictionary *pc = BXALLiveDomain(@"com.anthopak.pancake");
     id a = pc[@"blacklistedApps"];
     if ([a isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)a];
     else if ([a isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)a allObjects]];
-    NSDictionary *lp = [ud persistentDomainForName:@"com.25mao.leftPanPrefs"];
+    NSDictionary *lp = BXALLiveDomain(@"com.25mao.leftPanPrefs");
     /* leftPan filterMode 0 == blacklist; 1 == whitelist. Only merge ids when
      * it is in blacklist mode (the default, and what our edge switch writes). */
     id fm = lp[@"filterMode"];
@@ -605,8 +620,7 @@ static NSArray *BXALReadIDs(NSString *key) {
     /* v65.6: the right-edge list must reflect leftPan's OWN blacklist too,
      * otherwise a block made in leftPan's settings looks OFF in our list. */
     if ([key isEqualToString:kBXALEdgeBlockKey]) {
-        NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
-                            persistentDomainForName:@"com.25mao.leftPanPrefs"];
+        NSDictionary *lp = BXALLiveDomain(@"com.25mao.leftPanPrefs");
         id sel = lp[@"selectedApplications"];
         if ([sel isKindOfClass:[NSArray class]]) {
             for (id bid in (NSArray *)sel) if (![out containsObject:bid]) [out addObject:bid];
@@ -660,9 +674,7 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
     if ([key isEqualToString:kBXALEdgeBlockKey]) {
         @try {
             NSString *lpDomain = @"com.25mao.leftPanPrefs";
-            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-            NSMutableDictionary *lp = [[ud persistentDomainForName:lpDomain] mutableCopy];
-            if (!lp) lp = [NSMutableDictionary dictionary];
+            NSMutableDictionary *lp = BXALLiveDomain(lpDomain);
             NSMutableArray *sel = [lp[@"selectedApplications"] isKindOfClass:[NSArray class]]
                                    ? [lp[@"selectedApplications"] mutableCopy]
                                    : [NSMutableArray array];
@@ -1270,14 +1282,14 @@ static NSArray *BXALFallbackReadIDs(id me) {
     NSString *key = nil;
     NSString *domain = BXALFallbackDomainAndKey(me, &key);
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSDictionary *d = [ud persistentDomainForName:domain] ?: @{};
+    NSDictionary *d = BXALLiveDomain(domain);
     NSMutableArray *out = [NSMutableArray array];
     id raw = d[key];
     if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
     else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
     /* leftPan's list inherits our old EdgeBlockedApps entries from 0.5.x. */
     if ([domain isEqualToString:@"com.25mao.leftPanPrefs"]) {
-        NSDictionary *bx = [ud persistentDomainForName:kBXALDomain] ?: @{};
+        NSDictionary *bx = BXALLiveDomain(kBXALDomain);
         id legacy = bx[kBXALEdgeBlockKey];
         if ([legacy isKindOfClass:[NSArray class]]) {
             for (id bid in (NSArray *)legacy) if (![out containsObject:bid]) [out addObject:bid];
@@ -1322,8 +1334,7 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
          * NSUserDefaults domain for the settings UI, plus our own mirror key
          * for the in-process runtime gate. */
         @try {
-            NSMutableDictionary *lp = [[ud persistentDomainForName:domain] mutableCopy];
-            if (!lp) lp = [NSMutableDictionary dictionary];
+            NSMutableDictionary *lp = BXALLiveDomain(domain);
             lp[key] = ids;
             lp[@"filterMode"] = @0;   /* 0 = blacklist; 1 + empty = blocks all */
             lp[@"enabled"] = @YES;
@@ -1356,8 +1367,7 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
     BXALSavePrefs(bx);
     @try {
         NSString *pcDomain = @"com.anthopak.pancake";
-        NSMutableDictionary *pc = [[ud persistentDomainForName:pcDomain] mutableCopy];
-        if (!pc) pc = [NSMutableDictionary dictionary];
+        NSMutableDictionary *pc = BXALLiveDomain(pcDomain);
         pc[@"blacklistedApps"] = ids;
         [ud setPersistentDomain:pc forName:pcDomain];
         [ud synchronize];
@@ -1374,8 +1384,10 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
                         @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
             }
         } @catch (NSException *e) { /* ignore */ }
-        BXALLog([NSString stringWithFormat:@"v67: global block wrote PanCake blacklistedApps (%lu apps)",
-                 (unsigned long)ids.count]);
+        /* v82: log the actual ids so a field log can confirm a specific app
+         * (e.g. com.cloud.timber / 陌陌) really made it into the list. */
+        BXALLog([NSString stringWithFormat:@"v82: global block wrote PanCake blacklistedApps (%lu apps): %@",
+                 (unsigned long)ids.count, [ids componentsJoinedByString:@","]]);
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"v67: PanCake blacklist write error %@",
                  [e reason] ?: @"?"]);
