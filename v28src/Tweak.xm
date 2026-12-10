@@ -2291,7 +2291,13 @@ __attribute__((constructor)) static void BXInit(void) {
          * the real class is already present, so the native class always wins.
          * Retry: Preferences.framework loads lazily after our ctor. */
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
-            for (NSNumber *d in @[@0.2, @1.0, @2.5, @4.0]) {
+            /* v75: after a respring the Preferences bundle can load 10+s late
+             * (field log: ctor 09:02:45, bundle ready ~09:02:56). The old four
+             * early attempts gave up and the respring button never appeared
+             * until the user killed Settings. Keep retrying on a longer tail.
+             * BXALInstallRespringButton() is idempotent, so this is cheap. */
+            for (NSNumber *d in @[@0.2, @1.0, @2.5, @4.0,
+                                  @8.0, @15.0, @30.0, @60.0]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              (int64_t)([d doubleValue] * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{

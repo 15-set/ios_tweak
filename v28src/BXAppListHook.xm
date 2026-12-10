@@ -46,6 +46,13 @@ static const char kBXALPatchedKey  = 't';
 static NSString *const kBXALGlobalBlockKey = @"GlobalBlockedApps";
 static NSString *const kBXALEdgeBlockKey   = @"EdgeBlockedApps";
 
+/* v75: forward declarations - the PSListController.specifiers fallback needs
+ * to install/re-attach the respring button even when the delayed timers in
+ * Tweak.xm missed the lazy load of BottomxRootListController (the exact
+ * post-respring failure seen in 全局返回(5).log). */
+void BXALInstallRespringButton(void);
+static void BXALAttachRespringButton(UIViewController *vc);
+
 /* ---------- logging (same file the gesture tweak writes) ---------- */
 static void BXALLog(NSString *msg) {
     @try {
@@ -157,7 +164,35 @@ void BXALInstallExportAction(void) {
  * "注销" before SpringBoard is killed, so a stray tap cannot respring the
  * phone. Nothing in the gesture path is touched. */
 static void BXALDoRespring(void) {
-    BXALLog(@"v73: respring executing");
+    BXALLog(@"v75: respring executing");
+    /* v75: copy the REAL respring used by leftPanPrefs (verified inside
+     * leftPanPrefs.bundle): SBSRelaunchAction reason "RestartRenderServer"
+     * sent through FBSSystemService sharedService. This is a genuine
+     * SpringBoard relaunch, unlike merely terminating the Settings app. */
+    @try {
+        Class actionCls = objc_getClass("SBSRelaunchAction");
+        Class svcCls = objc_getClass("FBSSystemService");
+        SEL mkSel = sel_registerName("actionWithReason:options:targetURL:");
+        SEL sharedSel = sel_registerName("sharedService");
+        SEL sendSel = sel_registerName("sendActions:withResult:");
+        if (actionCls && svcCls &&
+            [actionCls respondsToSelector:mkSel] &&
+            [svcCls respondsToSelector:sharedSel]) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, sharedSel);
+            id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
+                actionCls, mkSel, @"RestartRenderServer", (NSUInteger)0, nil);
+            if (svc && action && [svc respondsToSelector:sendSel]) {
+                NSSet *actions = [NSSet setWithObject:action];
+                ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sendSel, actions, nil);
+                BXALLog(@"v75: SBSRelaunchAction sent (RestartRenderServer)");
+                return;
+            }
+        }
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v75: SBS relaunch error %@",
+                 [e reason] ?: @"?"]);
+    }
+    /* fallback: the older FBSystemService path (still a real respring). */
     @try {
         Class fb = objc_getClass("FBSystemService");
         if (fb) {
@@ -165,6 +200,7 @@ static void BXALDoRespring(void) {
             SEL ex = sel_registerName("exitAndRelaunch:");
             if (svc && [svc respondsToSelector:ex]) {
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(svc, ex, YES);
+                BXALLog(@"v75: FBSystemService exitAndRelaunch fallback used");
                 return;
             }
         }
@@ -226,30 +262,37 @@ static void BXALShowRespringMenu(id me) {
 
 static BOOL sBXRespringBtnInstalled = NO;
 static IMP  sBXRootViewDidLoadOrig = NULL;
-static char kBXRespringBtnAttached;
+static id   sBXRespringActiveToken = nil;
+static const NSInteger kBXRespringBtnTag = 0x42584258;  /* 'BXBX' */
 
-/* v74: add the button to ONE already-loaded root controller instance.
- * Idempotent via associated object; APPENDS to rightBarButtonItems so a
- * stock right-side button (search/edit/Done) cannot hide ours. */
+/* v74/v75: add the button to ONE already-loaded root controller instance.
+ * v75: idempotence is checked against the LIVE nav items by tag, not by an
+ * associated object. After a respring the stock bundle can rebuild nav items
+ * later; a stale associated-object flag used to hide our button forever.
+ * APPENDS to rightBarButtonItems so a stock button cannot push ours out. */
 static void BXALAttachRespringButton(UIViewController *vc) {
     if (!vc) return;
     @try {
         Class root = objc_getClass("BottomxRootListController");
         if (!root || ![vc isKindOfClass:root]) return;
-        if (objc_getAssociatedObject(vc, &kBXRespringBtnAttached)) return;
         UINavigationItem *nav = vc.navigationItem;
         if (!nav) return;
+        NSMutableArray *items =
+            [NSMutableArray arrayWithArray:(nav.rightBarButtonItems ?: @[])];
+        BOOL found = NO;
+        for (UIBarButtonItem *it in items) {
+            if ([it isKindOfClass:[UIBarButtonItem class]] &&
+                it.tag == kBXRespringBtnTag) { found = YES; break; }
+        }
+        if (found) return;
         UIBarButtonItem *btn =
             [[UIBarButtonItem alloc] initWithTitle:@"注销"
                 style:UIBarButtonItemStylePlain
                 target:vc
                 action:sel_registerName("bxShowRespringMenu:")];
-        NSMutableArray *items =
-            [NSMutableArray arrayWithArray:(nav.rightBarButtonItems ?: @[])];
+        btn.tag = kBXRespringBtnTag;
         [items addObject:btn];
         [nav setRightBarButtonItems:items animated:NO];
-        objc_setAssociatedObject(vc, &kBXRespringBtnAttached, @YES,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         BXALLog(@"v74: respring button attached to live controller");
     } @catch (NSException *e) { /* never break the settings page */ }
 }
@@ -327,6 +370,23 @@ void BXALInstallRespringButton(void) {
     BXALLog(@"v73: respring button installed");
     /* v74: patch the page that is ALREADY on screen right now. */
     BXALAttachRespringButtonToLivePages();
+
+    /* v75: re-check every time Settings returns to the foreground. After a
+     * respring the stock bundle can finish loading (or rebuild nav items)
+     * AFTER our delayed timer already gave up; this closes that window. */
+    if (!sBXRespringActiveToken) {
+        @try {
+            sBXRespringActiveToken =
+                [[NSNotificationCenter defaultCenter]
+                    addObserverForName:UIApplicationDidBecomeActiveNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification *note) {
+                    BXALAttachRespringButtonToLivePages();
+                }];
+            BXALLog(@"v75: active-page respring recheck installed");
+        } @catch (NSException *e) { /* ignore */ }
+    }
 }
 
 /* ---------- preference domain ---------- */
@@ -836,6 +896,18 @@ void BXALInstallAppListHook(void) {
     IMP imp = imp_implementationWithBlock(^NSArray *(id me) {
         /* the target bundle may have just loaded - patch it on first contact */
         BXALPatchTargetClass();
+        /* v75: when the root settings page builds its specifiers the bundle
+         * is definitely loaded. Install the respring button HERE as a
+         * timing-independent fallback (delayed timers can miss a slow
+         * post-respring bundle load). */
+        @try {
+            Class rootCls = objc_getClass("BottomxRootListController");
+            if (rootCls && [me isKindOfClass:rootCls]) {
+                BXALInstallRespringButton();
+                BXALAttachRespringButton((UIViewController *)me);
+                BXALLog(@"v75: respring button rechecked from specifiers");
+            }
+        } @catch (NSException *e) { /* ignore */ }
         @try {
             Class target = objc_getClass("BottomxAppListController");
             if (target && [me isKindOfClass:target]) {

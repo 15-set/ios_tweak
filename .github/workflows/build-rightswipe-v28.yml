@@ -126,6 +126,10 @@ jobs:
             "v73: respring confirmed" \
             "v74: respring button attached to live controller" \
             "v74: live-page respring button scan done" \
+            "v75: respring executing" \
+            "v75: SBSRelaunchAction sent (RestartRenderServer)" \
+            "v75: active-page respring recheck installed" \
+            "v75: respring button rechecked from specifiers" \
             "bxShowRespringMenu:" \
             "v67: gate third-party=" "v67: gate pass master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
