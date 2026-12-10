@@ -155,6 +155,8 @@ jobs:
             "v88: BUILD banner bundle=%@ sys=%d blocked=%d" \
             "v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@" \
             "v88: sweep restored unblocked pan bid=%@ cls=%@" \
+            "v89: setEnabled lock installed" \
+            "v89: blocked UIKit re-enable cls=%@ bid=%@" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \

@@ -923,6 +923,56 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
     } @catch (NSException *e) { /* keep walking other branches */ }
 }
 
+/* ---------- v89: hard-lock disabled recognizers against UIKit re-enable ----------
+ * 全局返回(21).log 决定性根因: v88 在页面布局阶段对陌陌返回手势 setEnabled:NO,
+ * 但 UIKit 在手势生命周期里又把它 setEnabled:YES 重新启用 —— 日志铁证是
+ * _UIParallaxTransitionPanGestureRecognizer 3 秒内被禁用 135 次。滑动那一刻它
+ * 是 enabled, 于是照常返回. 光靠一次性 setEnabled:NO 追不上 UIKit 的重新启用.
+ *
+ * 根治: swizzle UIGestureRecognizer 基类的 setEnabled:, 对"我方打过
+ * kBXV88DisabledKey 标记的手势", 在黑名单命中且非系统 App 的前提下, 把所有
+ * YES 请求强制改回 NO —— 无论 UIKit 什么时候/多少次重新启用都无效. 三重条件
+ * 严格限定: ①必须有我方标记 ②BXAppInGlobalBlocked() 实时命中 ③非系统 App,
+ * 所以不碰系统 App 原生侧滑(v72 铁律), 不碰未标记的普通手势. 取消勾选后
+ * v88 sweep 会清掉标记, hook 随即放行, 对称恢复。
+ */
+static IMP sBXOrigSetEnabledIMP = NULL;
+static BOOL sBXSetEnabledHooked = NO;
+
+static void BXInstallSetEnabledLock(void) {
+    if (sBXSetEnabledHooked) return;
+    Method m = class_getInstanceMethod([UIGestureRecognizer class],
+                                       sel_registerName("setEnabled:"));
+    if (!m) {
+        BXLog(@"v89: setEnabled: method not found, lock NOT installed");
+        return;
+    }
+    sBXOrigSetEnabledIMP = method_getImplementation(m);
+    IMP orig = sBXOrigSetEnabledIMP;
+    IMP replacement = imp_implementationWithBlock(^(UIGestureRecognizer *me, BOOL want) {
+        BOOL finalWant = want;
+        if (want && objc_getAssociatedObject(me, &kBXV88DisabledKey) != nil) {
+            @try {
+                if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
+                    finalWant = NO;
+                    static CFAbsoluteTime sLastLockLog = 0;
+                    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                    if (now - sLastLockLog > 2.0) {
+                        sLastLockLog = now;
+                        BXLog(@"v89: blocked UIKit re-enable cls=%@ bid=%@",
+                              NSStringFromClass([me class]),
+                              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                    }
+                }
+            } @catch (NSException *e) { /* fall through to original behaviour */ }
+        }
+        if (orig) ((void (*)(id, SEL, BOOL))orig)(me, sel_registerName("setEnabled:"), finalWant);
+    });
+    method_setImplementation(m, replacement);
+    sBXSetEnabledHooked = YES;
+    BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
+}
+
 /* Entry point: apply the authoritative gate across all windows right now.
  * Called from the settings-changed Darwin observer, every window sweep, and
  * late after launch - so it covers recognizers attached at any time. */
@@ -2774,6 +2824,9 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsFilesApp(), BXIsSystemApp());
 
         BXAddActionMethod();
+        /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
+         * that sweep disables can never be re-enabled by UIKit afterwards. */
+        BXInstallSetEnabledLock();
         BXLog(@"v88: BUILD banner bundle=%@ sys=%d blocked=%d - if you see v88 sweep, this build is LIVE",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
