@@ -2026,6 +2026,34 @@ static Class BXDelegateClass(void) {
                           NSStringFromClass([o class]));
                     return YES;                      /* app's own pan: coexist */
                 }
+                /* v87 - 全局返回(17).log ROOT CAUSE. 陌陌(com.cloud.timber)'s
+                 * side-swipe back is NOT the stock interactivePop and NOT a
+                 * UIScreenEdgePanGestureRecognizer - simQUERY proved it is a
+                 * PLAIN UIPanGestureRecognizer (other=UIPanGestureRecognizer,
+                 * 18:09:03-04). v86's live-disable code lived ONLY inside the
+                 * UIScreenEdgePan branch above, so 陌陌's pan never entered it
+                 * and kept popping with globalBlk=1. Learn from PanCake/leftPan:
+                 * in a GLOBAL-blocked 3rd-party app, disable a competing pan
+                 * LIVE at gesture time. Strictly exclude our own tagged pans,
+                 * scrollView pans and all system apps so normal scrolling and
+                 * the native side-swipe stay untouched. */
+                if (!BXIsSystemApp() && BXAppInGlobalBlocked() &&
+                    [o isKindOfClass:[UIPanGestureRecognizer class]]) {
+                    UIView *ov = [o view];
+                    BOOL isScrollPan = NO;
+                    if ([ov isKindOfClass:[UIScrollView class]])
+                        isScrollPan = (o == [(UIScrollView *)ov panGestureRecognizer]);
+                    BOOL isOurs = (objc_getAssociatedObject(o, &kBXPanKey) != nil);
+                    if (!isScrollPan && !isOurs && o.enabled) {
+                        @try {
+                            [o setEnabled:NO];
+                            BXLog(@"v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@",
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                                  NSStringFromClass([o class]),
+                                  NSStringFromClass([ov class]));
+                        } @catch (NSException *e) { /* ignore */ }
+                    }
+                }
                 if (BXIsSystemBackGesture(o)) return NO;
                 /* v32: only the Messages cell "pin" pan may be suppressed.
                  * v31 disabled EVERY non-scroll gesture here, which also
