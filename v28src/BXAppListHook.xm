@@ -590,7 +590,6 @@ static NSString *BXALKeyForController(id ctrl) {
  * from here, so we cannot corrupt leftPan's whitelist/blacklist mode. */
 static NSArray *BXALThirdPartyBlockedIDs(void) {
     NSMutableArray *out = [NSMutableArray array];
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSDictionary *pc = BXALLiveDomain(@"com.anthopak.pancake");
     id a = pc[@"blacklistedApps"];
     if ([a isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)a];
@@ -674,6 +673,7 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
     if ([key isEqualToString:kBXALEdgeBlockKey]) {
         @try {
             NSString *lpDomain = @"com.25mao.leftPanPrefs";
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
             NSMutableDictionary *lp = BXALLiveDomain(lpDomain);
             NSMutableArray *sel = [lp[@"selectedApplications"] isKindOfClass:[NSArray class]]
                                    ? [lp[@"selectedApplications"] mutableCopy]
@@ -1281,7 +1281,6 @@ static NSString *BXALFallbackDomainAndKey(id me, NSString **outKey) {
 static NSArray *BXALFallbackReadIDs(id me) {
     NSString *key = nil;
     NSString *domain = BXALFallbackDomainAndKey(me, &key);
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSDictionary *d = BXALLiveDomain(domain);
     NSMutableArray *out = [NSMutableArray array];
     id raw = d[key];
