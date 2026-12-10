@@ -31,6 +31,7 @@
 #include <spawn.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
 extern char **environ;
 
 static NSString *const kBXALDomain = @"com.colorblack.bottomx";
@@ -69,6 +70,36 @@ static void BXALLog(NSString *msg) {
             [fh closeFile];
         }
     } @catch (NSException *e) { /* ignore */ }
+}
+
+/* v81: UNBUFFERED log for the respring path. The v80 field log showed only
+ * "v75: respring executing" then silence - every path log was lost because
+ * kill(getpid(),SIGKILL) / SpringBoard death happened before NSFileHandle's
+ * buffered write hit disk. This writes with raw open/write/fsync/close so the
+ * line is on disk before the next step runs. */
+static void BXALRespringLog(const char *tag) {
+    @autoreleasepool {
+        const char *paths[] = {
+            "/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+            "/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+            NULL
+        };
+        NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+        [fmt setDateFormat:@"yyyy-MM-dd HH:mm:ss ZZZZ"];
+        NSString *ts = [fmt stringFromDate:[NSDate date]];
+        NSString *line = [NSString stringWithFormat:@"%@ [applist] %s\n", ts, tag];
+        const char *bytes = [line UTF8String];
+        size_t len = strlen(bytes);
+        for (int i = 0; paths[i]; i++) {
+            int fd = open(paths[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd < 0) continue;
+            ssize_t n = write(fd, bytes, len);
+            (void)n;
+            fsync(fd);
+            close(fd);
+            break;
+        }
+    }
 }
 
 /* ---------- v66: export OUR gesture log under the plugin's own name --------
@@ -187,89 +218,113 @@ static void BXALDoRespring(void) {
         BXALLog(@"v77: pre-respring preference flush done");
     } @catch (NSException *e) { /* never block the respring on a flush */ }
     BXALLog(@"v75: respring executing");
-    /* v78: THE FIX for "fake respring". v75 used SBSRelaunchAction reason
-     * "RestartRenderServer" as the PRIMARY path. Field log 全局返回(8) proved
-     * that only restarts the render server and does NOT kill app processes:
-     * the button was tapped at 10:22:29, yet Settings kept writing a log line
-     * at 10:22:32 (process alive), so the page state survived and toggles
-     * never took effect. Deleting Settings from the app switcher DID work
-     * because that actually kills the process.
+    BXALRespringLog("v81: respring begin (unbuffered logger live)");
+
+    /* v81: THE fake-respring fix for RootHide. 全局返回(11).log showed the
+     * v78 code was COMPILED IN (strings present in the dylib) but NONE of its
+     * path logs ever appeared - only "v75: respring executing", then 36s of
+     * silence until Preferences relaunched. That means objc_getClass returned
+     * nil for FBSystemService/SBSRelaunchAction (classes not loaded into the
+     * sandboxed Preferences process on RootHide), so every branch silently
+     * skipped and only kill(getpid(),SIGKILL) ran -> Settings cold-started but
+     * SpringBoard never rebooted, so app pages stayed on their old screens.
      *
-     * v78 strategy:
-     *   1) primary = FBSystemService exitAndRelaunch:YES -> real SpringBoard
-     *      relaunch (black-screen respring, not a soft render refresh).
-     *   2) regardless, SIGKILL our own process (Preferences) so the next
-     *      open is a COLD start: the dylib is re-injected and re-reads the
-     *      freshly-flushed plist. This is what reproduces the "kill from app
-     *      switcher" behaviour the user says works.
-     *   3) SBSRelaunchAction/killall SpringBoard stay as fallbacks only. */
-    BOOL didHardRespring = NO;
+     * Fix strategy (all paths attempted, none mutually exclusive):
+     *   0) dlopen the private frameworks FIRST so the classes actually exist;
+     *   1) FBSystemService exitAndRelaunch:YES (real SpringBoard relaunch);
+     *   2) SBSRelaunchAction RestartRenderServer (soft, fallback);
+     *   3) posix_spawn killall -9 SpringBoard (RootHide paths included);
+     *   4) finally SIGKILL ourselves so Settings re-injects cold.
+     * Every step logs UNBUFFERED so the next field log shows exactly which
+     * path fired. */
+
+    /* step 0: force-load private frameworks (nil-class was the root cause). */
+    const char *fw[] = {
+        "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
+        "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
+        "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",
+        "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore",
+        NULL
+    };
+    for (int i = 0; fw[i]; i++) {
+        if (dlopen(fw[i], RTLD_LAZY)) BXALRespringLog("v81: dlopen ok");
+    }
+
+    /* step 1: FBSystemService exitAndRelaunch:YES - real black-screen respring. */
     @try {
         Class fb = objc_getClass("FBSystemService");
+        BXALRespringLog(fb ? "v81: FBSystemService class found" : "v81: FBSystemService class NIL");
         if (fb) {
             SEL sharedSel = sel_registerName("sharedInstance");
             id svc = ((id (*)(id, SEL))objc_msgSend)((id)fb, sharedSel);
             SEL ex = sel_registerName("exitAndRelaunch:");
+            BXALRespringLog(svc ? "v81: FBSystemService sharedInstance ok" : "v81: FBSystemService svc NIL");
             if (svc && [svc respondsToSelector:ex]) {
-                BXALLog(@"v78: hard respring via FBSystemService exitAndRelaunch:YES");
+                BXALRespringLog("v81: calling exitAndRelaunch:YES");
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(svc, ex, YES);
-                didHardRespring = YES;
+                BXALRespringLog("v81: exitAndRelaunch dispatched");
+            } else {
+                BXALRespringLog("v81: exitAndRelaunch: selector NOT responded");
             }
         }
-    } @catch (NSException *e) { /* fall through to fallbacks */ }
+    } @catch (NSException *e) {
+        BXALRespringLog("v81: FBSystemService path threw exception");
+    }
 
-    /* fallback A: SBSRelaunchAction RestartRenderServer (soft, kept for
-     * compatibility; not relied on to kill processes any more). */
-    if (!didHardRespring) {
-        @try {
-            Class actionCls = objc_getClass("SBSRelaunchAction");
-            Class svcCls = objc_getClass("FBSSystemService");
-            SEL mkSel = sel_registerName("actionWithReason:options:targetURL:");
-            SEL sharedSel = sel_registerName("sharedService");
-            SEL sendSel = sel_registerName("sendActions:withResult:");
-            if (actionCls && svcCls &&
-                [actionCls respondsToSelector:mkSel] &&
-                [svcCls respondsToSelector:sharedSel]) {
-                id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, sharedSel);
-                id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
-                    actionCls, mkSel, @"RestartRenderServer", (NSUInteger)0, nil);
-                if (svc && action && [svc respondsToSelector:sendSel]) {
-                    NSSet *actions = [NSSet setWithObject:action];
-                    ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sendSel, actions, nil);
-                    BXALLog(@"v75: SBSRelaunchAction sent (RestartRenderServer)");
-                }
+    /* step 2: SBSRelaunchAction RestartRenderServer (soft fallback). */
+    @try {
+        Class actionCls = objc_getClass("SBSRelaunchAction");
+        Class svcCls = objc_getClass("FBSSystemService");
+        BXALRespringLog(actionCls ? "v81: SBSRelaunchAction class found" : "v81: SBSRelaunchAction class NIL");
+        BXALRespringLog(svcCls ? "v81: FBSSystemService class found" : "v81: FBSSystemService class NIL");
+        SEL mkSel = sel_registerName("actionWithReason:options:targetURL:");
+        SEL sharedSel = sel_registerName("sharedService");
+        SEL sendSel = sel_registerName("sendActions:withResult:");
+        if (actionCls && svcCls &&
+            [actionCls respondsToSelector:mkSel] &&
+            [svcCls respondsToSelector:sharedSel]) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)((id)svcCls, sharedSel);
+            id action = ((id (*)(id, SEL, id, NSUInteger, id))objc_msgSend)(
+                actionCls, mkSel, @"RestartRenderServer", (NSUInteger)0, nil);
+            if (svc && action && [svc respondsToSelector:sendSel]) {
+                NSSet *actions = [NSSet setWithObject:action];
+                ((void (*)(id, SEL, id, id))objc_msgSend)(svc, sendSel, actions, nil);
+                BXALRespringLog("v81: SBSRelaunchAction RestartRenderServer sent");
+            } else {
+                BXALRespringLog("v81: SBSRelaunchAction build failed");
             }
-        } @catch (NSException *e) {
-            BXALLog([NSString stringWithFormat:@"v75: SBS relaunch error %@",
-                     [e reason] ?: @"?"]);
         }
+    } @catch (NSException *e) {
+        BXALRespringLog("v81: SBSRelaunchAction path threw exception");
     }
 
-    /* fallback B: kill SpringBoard directly (launchd relaunches it). */
-    if (!didHardRespring) {
-        @try {
-            const char *args[] = { "killall", "-9", "SpringBoard", NULL };
-            pid_t pid = -1;
-            const char *paths[] = {
-                "/usr/bin/killall", "/bin/killall",
-                "/var/jb/usr/bin/killall", "/var/jb/bin/killall", NULL
-            };
-            for (int i = 0; paths[i]; i++) {
-                if (access(paths[i], X_OK) == 0) {
-                    if (posix_spawn(&pid, paths[i], NULL, NULL,
-                                    (char *const *)args, environ) == 0) {
-                        BXALLog(@"v78: killall -9 SpringBoard fallback spawned");
-                        break;
-                    }
+    /* step 3: killall -9 SpringBoard (launchd relaunches it). RootHide paths. */
+    @try {
+        const char *args[] = { "killall", "-9", "SpringBoard", NULL };
+        pid_t pid = -1;
+        const char *paths[] = {
+            "/var/jb/usr/bin/killall", "/var/jb/bin/killall",
+            "/usr/bin/killall", "/bin/killall",
+            "/var/jb/usr/bin/killall", NULL
+        };
+        BOOL spawned = NO;
+        for (int i = 0; paths[i]; i++) {
+            if (access(paths[i], X_OK) == 0) {
+                if (posix_spawn(&pid, paths[i], NULL, NULL,
+                                (char *const *)args, environ) == 0) {
+                    spawned = YES;
+                    BXALRespringLog("v81: killall -9 SpringBoard spawned");
+                    break;
                 }
             }
-        } @catch (NSException *e) { /* last resort */ }
+        }
+        if (!spawned) BXALRespringLog("v81: killall -9 SpringBoard NOT spawned (no path/permission)");
+    } @catch (NSException *e) {
+        BXALRespringLog("v81: killall path threw exception");
     }
 
-    /* v78: kill THIS process (Preferences) so the next Settings open is a
-     * cold start that re-injects the dylib and re-reads the flushed plist.
-     * The respring request above has already been dispatched by this point. */
-    BXALLog(@"v78: killing self (Preferences) for cold start");
+    /* step 4: SIGKILL ourselves so Settings re-injects cold on next open. */
+    BXALRespringLog("v81: killing self (Preferences) for cold start");
     kill(getpid(), SIGKILL);
 }
 

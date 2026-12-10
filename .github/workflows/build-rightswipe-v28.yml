@@ -129,9 +129,10 @@ jobs:
             "v75: respring executing" \
             "v75: SBSRelaunchAction sent (RestartRenderServer)" \
             "v75: active-page respring recheck installed" \
-            "v78: hard respring via FBSystemService exitAndRelaunch:YES" \
-            "v78: killing self (Preferences) for cold start" \
-            "v78: killall -9 SpringBoard fallback spawned" \
+            "v81: respring begin (unbuffered logger live)" \
+            "v81: FBSystemService class found" \
+            "v81: killall -9 SpringBoard spawned" \
+            "v81: killing self (Preferences) for cold start" \
             "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
             "v79: respring+export actions rechecked from specifiers" \
             "v79: viewWillAppear recheck installed" \
