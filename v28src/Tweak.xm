@@ -308,16 +308,37 @@ static void BXRefreshPrefsCache(void) {
 
     sBXCacheGlobalBlocked = BXBlockedSet(@"GlobalBlockedApps");
     sBXCacheEdgeBlocked   = BXBlockedSet(@"EdgeBlockedApps");
-    /* leftPan's real blacklist domain - read once per settings change, not
+    /* v80: leftPan's real blacklist domain - LIVE read via CFPreferences
+     * (the old persistentDomainForName returned a stale process-local cache
+     * after a cross-process settings write). Once per settings change, not
      * on every gate pass (which runs at every navigation layout). */
-    NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
-                        persistentDomainForName:@"com.25mao.leftPanPrefs"];
-    id sel = lp[@"selectedApplications"];
     NSMutableSet *lpIds = [NSMutableSet set];
-    if ([sel isKindOfClass:[NSArray class]]) [lpIds addObjectsFromArray:(NSArray *)sel];
-    else if ([sel isKindOfClass:[NSSet class]]) [lpIds addObjectsFromArray:[(NSSet *)sel allObjects]];
+    CFStringRef lpKey = CFStringCreateWithCString(NULL, "selectedApplications",
+                                                  kCFStringEncodingUTF8);
+    CFStringRef lpDom = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
+                                                  kCFStringEncodingUTF8);
+    if (lpKey && lpDom) {
+        CFPropertyListRef sel = CFPreferencesCopyAppValue(lpKey, lpDom);
+        if (sel) {
+            if (CFGetTypeID(sel) == CFArrayGetTypeID())
+                [lpIds addObjectsFromArray:(__bridge NSArray *)sel];
+            else if (CFGetTypeID(sel) == CFSetGetTypeID())
+                [lpIds addObjectsFromArray:[(__bridge NSSet *)sel allObjects]];
+            CFRelease(sel);
+        }
+        CFRelease(lpKey);
+        CFRelease(lpDom);
+    }
     sBXCacheLeftPanSelected = [lpIds copy];
     sBXCacheReady = YES;
+    /* v80: one line per refresh (launch + each settings change, NOT per frame)
+     * so a field log can confirm the runtime actually sees the blocklists.
+     * 全局返回(10) had this at 0 in the target app despite 9 ids written. */
+    BXLog(@"v80: prefs refreshed live globalBlk=%lu edgeBlk=%lu lpSel=%lu bid=%@",
+          (unsigned long)sBXCacheGlobalBlocked.count,
+          (unsigned long)sBXCacheEdgeBlocked.count,
+          (unsigned long)sBXCacheLeftPanSelected.count,
+          [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
 }
 
 /* ---------------- v65: three-way integration helpers ----------------
@@ -379,12 +400,35 @@ static BOOL BXIsSystemApp(void) {
  * (leftPan). PanCake/leftPan read their own prefs for the actual binary gate
  * (see build script: shared prefs are seeded at install/respring time); OUR
  * dylib enforces its half here in-process. */
+/* v80: LIVE read from cfprefsd. The old code used
+ * [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXDomain],
+ * which is this process's cached snapshot fixed at first use. Field log
+ * 全局返回(10) proved it: the settings process wrote 9/10 global-block ids
+ * (v79 mirrored ... fired) but a running target app kept reporting
+ * globalBlk=0 because its NSUserDefaults cache never saw the cross-process
+ * write. All the switches/sliders already read live via
+ * CFPreferencesCopyAppValue (that is why they take effect) - the blocklists
+ * were the only reader still on the stale NSUserDefaults path. Fix by using
+ * the exact same live CFPreferences API as the switches. */
 static NSSet *BXBlockedSet(NSString *key) {
-    NSDictionary *d = [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXDomain];
-    id raw = d[key];
     NSMutableSet *out = [NSMutableSet set];
-    if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
-    else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    if (!key.length) return out;
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String,
+                                                  kCFStringEncodingUTF8);
+    CFStringRef cfDom = CFStringCreateWithCString(NULL, kBXDomain.UTF8String,
+                                                  kCFStringEncodingUTF8);
+    if (cfKey && cfDom) {
+        CFPropertyListRef raw = CFPreferencesCopyAppValue(cfKey, cfDom);
+        if (raw) {
+            if (CFGetTypeID(raw) == CFArrayGetTypeID())
+                [out addObjectsFromArray:(__bridge NSArray *)raw];
+            else if (CFGetTypeID(raw) == CFSetGetTypeID())
+                [out addObjectsFromArray:[(__bridge NSSet *)raw allObjects]];
+            CFRelease(raw);
+        }
+        CFRelease(cfKey);
+        CFRelease(cfDom);
+    }
     return out;
 }
 
@@ -626,11 +670,23 @@ static BOOL BXAppInEdgeBlocked(void) {
                [sBXCacheEdgeBlocked containsObject:bid];
     }
     NSMutableSet *ids = [NSMutableSet set];
-    NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
-                        persistentDomainForName:@"com.25mao.leftPanPrefs"];
-    id sel = lp[@"selectedApplications"];
-    if ([sel isKindOfClass:[NSArray class]]) [ids addObjectsFromArray:(NSArray *)sel];
-    else if ([sel isKindOfClass:[NSSet class]]) [ids addObjectsFromArray:[(NSSet *)sel allObjects]];
+    /* v80: live read even on this early fallback path. */
+    CFStringRef lpKey = CFStringCreateWithCString(NULL, "selectedApplications",
+                                                  kCFStringEncodingUTF8);
+    CFStringRef lpDom = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
+                                                  kCFStringEncodingUTF8);
+    if (lpKey && lpDom) {
+        CFPropertyListRef sel = CFPreferencesCopyAppValue(lpKey, lpDom);
+        if (sel) {
+            if (CFGetTypeID(sel) == CFArrayGetTypeID())
+                [ids addObjectsFromArray:(__bridge NSArray *)sel];
+            else if (CFGetTypeID(sel) == CFSetGetTypeID())
+                [ids addObjectsFromArray:[(__bridge NSSet *)sel allObjects]];
+            CFRelease(sel);
+        }
+        CFRelease(lpKey);
+        CFRelease(lpDom);
+    }
     for (id b in BXBlockedSet(@"EdgeBlockedApps")) [ids addObject:b];
     return [ids containsObject:bid];
 }
@@ -2166,6 +2222,13 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
+    /* v80: a window sweep happens on launch AND every time the app becomes
+     * active. If the user toggled a blocklist in Settings while this app was
+     * suspended, the Darwin notify may have been coalesced/dropped - refresh
+     * the LIVE prefs snapshot here so returning to the app always sees the
+     * latest blocklists (field log 全局返回(10): toggle at 14:22, app showed
+     * globalBlk=0 at 14:24). Cheap: not on the touch/gesture hot path. */
+    BXRefreshPrefsCache();
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     for (UIWindow *w in [app windows]) BXInstallOnWindow(w);
@@ -2300,14 +2363,10 @@ static void BXSyncMasterToProviders(void) {
  * We never touch a provider's `enabled` here (that stayed the v76 feedback
  * loop); this is a one-way array mirror of the user's explicit block choices. */
 static void BXMirrorBlocklistsToProviders(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSDictionary *bx = [ud persistentDomainForName:kBXDomain] ?: @{};
-    id g = bx[@"GlobalBlockedApps"];
-    if (!g) return;   /* user never edited the global block list - leave PanCake alone */
-    NSArray *ids = nil;
-    if ([g isKindOfClass:[NSArray class]]) ids = (NSArray *)g;
-    else if ([g isKindOfClass:[NSSet class]]) ids = [(NSSet *)g allObjects];
-    if (!ids) return;
+    /* v80: read the authoritative list LIVE from cfprefsd, not from the
+     * stale NSUserDefaults snapshot (same root cause as BXBlockedSet). */
+    NSArray *ids = [BXBlockedSet(@"GlobalBlockedApps") allObjects];
+    if (!ids.count) return;   /* user never edited the global block list - leave PanCake alone */
     @try {
         CFStringRef cfKey = CFStringCreateWithCString(NULL, "blacklistedApps", kCFStringEncodingUTF8);
         CFStringRef cfDom = CFStringCreateWithCString(NULL, "com.anthopak.pancake", kCFStringEncodingUTF8);

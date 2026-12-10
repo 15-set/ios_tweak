@@ -135,6 +135,7 @@ jobs:
             "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
             "v79: respring+export actions rechecked from specifiers" \
             "v79: viewWillAppear recheck installed" \
+            "v80: prefs refreshed live globalBlk=%lu edgeBlk=%lu lpSel=%lu bid=%@" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
