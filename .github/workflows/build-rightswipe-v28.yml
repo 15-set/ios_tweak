@@ -130,6 +130,9 @@ jobs:
             "v75: SBSRelaunchAction sent (RestartRenderServer)" \
             "v75: active-page respring recheck installed" \
             "v75: respring button rechecked from specifiers" \
+            "v78: hard respring via FBSystemService exitAndRelaunch:YES" \
+            "v78: killing self (Preferences) for cold start" \
+            "v78: killall -9 SpringBoard fallback spawned" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
