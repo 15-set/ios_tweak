@@ -96,6 +96,10 @@ static BOOL sBXCacheDebug = NO;
 static BOOL sBXCacheMaster = NO;
 static BOOL sBXCacheGlobalSwipe = YES;
 static BOOL sBXCacheEdgeSwipe = YES;
+/* v76: the right-edge switch lives in leftPan's own domain. Cache it so the
+ * runtime gate can stand leftPan down instantly instead of waiting for the
+ * closed-source dylib to relaunch. */
+static BOOL sBXCacheLeftPanEnabled = YES;
 static double sBXCacheBackSpeed = 1.0;
 static double sBXCacheRange = 1.0;
 static NSSet *sBXCacheGlobalBlocked = nil;
@@ -243,6 +247,32 @@ static BOOL BXMasterEnabled(void) {
     return BXPrefBool(@"MasterEnabled", NO);
 }
 
+/* v76: read a boolean from an arbitrary preference domain (used for leftPan's
+ * own `enabled` switch). CFPreferencesAppSynchronize on that domain happens in
+ * BXRefreshPrefsCache, so this always sees the just-toggled value. */
+static BOOL BXPrefBoolInDomain(NSString *key, NSString *domain, BOOL def) {
+    if (!key.length || !domain.length) return def;
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults]
+                       persistentDomainForName:domain];
+    id v = d[key];
+    if (!v) {
+        NSString *path = [NSString stringWithFormat:
+                          @"/var/mobile/Library/Preferences/%@.plist", domain];
+        NSDictionary *f = [NSDictionary dictionaryWithContentsOfFile:path];
+        v = f[key];
+    }
+    return v ? [v boolValue] : def;
+}
+
+/* v76: the two per-provider switches, read from the v71 cache on hot paths. */
+static BOOL BXGlobalSwitchOn(void) {
+    return sBXCacheReady ? sBXCacheGlobalSwipe : YES;
+}
+static BOOL BXEdgeSwitchOn(void) {
+    if (sBXCacheReady) return sBXCacheLeftPanEnabled;
+    return BXPrefBoolInDomain(@"enabled", @"com.25mao.leftPanPrefs", YES);
+}
+
 /* v71: refresh every cached value. Called at launch and from the Darwin
  * settings observer; NOT from the touch/gesture path. */
 static NSNumber *BXPrefNumber(NSString *key);
@@ -251,11 +281,18 @@ static void BXRefreshPrefsCache(void) {
     CFStringRef dom = CFStringCreateWithCString(NULL, kBXDomain.UTF8String,
                                                 kCFStringEncodingUTF8);
     if (dom) { CFPreferencesAppSynchronize(dom); CFRelease(dom); }
+    /* v76: the right-edge switch is stored in leftPan's domain. Synchronize
+     * it too, otherwise cfprefsd can hand us the pre-toggle value. */
+    CFStringRef lpDom = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
+                                                  kCFStringEncodingUTF8);
+    if (lpDom) { CFPreferencesAppSynchronize(lpDom); CFRelease(lpDom); }
 
     sBXCacheDebug       = BXPrefBool(@"DebugLog", NO);
     sBXCacheMaster      = BXPrefBool(@"MasterEnabled", NO);
     sBXCacheGlobalSwipe = BXPrefBool(@"GlobalSwipeBackEnabled", YES);
     sBXCacheEdgeSwipe   = BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    sBXCacheLeftPanEnabled = BXPrefBoolInDomain(@"enabled",
+                                                @"com.25mao.leftPanPrefs", YES);
 
     NSNumber *speed = BXPrefNumber(@"BackSpeed");
     sBXCacheBackSpeed = speed ? [speed doubleValue] : 1.0;
@@ -368,6 +405,10 @@ static BOOL BXPanCakeMustStandDown(void) {
      * system apps. The old scope check alone left PanCake alive after the
      * user turned the top switch off. */
     if (!BXMasterEnabled()) return YES;
+    /* v76: the "全局返回" switch is the master for BOTH global providers,
+     * ours in non-system apps and PanCake in system apps. Without this,
+     * toggling it off did nothing in system apps (field log 全局返回(6)). */
+    if (!BXGlobalSwitchOn()) return YES;
     return !BXIsSystemApp() || BXAppInGlobalBlocked();
 }
 
@@ -431,7 +472,10 @@ static void BXSuppressPanCakeRecognizers(void) {
 static NSMutableSet *sBXLeftPanSwizzledSetters = nil;
 
 static BOOL BXLeftPanMustStandDown(void) {
-    return !BXMasterEnabled();
+    /* v76: master OR the right-edge switch standing down means leftPan must
+     * stop. Previously only master was consulted, so the edge switch did
+     * nothing until the app was relaunched. */
+    return !BXMasterEnabled() || !BXEdgeSwitchOn();
 }
 
 static void BXSuppressLeftPanRecognizers(void) {
@@ -509,11 +553,20 @@ static void BXSuppressThirdPartyAssociatedOnView(UIView *view) {
 }
 
 static void BXSuppressThirdPartyAssociatedInWindows(void) {
-    if (BXMasterEnabled()) return;   /* never touch providers when master ON */
-    static BOOL sLoggedMasterOff = NO;
-    if (!sLoggedMasterOff) {
-        sLoggedMasterOff = YES;
-        BXLog(@"v66: master OFF - runtime gate active");
+    /* v76: any of the three switches can now require a provider to stand
+     * down. Only skip the sweep when ALL of them allow both providers. */
+    BOOL master = BXMasterEnabled();
+    BOOL globalOn = BXGlobalSwitchOn();
+    BOOL edgeOn = BXEdgeSwitchOn();
+    if (master && globalOn && edgeOn) return;
+    int mask = (master ? 1 : 0) | (globalOn ? 2 : 0) | (edgeOn ? 4 : 0);
+    static int sLastGateMask = -1;
+    if (mask != sLastGateMask) {
+        sLastGateMask = mask;
+        if (!master)
+            BXLog(@"v66: master OFF - runtime gate active");
+        BXLog(@"v76: provider gate active master=%d global=%d edge=%d",
+              master, globalOn, edgeOn);
     }
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
@@ -598,6 +651,7 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
 }
 
 static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
+                          BOOL globalOn, BOOL edgeOn,
                           BOOL globalBlocked, BOOL edgeBlocked,
                           NSMutableSet *seen) {
     if (!v) return;
@@ -635,20 +689,25 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
 
             BOOL disable = NO;
             if (!master) disable = YES;                       /* total switch wins */
-            else if (isLeftPan) disable = edgeBlocked;
-            else if (isPanCake) disable = globalBlocked;
-            else disable = globalBlocked || edgeBlocked;      /* unknown owner */
+            else if (isLeftPan) disable = !edgeOn || edgeBlocked;
+            else if (isPanCake) disable = !globalOn || globalBlocked;
+            /* v76: for an UNKNOWN owner only the two blacklists and master
+             * disable it. Never disable a system-native pop on a sub-switch
+             * (that exact mistake killed the abandoned v72 hook). */
+            else disable = globalBlocked || edgeBlocked;
 
             [g setEnabled:!disable];
             /* v69: log only when we actually disable a third-party gesture;
              * the "enabled" steady state on every page would otherwise spam
              * the log (and disk) continuously. */
             if (disable)
-                BXLog(@"v67: gate third-party=%@ disabled=%d master=%d globalBlk=%d edgeBlk=%d sys=%d",
+                BXLog(@"v76: gate third-party=%@ disabled=%d master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d sys=%d",
                       isLeftPan ? @"leftPan" : (isPanCake ? @"PanCake" : @"?"),
-                      disable, master, globalBlocked, edgeBlocked, isSys);
+                      disable, master, globalOn, edgeOn,
+                      globalBlocked, edgeBlocked, isSys);
         }
         for (UIView *sub in [v subviews]) BXGateOneView(sub, master, isSys,
+                                                        globalOn, edgeOn,
                                                         globalBlocked, edgeBlocked, seen);
     } @catch (NSException *e) { /* keep walking other branches */ }
 }
@@ -659,29 +718,34 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
 static void BXGateThirdPartyGesturesNow(void) {
     BOOL master = BXMasterEnabled();
     BOOL isSys = BXIsSystemApp();
+    BOOL globalOn = BXGlobalSwitchOn();
+    BOOL edgeOn = BXEdgeSwitchOn();
     BOOL globalBlocked = BXAppInGlobalBlocked();
     BOOL edgeBlocked = BXAppInEdgeBlocked();
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     NSMutableSet *seen = [NSMutableSet set];
     for (UIWindow *w in [app windows]) {
-        BXGateOneView(w, master, isSys, globalBlocked, edgeBlocked, seen);
-        BXGateOneView([w rootViewController].view, master, isSys,
+        BXGateOneView(w, master, isSys, globalOn, edgeOn,
                       globalBlocked, edgeBlocked, seen);
+        BXGateOneView([w rootViewController].view, master, isSys,
+                      globalOn, edgeOn, globalBlocked, edgeBlocked, seen);
     }
     UIWindow *key = BXKeyWindow();
-    if (key) BXGateOneView(key, master, isSys, globalBlocked, edgeBlocked, seen);
+    if (key) BXGateOneView(key, master, isSys, globalOn, edgeOn,
+                           globalBlocked, edgeBlocked, seen);
     /* v69: this hook runs on EVERY page layout. Only log when the state
      * actually changed (or once a minute) - not on every pass - so idle
      * navigation does not burn disk IO / battery writing duplicate lines. */
     static int lastMask = -1;
     static CFAbsoluteTime lastLog = 0;
     int mask = (master ? 1 : 0) | (isSys ? 2 : 0) |
-               (globalBlocked ? 4 : 0) | (edgeBlocked ? 8 : 0);
+               (globalBlocked ? 4 : 0) | (edgeBlocked ? 8 : 0) |
+               (globalOn ? 16 : 0) | (edgeOn ? 32 : 0);
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (mask != lastMask || now - lastLog > 60) {
-        BXLog(@"v67: gate pass master=%d sys=%d globalBlk=%d edgeBlk=%d windows=%lu",
-              master, isSys, globalBlocked, edgeBlocked,
+        BXLog(@"v76: gate pass master=%d sys=%d global=%d edge=%d globalBlk=%d edgeBlk=%d windows=%lu",
+              master, isSys, globalOn, edgeOn, globalBlocked, edgeBlocked,
               (unsigned long)[[app windows] count]);
         lastMask = mask;
         lastLog = now;
@@ -2165,10 +2229,33 @@ static void BXWriteProviderPref(NSString *domain, NSString *key, BOOL value) {
     }
 }
 
+/* v76: the old code re-wrote BOTH providers' `enabled` on EVERY settings
+ * notification (sliders, lists, sub switches...). That silently reset the
+ * right-edge switch to the master's value, which is why it looked broken.
+ * Sync only when one of the three governing values actually changed. */
+static BOOL sBXProvidersSynced = NO;
+static BOOL sBXLastProviderMaster = NO;
+static BOOL sBXLastProviderGlobal = YES;
+static BOOL sBXLastProviderEdge = YES;
+
 static void BXSyncMasterToProviders(void) {
     BOOL master = BXMasterEnabled();
-    BXWriteProviderPref(@"com.anthopak.pancake", @"enabled", master);
-    BXWriteProviderPref(@"com.25mao.leftPanPrefs", @"enabled", master);
+    BOOL globalOn = BXGlobalSwitchOn();
+    BOOL edgeOn = BXEdgeSwitchOn();
+    if (sBXProvidersSynced &&
+        sBXLastProviderMaster == master &&
+        sBXLastProviderGlobal == globalOn &&
+        sBXLastProviderEdge == edgeOn) {
+        return;
+    }
+    sBXProvidersSynced = YES;
+    sBXLastProviderMaster = master;
+    sBXLastProviderGlobal = globalOn;
+    sBXLastProviderEdge = edgeOn;
+
+    /* "全局返回" governs PanCake too; the edge switch governs leftPan. */
+    BXWriteProviderPref(@"com.anthopak.pancake", @"enabled", master && globalOn);
+    BXWriteProviderPref(@"com.25mao.leftPanPrefs", @"enabled", master && edgeOn);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.anthopak.pancake/ReloadPrefs"), NULL, NULL, TRUE);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -2190,6 +2277,8 @@ static void BXSyncMasterToProviders(void) {
     } @catch (NSException *e) { /* ignore */ }
     BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
     BXLog(@"v67: master=%d -> PanCake+leftPan synced (domain+plist+distributed)", master);
+    BXLog(@"v76: provider prefs synced master=%d global=%d edge=%d",
+          master, globalOn, edgeOn);
 }
 
 static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,

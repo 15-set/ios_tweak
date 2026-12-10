@@ -131,7 +131,8 @@ jobs:
             "v75: active-page respring recheck installed" \
             "v75: respring button rechecked from specifiers" \
             "bxShowRespringMenu:" \
-            "v67: gate third-party=" "v67: gate pass master=" \
+            "v76: gate third-party=" "v76: gate pass master=" \
+            "v76: provider prefs synced master=" "v76: provider gate active" \
             "v67: right-edge block wrote leftPan selectedApplications" \
             "v67: global block wrote PanCake blacklistedApps" \
             "v67: wrote plist" \
