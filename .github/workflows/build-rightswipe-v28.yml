@@ -147,8 +147,10 @@ jobs:
             "v84: killed SpringBoard by pid via sysctl+kill" \
             "com.colorblack.bottomx.do-respring" \
             "v85: associated gate ACTIVE master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d" \
-            "v85: native interactivePop bid=%@ setEnabled=%d globalBlk=%d" \
             "dismissCurrentViewController" \
+            "v86: native pop gate bid=%@ want=%d globalBlk=%d navs=%ld" \
+            "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
+            "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \

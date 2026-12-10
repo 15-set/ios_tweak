@@ -898,25 +898,52 @@ static void BXGateThirdPartyGesturesNow(void) {
      * (preserves the v72 "don't hurt native on a sub-switch" rule). */
     BOOL nativePopWantEnabled = !globalBlocked || isSys;
     NSMutableSet *seenNavs = [NSMutableSet set];
+    /* v86: 全局返回(16).log root cause. v85 walked [window rootViewController]
+     * via BXFindNav(root) - in 陌陌 (custom container VC) that returned nil, so
+     * the native-pop disable NEVER fired (all 18 v85 logs were in Settings).
+     * The diag41 simQUERY code proves BXFindNav(BXTopViewController()) DOES find
+     * 陌陌's nav (24x "EXCLUSIVE(stock pop) _UIParallaxTransition..."). Use that
+     * exact path here, and ALSO scan every window root as a fallback. */
+    NSMutableArray *navCandidates = [NSMutableArray array];
+    @try {
+        id top = BXTopViewController();
+        UINavigationController *topNav = BXFindNav(top, 0);
+        if (topNav) [navCandidates addObject:topNav];
+    } @catch (NSException *e) { /* ignore */ }
     for (UIWindow *w in [app windows]) {
         UIViewController *root = [w rootViewController];
-        UINavigationController *nav = BXFindNav(root, 0);
         @try {
-            if ([root isKindOfClass:[UINavigationController class]])
-                nav = (UINavigationController *)root;
+            if ([root isKindOfClass:[UINavigationController class]]) {
+                if (root) [navCandidates addObject:root];
+            } else {
+                UINavigationController *rNav = BXFindNav(root, 0);
+                if (rNav) [navCandidates addObject:rNav];
+            }
         } @catch (NSException *e) { /* ignore */ }
-        if (nav && ![seenNavs containsObject:nav]) {
-            [seenNavs addObject:nav];
-            @try {
-                UIGestureRecognizer *ipg = [nav interactivePopGestureRecognizer];
-                if (ipg && ipg.enabled != nativePopWantEnabled) {
-                    [ipg setEnabled:nativePopWantEnabled];
-                    BXLog(@"v85: native interactivePop bid=%@ setEnabled=%d globalBlk=%d",
-                          [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-                          nativePopWantEnabled, globalBlocked);
-                }
-            } @catch (NSException *e) { /* ignore */ }
-        }
+    }
+    NSInteger foundNavs = 0;
+    for (UINavigationController *nav in navCandidates) {
+        if (!nav || [seenNavs containsObject:nav]) continue;
+        [seenNavs addObject:nav];
+        foundNavs++;
+        @try {
+            UIGestureRecognizer *ipg = [nav interactivePopGestureRecognizer];
+            if (ipg && ipg.enabled != nativePopWantEnabled) {
+                [ipg setEnabled:nativePopWantEnabled];
+                BXLog(@"v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@",
+                      [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                      nativePopWantEnabled, globalBlocked, NSStringFromClass([ipg class]));
+            }
+        } @catch (NSException *e) { /* ignore */ }
+    }
+    /* one-per-state diagnostic so we can SEE whether a blocked app found a nav */
+    static int sLastNativeMask = -1;
+    int nativeMask = (globalBlocked ? 1 : 0) | (isSys ? 2 : 0) | (foundNavs ? 4 : 0);
+    if (nativeMask != sLastNativeMask) {
+        sLastNativeMask = nativeMask;
+        BXLog(@"v86: native pop gate bid=%@ want=%d globalBlk=%d navs=%ld",
+              [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+              nativePopWantEnabled, globalBlocked, (long)foundNavs);
     }
     NSMutableSet *seen = [NSMutableSet set];
     for (UIWindow *w in [app windows]) {
@@ -1975,6 +2002,23 @@ static Class BXDelegateClass(void) {
                         }
                     } @catch (NSException *e) { /* ignore */ }
                     if (isRealStockPop) {
+                        /* v86: 全局返回(16).log - blocked 陌陌 still popped via this
+                         * stock pop even though our pan was off (global=0). A GLOBAL
+                         * per-app block means "no swipe-back anywhere in this app",
+                         * native included (v72 rule only protects sub-switch cases).
+                         * We have `o` = the actual native pop recognizer right here,
+                         * so disable it live - this method runs on every gesture even
+                         * when our own pan is disabled (60 simQUERY lines prove it). */
+                        if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
+                            @try {
+                                if (o.enabled) {
+                                    [o setEnabled:NO];
+                                    BXLog(@"v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@",
+                                          [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                                          NSStringFromClass([o class]));
+                                }
+                            } @catch (NSException *e) { /* ignore */ }
+                        }
                         BXVerboseLog(@"diag41: simRESULT EXCLUSIVE(stock pop) other=%@", NSStringFromClass([o class]));
                         return NO;   /* keep stock pop exclusive */
                     }
