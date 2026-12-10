@@ -145,6 +145,119 @@ void BXALInstallExportAction(void) {
     BXALLog(@"v66: bxExportSwipeLog: installed");
 }
 
+/* ---------- v73: top-right "注销" button with confirm menu ----------
+ * Settings-only change. Adds a UIBarButtonItem to the root controller's
+ * navigationItem via runtime swizzle (no compile-time dependency on the
+ * preference bundle class, same pattern as the export action). Tapping it
+ * opens a UIAlertController action sheet; the user must explicitly choose
+ * "注销" before SpringBoard is killed, so a stray tap cannot respring the
+ * phone. Nothing in the gesture path is touched. */
+static void BXALDoRespring(void) {
+    BXALLog(@"v73: respring executing");
+    @try {
+        Class fb = objc_getClass("FBSystemService");
+        if (fb) {
+            id svc = [fb performSelector:@selector(sharedInstance)];
+            SEL ex = sel_registerName("exitAndRelaunch:");
+            if (svc && [svc respondsToSelector:ex]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(svc, ex, YES);
+                return;
+            }
+        }
+    } @catch (NSException *e) { /* fall through to killall */ }
+    system("killall -9 SpringBoard");
+}
+
+static void BXALShowRespringMenu(id me) {
+    BXALLog(@"v73: respring menu opened");
+    @try {
+        UIViewController *presenter =
+            [me isKindOfClass:[UIViewController class]] ? (UIViewController *)me : nil;
+        if (!presenter) return;
+        UIAlertController *ac =
+            [UIAlertController alertControllerWithTitle:@"注销生效"
+                message:@"注销后所有设置立即生效，无需删后台。是否现在注销？"
+                preferredStyle:UIAlertControllerStyleActionSheet];
+        UIAlertAction *doIt =
+            [UIAlertAction actionWithTitle:@"注销（Respring）"
+                style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *a) {
+                    BXALLog(@"v73: respring confirmed");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                 (int64_t)(0.25 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        BXALDoRespring();
+                    });
+                }];
+        UIAlertAction *cancel =
+            [UIAlertAction actionWithTitle:@"取消"
+                style:UIAlertActionStyleCancel handler:nil];
+        [ac addAction:doIt];
+        [ac addAction:cancel];
+        if ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad) {
+            ac.popoverPresentationController.sourceView = presenter.view;
+            ac.popoverPresentationController.sourceRect =
+                CGRectMake(presenter.view.bounds.size.width - 20, 60, 1, 1);
+        }
+        [presenter presentViewController:ac animated:YES completion:nil];
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v73: menu error %@", [e reason] ?: @"?"]);
+    }
+}
+
+static BOOL sBXRespringBtnInstalled = NO;
+static IMP  sBXRootViewDidLoadOrig = NULL;
+
+static void BXALRootViewDidLoadHook(id me, SEL sel) {
+    if (sBXRootViewDidLoadOrig)
+        ((void (*)(id, SEL))sBXRootViewDidLoadOrig)(me, sel);
+    @try {
+        UIViewController *vc = (UIViewController *)me;
+        UINavigationItem *nav = vc.navigationItem;
+        if (nav && !nav.rightBarButtonItem) {
+            UIBarButtonItem *btn =
+                [[UIBarButtonItem alloc] initWithTitle:@"注销"
+                    style:UIBarButtonItemStylePlain
+                    target:me
+                    action:sel_registerName("bxShowRespringMenu:")];
+            nav.rightBarButtonItem = btn;
+        }
+    } @catch (NSException *e) { /* never break the settings page */ }
+}
+
+void BXALInstallRespringButton(void) {
+    if (sBXRespringBtnInstalled) return;
+    Class root = objc_getClass("BottomxRootListController");
+    if (!root) return;
+
+    SEL menuSel = sel_registerName("bxShowRespringMenu:");
+    if (!class_getInstanceMethod(root, menuSel)) {
+        IMP imp = imp_implementationWithBlock(^void(id me, id sender) {
+            BXALShowRespringMenu(me);
+        });
+        class_addMethod(root, menuSel, imp, "v@:@");
+    }
+
+    SEL vdl = sel_registerName("viewDidLoad");
+    Method m = class_getInstanceMethod(root, vdl);
+    if (!m) return;
+    unsigned int cnt = 0;
+    Method *own = class_copyMethodList(root, &cnt);
+    BOOL hasOwn = NO;
+    for (unsigned int i = 0; i < cnt; i++) {
+        if (sel_isEqual(method_getName(own[i]), vdl)) { hasOwn = YES; break; }
+    }
+    free(own);
+    sBXRootViewDidLoadOrig = method_getImplementation(m);
+    if (hasOwn)
+        method_setImplementation(m, (IMP)BXALRootViewDidLoadHook);
+    else
+        class_addMethod(root, vdl, (IMP)BXALRootViewDidLoadHook,
+                        method_getTypeEncoding(m));
+    sBXRespringBtnInstalled = YES;
+    BXALLog(@"v73: respring button installed");
+}
+
 /* ---------- preference domain ---------- */
 static NSMutableDictionary *BXALPrefs(void) {
     NSDictionary *d = [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXALDomain];
