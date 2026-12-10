@@ -32,6 +32,9 @@
 #include <signal.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/sysctl.h>
+#include <stdlib.h>
+#include <string.h>
 extern char **environ;
 
 static NSString *const kBXALDomain = @"com.colorblack.bottomx";
@@ -220,6 +223,18 @@ static void BXALDoRespring(void) {
     BXALLog(@"v75: respring executing");
     BXALRespringLog("v81: respring begin (unbuffered logger live)");
 
+    /* v84: THE true-respring trigger. Preferences is sandboxed on RootHide:
+     * posix_spawn(killall) fails ("NOT spawned") and SBSRelaunchAction
+     * RestartRenderServer is a FAKE respring (black flash, app processes stay
+     * alive - 全局返回(14).log). Our dylib also injects SpringBoard (unsandboxed),
+     * where BXOnTrueRespringRequest waits on this Darwin chime and performs a
+     * real logout/relaunch, killing every third-party app's background process.
+     * Post it FIRST, then keep the in-process fallbacks below as a safety net. */
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.colorblack.bottomx.do-respring"), NULL, NULL, TRUE);
+    BXALRespringLog("v84: posted do-respring to SpringBoard (true relaunch)");
+
     /* v81: THE fake-respring fix for RootHide. 全局返回(11).log showed the
      * v78 code was COMPILED IN (strings present in the dylib) but NONE of its
      * path logs ever appeared - only "v75: respring executing", then 36s of
@@ -282,6 +297,41 @@ static void BXALDoRespring(void) {
         if (!spawned) BXALRespringLog("v82: killall -9 SpringBoard NOT spawned");
     } @catch (NSException *e) {
         BXALRespringLog("v82: killall path threw exception");
+    }
+
+    /* step 1b (v84): killall needs an external binary + exec permission that
+     * the RootHide sandbox denies. A direct kill() on SpringBoard's pid is a
+     * plain syscall with no spawn/file dependency. Find the pid via sysctl
+     * KERN_PROC_ALL (no external tool) and signal it. This alone performs a
+     * genuine launchd-managed SpringBoard relaunch that kills all app scenes. */
+    @try {
+        int found = -1;
+        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+        size_t size = 0;
+        if (sysctl(mib, 4, NULL, &size, NULL, 0) == 0 && size > 0) {
+            struct kinfo_proc *procs = (struct kinfo_proc *)malloc(size);
+            if (procs) {
+                if (sysctl(mib, 4, procs, &size, NULL, 0) == 0) {
+                    size_t n = size / sizeof(struct kinfo_proc);
+                    for (size_t i = 0; i < n; i++) {
+                        if (strncmp(procs[i].kp_proc.p_comm, "SpringBoard",
+                                    sizeof(procs[i].kp_proc.p_comm)) == 0) {
+                            found = (int)procs[i].kp_proc.p_pid;
+                            break;
+                        }
+                    }
+                }
+                free(procs);
+            }
+        }
+        if (found > 0) {
+            kill((pid_t)found, SIGKILL);
+            BXALRespringLog("v84: killed SpringBoard by pid via sysctl+kill");
+        } else {
+            BXALRespringLog("v84: SpringBoard pid not found via sysctl");
+        }
+    } @catch (NSException *e) {
+        BXALRespringLog("v84: sysctl kill path threw exception");
     }
 
     /* step 2 (v82): SBSRelaunchAction via FBSSystemService. Same class of

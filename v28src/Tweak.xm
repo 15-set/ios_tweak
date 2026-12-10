@@ -27,6 +27,12 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdarg.h>
 #include <math.h>
+/* v84: true respring receiver running inside SpringBoard (unsandboxed). */
+#include <dlfcn.h>
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdio.h>
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -455,13 +461,36 @@ static BOOL BXSetContainsCanonical(NSSet *set, NSString *bid) {
 }
 
 static BOOL BXAppInGlobalBlocked(void) {
-    /* v71: cached set, refreshed on every settings.changed (the old v67
-     * "no cache" comment was about a one-shot dispatch_once cache, which is
-     * NOT what v71 does - the Darwin observer rebuilds this on every edit). */
+    /* v84: THE third-party global-block fix. PanCake and leftPan do NOT use a
+     * process-local snapshot for their per-app blacklist - they read the LIVE
+     * preference value at gesture time, so toggling a block in Settings (or a
+     * fake respring that leaves the app's process alive) takes effect on the
+     * very next swipe. Our v71 cache (sBXCacheGlobalBlocked) is rebuilt only on
+     * settings.changed / foreground, which are Darwin notifications that get
+     * COALESCED or DROPPED while the target app is suspended - 全局返回(14).log
+     * proved it: the user ticked 陌陌 (12 ids written, incl. com.cloud.timber)
+     * but the running app's gate still reported globalBlk=0 from stale cache.
+     * Fix: read the authoritative list LIVE from cfprefsd on EVERY gate check,
+     * exactly like PanCake/leftPan. CFPreferencesCopyAppValue is itself backed
+     * by cfprefsd's shared memory, so this is cheap (no plist/file IO) and is
+     * only called on shouldBegin / window sweeps, never per animation frame. */
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     if (bid.length == 0) return NO;
-    if (sBXCacheReady) return BXSetContainsCanonical(sBXCacheGlobalBlocked, bid);
-    return BXSetContainsCanonical(BXBlockedSet(@"GlobalBlockedApps"), bid);
+    NSSet *live = BXBlockedSet(@"GlobalBlockedApps");
+    BOOL hit = BXSetContainsCanonical(live, bid);
+    /* v84: diagnostic - one line per gate decision, throttled to state change
+     * so a field log shows the exact bid and whether the LIVE list contains it.
+     * Kept unconditional (not DebugLog-only) because this is the signal that
+     * finally proves the third-party block works. */
+    static BOOL sLastHit = NO;
+    static NSString *sLastBid = nil;
+    if (hit != sLastHit || ![bid isEqualToString:sLastBid]) {
+        BXLog(@"v84: global block LIVE check bid=%@ hit=%d liveCount=%lu",
+              bid, hit, (unsigned long)live.count);
+        sLastHit = hit;
+        sLastBid = [bid copy];
+    }
+    return hit;
 }
 
 /* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
@@ -2462,13 +2491,80 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
     }
 }
 
+/* ---------------- v84: TRUE respring, executed inside SpringBoard --------
+ * RootHide沙盒里的 Preferences 进程无法 posix_spawn killall（全局返回(14).log:
+ * "killall -9 SpringBoard NOT spawned"），SBSRelaunchAction/RestartRenderServer
+ * 只是假注销（黑屏但不杀 App 后台）。可靠路径：我方 dylib 本来就注入了
+ * SpringBoard（plist 的 filter 含 com.apple.springboard，且本进程无沙盒）。
+ * Preferences 点注销 -> post Darwin notify -> 这里的接收器在 SpringBoard 的
+ * 无沙盒上下文里执行真 logout/relaunch，所有第三方 App 后台被杀死冷启动。 */
+static void BXSBRespringLog(const char *tag) {
+    int fd = open("/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        char buf[256];
+        int n = snprintf(buf, sizeof(buf), "%s\n", tag);
+        if (n > 0) (void)write(fd, buf, (size_t)n);
+        fsync(fd);
+        close(fd);
+    }
+}
+
+static void BXOnTrueRespringRequest(CFNotificationCenterRef center, void *observer,
+                                    CFStringRef name, const void *object,
+                                    CFDictionaryRef userInfo) {
+    BXSBRespringLog("v84: SpringBoard got do-respring (unsandboxed)");
+    /* FBSystemService exitAndRelaunch:YES is the real "logout" equivalent:
+     * SpringBoard tears down and relaunches, all app processes are killed. */
+    @try {
+        const char *fw[] = {
+            "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
+            "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
+            "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",
+            NULL
+        };
+        for (int i = 0; fw[i]; i++) (void)dlopen(fw[i], RTLD_LAZY);
+        Class fbs = objc_getClass("FBSystemService");
+        BXSBRespringLog(fbs ? "v84: FBSystemService class found in SpringBoard"
+                            : "v84: FBSystemService class NIL");
+        if (fbs) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)((id)fbs, sel_registerName("sharedInstance"));
+            if (svc && [svc respondsToSelector:sel_registerName("exitAndRelaunch:")]) {
+                BXSBRespringLog("v84: calling FBSystemService exitAndRelaunch:YES");
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    svc, sel_registerName("exitAndRelaunch:"), YES);
+                BXSBRespringLog("v84: exitAndRelaunch dispatches SB reload now");
+            }
+        }
+    } @catch (NSException *e) {
+        BXSBRespringLog("v84: FBSystemService path threw");
+    }
+    /* Last resort inside SpringBoard itself: SIGKILL SpringBoard -> launchd
+     * relaunches it = classic respring (also kills app scenes). */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BXSBRespringLog("v84: SpringBoard fallback kill(getpid,SIGKILL)");
+        kill(getpid(), SIGKILL);
+    });
+}
+
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         /* v71: load the whole preference snapshot ONCE at process start. All
          * later gesture-path reads use the in-memory copy. */
         BXRefreshPrefsCache();
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.springboard"]) return;
+        if ([bid isEqualToString:@"com.apple.springboard"]) {
+            /* v84: install the unsandboxed true-respring receiver here. SpringBoard
+             * is our injection target and has no Preferences sandbox. */
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                BXOnTrueRespringRequest,
+                CFSTR("com.colorblack.bottomx.do-respring"),
+                NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+            BXSBRespringLog("v84: SpringBoard do-respring receiver installed");
+            return;
+        }
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof

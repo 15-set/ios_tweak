@@ -140,6 +140,12 @@ jobs:
             "com.cloud.timber" \
             "v83: PSListController.viewWillAppear hook installed" \
             "v83: block toggle bid=%@ on=%d ids=%@" \
+            "v84: global block LIVE check bid=%@ hit=%d liveCount=%lu" \
+            "v84: SpringBoard do-respring receiver installed" \
+            "v84: posted do-respring to SpringBoard (true relaunch)" \
+            "v84: calling FBSystemService exitAndRelaunch:YES" \
+            "v84: killed SpringBoard by pid via sysctl+kill" \
+            "com.colorblack.bottomx.do-respring" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
