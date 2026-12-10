@@ -81,6 +81,28 @@ static const NSTimeInterval kBXBackCooldown = 0.15;
 
 static BOOL BXDebugLog(void);
 
+/* ---------------- v71: preference cache ----------------
+ * Before v71 EVERYBXPrefBool call hit cfprefsd, and the pan/sweep paths call
+ * it several times per touch (BXGlobalEnabled -> BXMasterEnabled + list read,
+ * BXDebugLog -> prefs, gate -> master + both lists). On a 120Hz touch stream
+ * that is thousands of plist lookups per second on the main thread.
+ * v71 loads every preference ONCE at launch and again on every
+ * com.colorblack.bottomx.settings.changed Darwin notification, so the whole
+ * gesture hot path reads only in-memory values. The notification carries no
+ * payload, so the refresh starts with cfprefsd synchronize (same fix v67
+ * needed for the live gate). */
+static BOOL sBXCacheReady = NO;
+static BOOL sBXCacheDebug = NO;
+static BOOL sBXCacheMaster = NO;
+static BOOL sBXCacheGlobalSwipe = YES;
+static BOOL sBXCacheEdgeSwipe = YES;
+static double sBXCacheBackSpeed = 1.0;
+static double sBXCacheRange = 1.0;
+static NSSet *sBXCacheGlobalBlocked = nil;
+static NSSet *sBXCacheEdgeBlocked = nil;
+static NSSet *sBXCacheLeftPanSelected = nil;
+static void BXRefreshPrefsCache(void);
+
 /* ---------------- logging ---------------- */
 
 static BOOL BXAppendText(NSString *path, NSString *text) {
@@ -160,6 +182,14 @@ static void BXLog(NSString *fmt, ...) {
     }
 }
 
+/* v71: hot-path trace. The per-frame pan/shouldBegin lines used to be BXLog
+ * (always written to disk) - a 120Hz swipe produced hundreds of open/seek/
+ * write/close cycles per gesture. They are now silent unless the user turns
+ * ON DebugLog, at which point the full trace returns for diagnostics. */
+#define BXVerboseLog(fmt, ...) do { \
+    if (BXDebugLog()) BXLog(fmt, ##__VA_ARGS__); \
+} while (0)
+
 /* ---------------- preferences ---------------- */
 
 static BOOL BXPrefBool(NSString *key, BOOL defaultValue) {
@@ -204,11 +234,46 @@ static BOOL BXPrefBool(NSString *key, BOOL defaultValue) {
 }
 
 static BOOL BXDebugLog(void) {
-    return BXPrefBool(@"DebugLog", NO);
+    if (sBXCacheReady) return sBXCacheDebug;
+    return BXPrefBool(@"DebugLog", NO);   /* before first cache refresh */
 }
 
 static BOOL BXMasterEnabled(void) {
+    if (sBXCacheReady) return sBXCacheMaster;
     return BXPrefBool(@"MasterEnabled", NO);
+}
+
+/* v71: refresh every cached value. Called at launch and from the Darwin
+ * settings observer; NOT from the touch/gesture path. */
+static NSNumber *BXPrefNumber(NSString *key);
+static NSSet *BXBlockedSet(NSString *key);
+static void BXRefreshPrefsCache(void) {
+    CFStringRef dom = CFStringCreateWithCString(NULL, kBXDomain.UTF8String,
+                                                kCFStringEncodingUTF8);
+    if (dom) { CFPreferencesAppSynchronize(dom); CFRelease(dom); }
+
+    sBXCacheDebug       = BXPrefBool(@"DebugLog", NO);
+    sBXCacheMaster      = BXPrefBool(@"MasterEnabled", NO);
+    sBXCacheGlobalSwipe = BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    sBXCacheEdgeSwipe   = BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+
+    NSNumber *speed = BXPrefNumber(@"BackSpeed");
+    sBXCacheBackSpeed = speed ? [speed doubleValue] : 1.0;
+    NSNumber *range = BXPrefNumber(@"GestureRange");
+    sBXCacheRange = range ? [range doubleValue] : 1.0;
+
+    sBXCacheGlobalBlocked = BXBlockedSet(@"GlobalBlockedApps");
+    sBXCacheEdgeBlocked   = BXBlockedSet(@"EdgeBlockedApps");
+    /* leftPan's real blacklist domain - read once per settings change, not
+     * on every gate pass (which runs at every navigation layout). */
+    NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
+                        persistentDomainForName:@"com.25mao.leftPanPrefs"];
+    id sel = lp[@"selectedApplications"];
+    NSMutableSet *lpIds = [NSMutableSet set];
+    if ([sel isKindOfClass:[NSArray class]]) [lpIds addObjectsFromArray:(NSArray *)sel];
+    else if ([sel isKindOfClass:[NSSet class]]) [lpIds addObjectsFromArray:[(NSSet *)sel allObjects]];
+    sBXCacheLeftPanSelected = [lpIds copy];
+    sBXCacheReady = YES;
 }
 
 /* ---------------- v65: three-way integration helpers ----------------
@@ -245,6 +310,15 @@ static double BXPrefDouble(NSString *key, double fallback) {
     return n ? [n doubleValue] : fallback;
 }
 
+/* v71: hot-path slider readers use the in-memory cache; the raw readers
+ * above remain only for the launch/notification refresh. */
+static double BXSpeedValue(void) {
+    return sBXCacheReady ? sBXCacheBackSpeed : BXPrefDouble(@"BackSpeed", 1.0);
+}
+static double BXRangeValue(void) {
+    return sBXCacheReady ? sBXCacheRange : BXPrefDouble(@"GestureRange", 1.0);
+}
+
 static BOOL BXIsSystemApp(void) {
     static BOOL yes = NO;
     static dispatch_once_t once;
@@ -271,11 +345,13 @@ static NSSet *BXBlockedSet(NSString *key) {
 }
 
 static BOOL BXAppInGlobalBlocked(void) {
-    /* v67: NO dispatch_once cache - the list is edited live in Settings while
-     * the target app is already running. A one-shot cache froze the decision
-     * at process start and made the block list appear to do nothing. */
+    /* v71: cached set, refreshed on every settings.changed (the old v67
+     * "no cache" comment was about a one-shot dispatch_once cache, which is
+     * NOT what v71 does - the Darwin observer rebuilds this on every edit). */
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-    return bid.length > 0 && [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
+    if (bid.length == 0) return NO;
+    if (sBXCacheReady) return [sBXCacheGlobalBlocked containsObject:bid];
+    return [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
 }
 
 /* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
@@ -480,11 +556,15 @@ static UIWindow *BXKeyWindow(void);
  * System-native interactivePopGestureRecognizer and our own tagged pans are
  * NEVER touched, so the stock side-swipe and our own gesture stay intact. */
 static BOOL BXAppInEdgeBlocked(void) {
-    /* v67: live read (no cache) - the right-edge block list is edited while
-     * apps are running. leftPan's real blacklist lives in its own domain; our
-     * mirror key is a fallback. Read both every time. */
+    /* v71: both domains are folded into cached sets at each settings change.
+     * The old code read NSUserDefaults persistentDomainForName + KVC on every
+     * gate pass (which fires on every navigation layout). */
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     if (bid.length == 0) return NO;
+    if (sBXCacheReady) {
+        return [sBXCacheLeftPanSelected containsObject:bid] ||
+               [sBXCacheEdgeBlocked containsObject:bid];
+    }
     NSMutableSet *ids = [NSMutableSet set];
     NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
                         persistentDomainForName:@"com.25mao.leftPanPrefs"];
@@ -619,7 +699,9 @@ static void BXGateThirdPartyGesturesNow(void) {
  * read the legacy EdgeSwipeBackEnabled key (v42 semantics preserved) but the
  * integrated build always yields the right edge to leftPan. */
 static BOOL BXEdgeEnabled(void) {
-    BOOL legacy = BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    BOOL edgeOn = sBXCacheReady ? sBXCacheEdgeSwipe
+                                : BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    BOOL legacy = BXMasterEnabled() && edgeOn;
     (void)legacy;
     return NO;
 }
@@ -634,7 +716,9 @@ static BOOL BXShouldInstallFilesNativePan(void) {
 
 static BOOL BXGlobalEnabled(void) {
     if (!BXMasterEnabled()) return NO;
-    if (!BXPrefBool(@"GlobalSwipeBackEnabled", YES)) return NO;
+    BOOL globalOn = sBXCacheReady ? sBXCacheGlobalSwipe
+                                  : BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    if (!globalOn) return NO;
     /* System apps: PanCake is the global-back provider there. */
     if (BXIsSystemApp()) return NO;
     /* Per-app global switch (covers PanCake's half too via seeded prefs). */
@@ -647,14 +731,14 @@ static BOOL BXGlobalEnabled(void) {
  * affect OUR pop only (BXQuickBackAnimation + our gesture gates); PanCake is
  * a separate binary and never reads these keys. */
 static NSTimeInterval BXPopDuration(void) {
-    double s = BXPrefDouble(@"BackSpeed", 1.0);
+    double s = BXSpeedValue();
     if (s < 0.3) s = 0.3;
     if (s > 3.0) s = 3.0;
     return kBXPopDuration * s;
 }
 
 static double BXRangeScale(void) {
-    double s = BXPrefDouble(@"GestureRange", 1.0);
+    double s = BXRangeValue();
     if (s < 0.5) s = 0.5;
     if (s > 2.0) s = 2.0;
     return s;
@@ -921,7 +1005,7 @@ static UINavigationController *BXNavForViewController(UIViewController *vc) {
     if ([vc respondsToSelector:@selector(navigationController)]) {
         UINavigationController *nav = [vc navigationController];
         if ([nav isKindOfClass:[UINavigationController class]] && nav.viewControllers.count > 1) {
-            BXLog(@"nav-for-vc owner: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
+            BXVerboseLog(@"nav-for-vc owner: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
                   (unsigned long)[nav viewControllers].count, NSStringFromClass([vc class]));
             return nav;
         }
@@ -930,7 +1014,7 @@ static UINavigationController *BXNavForViewController(UIViewController *vc) {
     /* 2) the VC may itself be a nav (e.g. finger landed on an embedded nav) */
     if ([vc isKindOfClass:[UINavigationController class]] &&
         [(UINavigationController *)vc viewControllers].count > 1) {
-        BXLog(@"nav-for-vc self: %@ stack=%lu", NSStringFromClass([vc class]),
+        BXVerboseLog(@"nav-for-vc self: %@ stack=%lu", NSStringFromClass([vc class]),
               (unsigned long)[(UINavigationController *)vc viewControllers].count);
         return (UINavigationController *)vc;
     }
@@ -941,13 +1025,13 @@ static UINavigationController *BXNavForViewController(UIViewController *vc) {
     while (cur && guard++ < 32) {
         UINavigationController *nav = [cur navigationController];
         if ([nav isKindOfClass:[UINavigationController class]] && nav.viewControllers.count > 1) {
-            BXLog(@"nav-for-vc parent: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
+            BXVerboseLog(@"nav-for-vc parent: %@ stack=%lu vc=%@", NSStringFromClass([nav class]),
                   (unsigned long)[nav viewControllers].count, NSStringFromClass([vc class]));
             return nav;
         }
         if ([cur isKindOfClass:[UINavigationController class]] &&
             [(UINavigationController *)cur viewControllers].count > 1) {
-            BXLog(@"nav-for-vc parentNav: %@ stack=%lu vc=%@", NSStringFromClass([cur class]),
+            BXVerboseLog(@"nav-for-vc parentNav: %@ stack=%lu vc=%@", NSStringFromClass([cur class]),
                   (unsigned long)[(UINavigationController *)cur viewControllers].count,
                   NSStringFromClass([vc class]));
             return (UINavigationController *)cur;
@@ -964,7 +1048,7 @@ static UINavigationController *BXNavForViewController(UIViewController *vc) {
         if (nav.viewControllers.count > 1 &&
             (!best || nav.viewControllers.count > best.viewControllers.count)) best = nav;
     }
-    if (best) BXLog(@"nav-for-vc fallback: %@ stack=%lu vc=%@", NSStringFromClass([best class]),
+    if (best) BXVerboseLog(@"nav-for-vc fallback: %@ stack=%lu vc=%@", NSStringFromClass([best class]),
                     (unsigned long)[best viewControllers].count, NSStringFromClass([vc class]));
     return best;
 }
@@ -1108,7 +1192,7 @@ static Class BXFilesNativePanDelegateClass(void) {
                 @try { ipg = [nav interactivePopGestureRecognizer]; } @catch (NSException *e) { }
                 if (ipg && ([ipg state] == UIGestureRecognizerStateBegan ||
                             [ipg state] == UIGestureRecognizerStateChanged)) return NO;
-                BXLog(@"v60: files native pan shouldBegin YES");
+                BXVerboseLog(@"v60: files native pan shouldBegin YES");
                 return YES;
             } @catch (NSException *e) { return NO; }
         });
@@ -1214,13 +1298,13 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
     /* v58 - diagnostic: log whether a Files-app pan would be (mis)taken for
      * an app-native back. Behaviour unchanged (still yields) so this version
      * only observes; the log tells us whether the yield is what kills Files. */
-    if (BXIsFilesApp()) BXLog(@"v58: files entering app-native-back-yield probe");
+    if (BXIsFilesApp()) BXVerboseLog(@"v58: files entering app-native-back-yield probe");
 
     /* v42 - Bilibili's player pan is not a back gesture: never yield to it,
      * otherwise the global right-swipe back is swallowed on the video page
      * (field-confirmed in BXEdgeSwipeBack.log). Scoped to Bilibili only. */
     if (BXIsBilibiliApp()) {
-        BXLog(@"v42: bilibili - skip app-native-back yield");
+        BXVerboseLog(@"v42: bilibili - skip app-native-back yield");
         return NO;
     }
 
@@ -1253,7 +1337,7 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             UIPanGestureRecognizer *pg = (UIPanGestureRecognizer *)g;
             CGPoint tr = [pg translationInView:v];
             if (tr.x > 10.0 && tr.x >= fabs(tr.y) * 0.8) {
-                BXLog(@"yield: app native back pan %@ state=%ld tx=%.1f on %@",
+                BXVerboseLog(@"yield: app native back pan %@ state=%ld tx=%.1f on %@",
                       NSStringFromClass([g class]), (long)s, tr.x, NSStringFromClass([v class]));
                 return YES;
             }
@@ -1287,7 +1371,7 @@ static BOOL BXInPhotoViewerAtPoint(UIView *root, CGPoint pInRoot) {
             CGFloat zoom = 1.0;
             if ([sv respondsToSelector:@selector(zoomScale)]) zoom = [sv zoomScale];
             if (pagingWide || zoom > 1.01) {
-                BXLog(@"v64: photo-viewer scroll %@ paging=%d zoom=%.2f",
+                BXVerboseLog(@"v64: photo-viewer scroll %@ paging=%d zoom=%.2f",
                       NSStringFromClass([v class]), pagingWide, zoom);
                 return YES;
             }
@@ -1366,7 +1450,7 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  */
 static void BXPerformBack(BOOL isGlobal) {
     if (BXTransitionInFlight()) {
-        BXLog(@"back: skip, system transition already in flight");
+        BXVerboseLog(@"back: skip, system transition already in flight");
         return;
     }
 
@@ -1383,7 +1467,7 @@ static void BXPerformBack(BOOL isGlobal) {
 
     UINavigationController *nav = BXNavForViewController(hitVC);
     if (BXIsFilesApp()) {
-        BXLog(@"v58: files back global=%d hitVC=%@ nav=%@ stack=%lu top=%@",
+        BXVerboseLog(@"v58: files back global=%d hitVC=%@ nav=%@ stack=%lu top=%@",
               isGlobal, NSStringFromClass([hitVC class]),
               NSStringFromClass([nav class]),
               (unsigned long)(nav ? nav.viewControllers.count : 0),
@@ -1396,7 +1480,7 @@ static void BXPerformBack(BOOL isGlobal) {
          * change is instant; the short fade layer animation is purely visual. */
         BXQuickBackAnimation(nav.view, kCATransitionFade, nil);
         [nav popViewControllerAnimated:NO];
-        BXLog(@"back: nav pop one level (quick fade) -> %@",
+        BXVerboseLog(@"back: nav pop one level (quick fade) -> %@",
               NSStringFromClass([[nav topViewController] class]));
         return;
     }
@@ -1408,12 +1492,12 @@ static void BXPerformBack(BOOL isGlobal) {
         UIView *container = uivc.view.superview ?: uivc.view;
         BXQuickBackAnimation(container, kCATransitionFade, nil);
         [uivc dismissViewControllerAnimated:NO completion:nil];
-        BXLog(@"back: dismiss one presented VC (quick fade)");
+        BXVerboseLog(@"back: dismiss one presented VC (quick fade)");
         return;
     }
 
     if (BXWKWebGoBack(window, 0)) {
-        BXLog(@"back: webview go back one page");
+        BXVerboseLog(@"back: webview go back one page");
         return;
     }
 
@@ -1432,12 +1516,12 @@ static void BXPerformBack(BOOL isGlobal) {
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
             [app performSelector:suspendSel];
 #pragma clang diagnostic pop
-            BXLog(@"back: at root, go home");
+            BXVerboseLog(@"back: at root, go home");
         } else {
-            BXLog(@"back: at root, no home selector available");
+            BXVerboseLog(@"back: at root, no home selector available");
         }
     } else {
-        BXLog(@"back: at root, global stop (no go-home)");
+        BXVerboseLog(@"back: at root, global stop (no go-home)");
     }
 }
 
@@ -1456,9 +1540,9 @@ static Class BXDelegateClass(void) {
                 if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
                 NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
                 NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
-                BXLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
+                BXVerboseLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
                 BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
-                if (!enabled) { BXLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
+                if (!enabled) { BXVerboseLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
 
                 /* v60: in the Files app, the native nav pan (PanCake-style
                  * handleNavigationTransition:) drives the pop for LEFT->RIGHT
@@ -1470,13 +1554,13 @@ static Class BXDelegateClass(void) {
                  * and BOTH window pans remain the original fallback. */
                 if (BXIsFilesApp() && sBXFilesNativePanInstalled &&
                     mode == kBXModeGlobal) {
-                    BXLog(@"v60: files global window-pan yields to native nav pan");
+                    BXVerboseLog(@"v60: files global window-pan yields to native nav pan");
                     return NO;
                 }
 
                 UIView *view = [g view];
                 CGFloat width = CGRectGetWidth(view.bounds);
-                if (width < 40) { BXLog(@"diag41: shouldBegin NO narrow width=%.1f", width); return NO; }
+                if (width < 40) { BXVerboseLog(@"diag41: shouldBegin NO narrow width=%.1f", width); return NO; }
                 CGPoint p = [(UIPanGestureRecognizer *)g locationInView:view];
 
                 /* v30: check BOTH the pan's window and the exact touch point.
@@ -1485,16 +1569,16 @@ static Class BXDelegateClass(void) {
                  * whose views are UIInputView subclasses. Ordinary comment /
                  * search text views are NOT matched (Bilibili stays working). */
                 if (BXIsKeyboardInputChain(view)) {
-                    BXLog(@"shouldBegin skip keyboard/input chain class=%@",
+                    BXVerboseLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([view class]));
-                    if (BXIsFilesApp()) BXLog(@"v58: files blocked by keyboard/input chain view");
+                    if (BXIsFilesApp()) BXVerboseLog(@"v58: files blocked by keyboard/input chain view");
                     return NO;
                 }
                 UIView *kbHit = BXHitViewAtPoint(view, p);
                 if (kbHit && kbHit != view && BXIsKeyboardInputChain(kbHit)) {
-                    BXLog(@"shouldBegin skip keyboard/input chain class=%@",
+                    BXVerboseLog(@"shouldBegin skip keyboard/input chain class=%@",
                           NSStringFromClass([kbHit class]));
-                    if (BXIsFilesApp()) BXLog(@"v58: files blocked by keyboard/input chain hit");
+                    if (BXIsFilesApp()) BXVerboseLog(@"v58: files blocked by keyboard/input chain hit");
                     return NO;
                 }
 
@@ -1505,7 +1589,7 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeGlobal && !BXIsBilibiliApp() &&
                     !BXIsFilesApp() &&
                     BXInPhotoViewerAtPoint(view, p)) {
-                    BXLog(@"v64: skip global back in photo viewer");
+                    BXVerboseLog(@"v64: skip global back in photo viewer");
                     return NO;
                 }
 
@@ -1539,10 +1623,10 @@ static Class BXDelegateClass(void) {
                     NSString *leaf = nil;
                     BOOL sheet = BXIsBiliSheetLeaf(hitVC, &leaf);
                     if (sheet) {
-                        BXLog(@"v58: bili sheet leaf=%@ - full yield to app", leaf ?: @"?");
+                        BXVerboseLog(@"v58: bili sheet leaf=%@ - full yield to app", leaf ?: @"?");
                         return NO;
                     }
-                    BXLog(@"v58: bili leaf=%@ not sheet - keep v42 back", leaf ?: @"?");
+                    BXVerboseLog(@"v58: bili leaf=%@ not sheet - keep v42 back", leaf ?: @"?");
                 }
 
                 /* Remember the list under the start point and its offset, so
@@ -1565,21 +1649,21 @@ static Class BXDelegateClass(void) {
                 if (mode == kBXModeEdge) {
                     CGFloat band = MIN(kBXEdgeBand, width * 0.4);
                     ok = (p.x >= width - band);
-                    if (BXDebugLog()) BXLog(@"shouldBegin edge x=%.1f width=%.1f band=%.1f ok=%d",
+                    BXVerboseLog(@"shouldBegin edge x=%.1f width=%.1f band=%.1f ok=%d",
                                             p.x, width, band, ok);
                 } else {
-                    BXLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
+                    BXVerboseLog(@"shouldBegin global x=%.1f y=%.1f", p.x, p.y);
                 }
-                BXLog(@"diag41: shouldBegin result mode=%ld ok=%d x=%.1f y=%.1f view=%@",
+                BXVerboseLog(@"diag41: shouldBegin result mode=%ld ok=%d x=%.1f y=%.1f view=%@",
                       (long)mode, ok, p.x, p.y, NSStringFromClass([view class]));
                 if (BXIsFilesApp()) {
-                    BXLog(@"v58: files shouldBegin mode=%ld ok=%d hitVC=%@ view=%@",
+                    BXVerboseLog(@"v58: files shouldBegin mode=%ld ok=%d hitVC=%@ view=%@",
                           (long)mode, ok, NSStringFromClass([hitVC class]),
                           NSStringFromClass([view class]));
                 }
                 return ok;
             } @catch (NSException *e) {
-                BXLog(@"shouldBegin exception: %@", e);
+                BXVerboseLog(@"shouldBegin exception: %@", e);
                 return NO;
             }
         });
@@ -1598,7 +1682,7 @@ static Class BXDelegateClass(void) {
                  * would flood the file and the synchronous file IO could hurt
                  * the swipe feel - which must stay exactly as v40. */
                 if ([o isKindOfClass:[UIPanGestureRecognizer class]]) {
-                    BXLog(@"diag41: simQUERY ours=%@ other=%@ otherState=%ld",
+                    BXVerboseLog(@"diag41: simQUERY ours=%@ other=%@ otherState=%ld",
                           NSStringFromClass([g class]), NSStringFromClass([o class]), (long)[o state]);
                 }
                 /* v39 - ROOT CAUSE of the Bilibili vertical-video global-back
@@ -1633,10 +1717,10 @@ static Class BXDelegateClass(void) {
                         }
                     } @catch (NSException *e) { /* ignore */ }
                     if (isRealStockPop) {
-                        BXLog(@"diag41: simRESULT EXCLUSIVE(stock pop) other=%@", NSStringFromClass([o class]));
+                        BXVerboseLog(@"diag41: simRESULT EXCLUSIVE(stock pop) other=%@", NSStringFromClass([o class]));
                         return NO;   /* keep stock pop exclusive */
                     }
-                    BXLog(@"v39: coexist with app edge pan %@",
+                    BXVerboseLog(@"v39: coexist with app edge pan %@",
                           NSStringFromClass([o class]));
                     return YES;                      /* app's own pan: coexist */
                 }
@@ -1670,7 +1754,7 @@ static Class BXDelegateClass(void) {
                             if (onCell) {
                                 UIGestureRecognizerState os = [o state];
                                 if (os == UIGestureRecognizerStateBegan || os == UIGestureRecognizerStateChanged) {
-                                    BXLog(@"messages: suppress gesture %@ state=%ld",
+                                    BXVerboseLog(@"messages: suppress gesture %@ state=%ld",
                                           NSStringFromClass([o class]), (long)os);
                                     [o setEnabled:NO];
                                     UIGestureRecognizer *weakO = o;
@@ -1745,15 +1829,15 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSNumber *_diagMode = objc_getAssociatedObject(pan, &kBXModeKey);
     long _diagM = _diagMode ? [_diagMode integerValue] : -1;
     if (st == UIGestureRecognizerStateBegan) {
-        BXLog(@"diag41: pan BEGAN mode=%ld touch reached our recognizer", _diagM);
-        if (BXIsFilesApp()) BXLog(@"v58: files pan BEGAN mode=%ld", _diagM);
+        BXVerboseLog(@"diag41: pan BEGAN mode=%ld touch reached our recognizer", _diagM);
+        if (BXIsFilesApp()) BXVerboseLog(@"v58: files pan BEGAN mode=%ld", _diagM);
         return;
     }
     if (st == UIGestureRecognizerStateCancelled || st == UIGestureRecognizerStateFailed) {
         CGPoint _dt = [pan translationInView:[pan view]];
-        BXLog(@"diag41: pan TERMINATED mode=%ld state=%ld tx=%.1f ty=%.1f (COMPETITION LOST)",
+        BXVerboseLog(@"diag41: pan TERMINATED mode=%ld state=%ld tx=%.1f ty=%.1f (COMPETITION LOST)",
               _diagM, (long)st, _dt.x, _dt.y);
-        if (BXIsFilesApp()) BXLog(@"v58: files pan TERMINATED state=%ld tx=%.1f",
+        if (BXIsFilesApp()) BXVerboseLog(@"v58: files pan TERMINATED state=%ld tx=%.1f",
                                   (long)st, _dt.x);
         return;
     }
@@ -1769,7 +1853,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     NSValue *_dbgSS = objc_getAssociatedObject(pan, &kBXStartScreenKey);
     CGPoint _dbgS = _dbgSS ? [_dbgSS CGPointValue] : _dbgNow;
     CGPoint _dbgScreenDelta = CGPointMake(_dbgNow.x - _dbgS.x, _dbgNow.y - _dbgS.y);
-    BXLog(@"v40: pan in mode=%ld st=%ld tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f",
+    BXVerboseLog(@"v40: pan in mode=%ld st=%ld tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f",
           (long)(_dbgMode ? [_dbgMode integerValue] : -1), (long)st,
           _dbgT.x, _dbgT.y, _dbgScreenDelta.x, _dbgScreenDelta.y);
 
@@ -1871,7 +1955,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
             CGFloat movedX = fabs(nowOff.x - startOff.x);
             CGFloat movedY = fabs(nowOff.y - startOff.y);
             if (movedX > 12.0 || movedY > 12.0) {
-                BXLog(@"v37: ignore list drift for global back movedX=%.1f movedY=%.1f tx=%.1f",
+                BXVerboseLog(@"v37: ignore list drift for global back movedX=%.1f movedY=%.1f tx=%.1f",
                       movedX, movedY, t.x);
             }
         }
@@ -1883,9 +1967,9 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
          * unconditionally - a dropped quick swipe was invisible before because
          * this line sat behind the debug switch, which hid the actual cause. */
         if (st == UIGestureRecognizerStateEnded) {
-            BXLog(@"ignore mode=%ld st=ended h=%d e=%d start=%.1f tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f vx=%.1f vy=%.1f",
+            BXVerboseLog(@"ignore mode=%ld st=ended h=%d e=%d start=%.1f tx=%.1f ty=%.1f sdx=%.1f sdy=%.1f vx=%.1f vy=%.1f",
                   (long)mode, horizontal, enough, start.x, t.x, t.y, d.x, d.y, v.x, v.y);
-            if (BXIsFilesApp()) BXLog(@"v58: files gate reject horizontal=%d enough=%d sdx=%.1f",
+            if (BXIsFilesApp()) BXVerboseLog(@"v58: files gate reject horizontal=%d enough=%d sdx=%.1f",
                                       horizontal, enough, d.x);
         }
         return;
@@ -1903,20 +1987,20 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
         CFAbsoluteTime now0 = CFAbsoluteTimeGetCurrent();
         if (!appActive && sAppNativePanAt > 0 && now0 - sAppNativePanAt < 0.20) {
             appActive = YES;
-            BXLog(@"yield: app native back pan just ended dt=%.2f", now0 - sAppNativePanAt);
+            BXVerboseLog(@"yield: app native back pan just ended dt=%.2f", now0 - sAppNativePanAt);
         }
         if (appActive) {
             sAppNativePanAt = now0;
             objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (BXIsFilesApp()) BXLog(@"v58: files YIELD to app-native-back pan - skipped");
+            if (BXIsFilesApp()) BXVerboseLog(@"v58: files YIELD to app-native-back pan - skipped");
             return;
         }
     }
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - sLastFire < kBXBackCooldown) {
-        BXLog(@"cooldown ignore dt=%.2f", now - sLastFire);
+        BXVerboseLog(@"cooldown ignore dt=%.2f", now - sLastFire);
         return;
     }
     sLastFire = now;
@@ -1926,11 +2010,11 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     objc_setAssociatedObject(pan, &kBXConsumedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    BXLog(@"recognize mode=%@ state=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
+    BXVerboseLog(@"recognize mode=%@ state=%@ tx=%.1f ty=%.1f vx=%.1f vy=%.1f startX=%.1f",
           isGlobal ? @"global" : @"edge",
           st == UIGestureRecognizerStateChanged ? @"changed" : @"ended",
           t.x, t.y, v.x, v.y, start.x);
-    if (BXIsFilesApp()) BXLog(@"v58: files RECOGNIZED mode=%@ - about to BXPerformBack",
+    if (BXIsFilesApp()) BXVerboseLog(@"v58: files RECOGNIZED mode=%@ - about to BXPerformBack",
                               isGlobal ? @"global" : @"edge");
 
     Class haptic = objc_getClass("BXHaptic");
@@ -1940,7 +2024,7 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
 
     /* Do the real one-level back directly (BXRouter +routeTap needs a tapID
      * context and was proven a no-op in the field). */
-    BXLog(@"perform one-step back mode=%@", isGlobal ? @"global" : @"edge");
+    BXVerboseLog(@"perform one-step back mode=%@", isGlobal ? @"global" : @"edge");
     BXPerformBack(isGlobal);
 }
 
@@ -2120,6 +2204,9 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             if (dom) { CFPreferencesAppSynchronize(dom); CFRelease(dom); }
         }
         [[NSUserDefaults standardUserDefaults] synchronize];
+        /* v71: rebuild the in-memory preference snapshot FIRST, so the sync
+         * and the runtime gate below read the just-changed values. */
+        BXRefreshPrefsCache();
         BXSyncMasterToProviders();
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
@@ -2134,6 +2221,9 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
 
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
+        /* v71: load the whole preference snapshot ONCE at process start. All
+         * later gesture-path reads use the in-memory copy. */
+        BXRefreshPrefsCache();
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
@@ -2150,6 +2240,7 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());
         BXLog(@"v69: battery-safe logging + throttled gate loaded");
+        BXLog(@"v71: cached prefs + verbose-only hot logs loaded");
 
         /* v65.1: PanCake is bundled verbatim but injects everywhere. Gate its
          * recognizers at runtime whenever this process must not use PanCake.
