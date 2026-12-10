@@ -460,6 +460,12 @@ static BOOL BXSetContainsCanonical(NSSet *set, NSString *bid) {
     return NO;
 }
 
+/* v85: forward declaration. BXSuppressThirdPartyAssociatedInWindows (below at
+ * ~line 657) calls BXAppInEdgeBlocked, whose definition lives further down at
+ * ~line 726. C needs the declaration BEFORE the call, otherwise both arm64 and
+ * arm64e fail with "use of undeclared identifier 'BXAppInEdgeBlocked'". */
+static BOOL BXAppInEdgeBlocked(void);
+
 static BOOL BXAppInGlobalBlocked(void) {
     /* v84: THE third-party global-block fix. PanCake and leftPan do NOT use a
      * process-local snapshot for their per-app blacklist - they read the LIVE
@@ -703,10 +709,6 @@ static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
 static UINavigationController *BXFindNav(id vc, NSInteger depth);
 static id BXTopViewController(void);
 static UIWindow *BXKeyWindow(void);
-/* v85: BXSuppressThirdPartyAssociatedInWindows (above) calls this before its
- * definition below; without this forward decl the arm64/arm64e compile fails
- * with "use of undeclared identifier 'BXAppInEdgeBlocked'". */
-static BOOL BXAppInEdgeBlocked(void);
 
 /* ---------------- v67: authoritative third-party runtime gate ----------------
  * Field log 全局返回.log proved the old approach (swizzling PanCake/leftPan
