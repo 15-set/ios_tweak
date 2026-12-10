@@ -146,6 +146,9 @@ jobs:
             "v84: calling FBSystemService exitAndRelaunch:YES" \
             "v84: killed SpringBoard by pid via sysctl+kill" \
             "com.colorblack.bottomx.do-respring" \
+            "v85: associated gate ACTIVE master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d" \
+            "v85: native interactivePop bid=%@ setEnabled=%d globalBlk=%d" \
+            "dismissCurrentViewController" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \

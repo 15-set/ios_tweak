@@ -655,13 +655,22 @@ static void BXSuppressThirdPartyAssociatedOnView(UIView *view) {
 }
 
 static void BXSuppressThirdPartyAssociatedInWindows(void) {
-    /* v76: any of the three switches can now require a provider to stand
-     * down. Only skip the sweep when ALL of them allow both providers. */
     BOOL master = BXMasterEnabled();
     BOOL globalOn = BXGlobalSwitchOn();
     BOOL edgeOn = BXEdgeSwitchOn();
-    if (master && globalOn && edgeOn) return;
-    int mask = (master ? 1 : 0) | (globalOn ? 2 : 0) | (edgeOn ? 4 : 0);
+    BOOL globalBlocked = BXAppInGlobalBlocked();
+    BOOL edgeBlocked = BXAppInEdgeBlocked();
+    /* v85: THE bug in 全局返回(15).log. The old guard was
+     *   if (master && globalOn && edgeOn) return;
+     * With all three switches ON (the normal state) this returned BEFORE ever
+     * scanning the window, so a per-app blocklist hit never disabled PanCake's
+     * already-attached recognizer - even though BXPanCakeMustStandDown() was YES.
+     * That is why `gate third-party disabled` was ZERO and the blocked 陌陌 still
+     * popped. Now sweep whenever ANY provider must stand down, including a
+     * blocklist hit in this app. */
+    if (master && globalOn && edgeOn && !globalBlocked && !edgeBlocked) return;
+    int mask = (master ? 1 : 0) | (globalOn ? 2 : 0) | (edgeOn ? 4 : 0) |
+               (globalBlocked ? 8 : 0) | (edgeBlocked ? 16 : 0);
     static int sLastGateMask = -1;
     if (mask != sLastGateMask) {
         sLastGateMask = mask;
@@ -669,11 +678,15 @@ static void BXSuppressThirdPartyAssociatedInWindows(void) {
             BXLog(@"v66: master OFF - runtime gate active");
         BXLog(@"v76: provider gate active master=%d global=%d edge=%d",
               master, globalOn, edgeOn);
+        BXLog(@"v85: associated gate ACTIVE master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d",
+              master, globalOn, edgeOn, globalBlocked, edgeBlocked);
     }
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
-    for (UIWindow *w in [app windows])
-        BXSuppressThirdPartyAssociatedOnView([w rootViewController].view ?: w);
+    for (UIWindow *w in [app windows]) {
+        BXSuppressThirdPartyAssociatedOnView(w);
+        BXSuppressThirdPartyAssociatedOnView([w rootViewController].view ?: nil);
+    }
 }
 
 static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
@@ -750,7 +763,24 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
     if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
     /* never touch one of ours */
     if (objc_getAssociatedObject(g, &kBXPanKey)) return NO;
-    SEL action = sel_registerName("handleNavigationTransition:");
+
+    /* v85: 全局返回(15).log proved the v67 classifier was too narrow. PanCake's
+     * WHOLE-PAGE back pan (pancake_dismissPanGestureRecognizer) does NOT use
+     * handleNavigationTransition: - strings in PanCake.dylib show it targets
+     * `dismissCurrentViewController` (C++ mangled dismissCurrentViewControllerv)
+     * and `dismissViewControllerAnimated:completion:`. The old single-action
+     * check returned NO for it, so `gate third-party disabled` was ZERO all log
+     * and the blocked app still popped. Accept every known back-action. */
+    static NSArray *sBackActions = nil;
+    static dispatch_once_t sOnce;
+    dispatch_once(&sOnce, ^{
+        sBackActions = @[
+            NSStringFromSelector(sel_registerName("handleNavigationTransition:")),
+            NSStringFromSelector(sel_registerName("dismissCurrentViewController")),
+            NSStringFromSelector(sel_registerName("dismissCurrentViewController:")),
+            NSStringFromSelector(sel_registerName("dismissViewControllerAnimated:completion:")),
+        ];
+    });
     /* UIGestureRecognizer stores its targets in the private _targets array of
      * UITargetedGestureRecognizerAction objects, each with a `_action` ivar. */
     NSArray *targets = nil;
@@ -759,7 +789,21 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
         NSString *act = nil;
         @try { act = [t valueForKey:@"_action"]; } @catch (NSException *e) { act = nil; }
         if (!act) @try { act = [t valueForKey:@"action"]; } @catch (NSException *e) { act = nil; }
-        if ([act isEqualToString:NSStringFromSelector(action)]) return YES;
+        if ([sBackActions containsObject:act]) return YES;
+    }
+    /* v85 fallback: a recognizer stored under a Pancake/leftPan associated key
+     * is a third-party back gesture regardless of which selector its target
+     * currently uses (selectors vary across PanCake versions). Scan the view. */
+    UIView *v = [g view];
+    if (v) {
+        static const char *kKeys[] = {
+            "pancake_dismissPanGestureRecognizer",
+            "pancake_pushBackPoppedVCEdgePanGestureRecognizer",
+            "screenDismissPanGestureRecognizer",
+            "screenEdgePanGestureRecognizer",
+        };
+        for (size_t i = 0; i < sizeof(kKeys)/sizeof(kKeys[0]); i++)
+            if (objc_getAssociatedObject(v, sel_registerName(kKeys[i])) == g) return YES;
     }
     return NO;
 }
@@ -838,6 +882,36 @@ static void BXGateThirdPartyGesturesNow(void) {
     BOOL edgeBlocked = BXAppInEdgeBlocked();
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
+    /* v85: 全局返回(15).log - the blocked 陌陌 still popped even after our pan
+     * was disabled (global=0) and the list matched (globalBlk=1). simQUERY showed
+     * the survivor was the SYSTEM-native pop (_UIParallaxTransitionPanGesture-
+     * Recognizer). A GLOBAL blocklist hit means "no side-swipe back anywhere in
+     * this app", so disable native pop too. Symmetric: restore it when the app
+     * is no longer blocked (so un-ticking never permanently kills native back).
+     * Gated ONLY on an explicit per-app global-block hit - never on a sub-switch
+     * (preserves the v72 "don't hurt native on a sub-switch" rule). */
+    BOOL nativePopWantEnabled = !globalBlocked || isSys;
+    NSMutableSet *seenNavs = [NSMutableSet set];
+    for (UIWindow *w in [app windows]) {
+        UIViewController *root = [w rootViewController];
+        UINavigationController *nav = BXFindNav(root, 0);
+        @try {
+            if ([root isKindOfClass:[UINavigationController class]])
+                nav = (UINavigationController *)root;
+        } @catch (NSException *e) { /* ignore */ }
+        if (nav && ![seenNavs containsObject:nav]) {
+            [seenNavs addObject:nav];
+            @try {
+                UIGestureRecognizer *ipg = [nav interactivePopGestureRecognizer];
+                if (ipg && ipg.enabled != nativePopWantEnabled) {
+                    [ipg setEnabled:nativePopWantEnabled];
+                    BXLog(@"v85: native interactivePop bid=%@ setEnabled=%d globalBlk=%d",
+                          [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                          nativePopWantEnabled, globalBlocked);
+                }
+            } @catch (NSException *e) { /* ignore */ }
+        }
+    }
     NSMutableSet *seen = [NSMutableSet set];
     for (UIWindow *w in [app windows]) {
         BXGateOneView(w, master, isSys, globalOn, edgeOn,
