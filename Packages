@@ -986,3 +986,30 @@ Author: HASHBANG Productions <support@hbang.ws>
 Icon: https://img.chariz.cloud/icon/cephei/icon@3x.png
 Depiction: https://chariz.com/get/cephei
 Support: https://hashbang.productions/support/
+
+Package: com.king.globalback
+Architecture: iphoneos-arm64e
+Version: 0.7.4
+Maintainer: King
+Installed-Size: 3252
+Depends: mobilesubstrate | ellekit, preferenceloader, ws.hbang.common (>= 1.14), com.opa334.altlist, firmware (>= 13.0)
+Conflicts: com.anthopak.pancake-rootless, com.25mao.leftpan
+Replaces: com.anthopak.pancake-rootless, com.25mao.leftpan
+Filename: debs/全局返回-0.7.4-v65-整合版.deb
+Size: 485056
+MD5sum: 70e6cb37910be5941c6e4bced7d167f4
+SHA1: bbeacbcec45dcd1e5482187b212d9e7f91ecd509
+SHA256: 000771b42ce80cffa1c21e7a4565e275c4489ef7399b54b4ad5aeef2922856d5
+SHA512: 18bd57a70bdb0c06f864b2e712a0e8b4ec2f35d573764cab61def66d1040a57a9fbe20fb5dcb8b26b020f8a595935f015736cd5de1b36678dd46c1cea21bd8fd
+Section: 插件
+Description: 三合一返回整合（全局返回 + PanCake + 左滑返回），作者 King。
+ * 系统 App：PanCake 负责整屏左滑返回；其他 App：全局返回负责
+ * 右边缘返回：由「左滑返回」插件接管，灵敏度可调
+ * 一次手势只返回一级；黑白名单可逐 App 屏蔽全局手势 / 右侧返回
+ * 返回速度、手势范围仅作用于全局返回；PanCake 保持默认手感
+ * 保留系统原生侧滑；兼容微信输入法、短信页、B站弹窗、微博看图
+ .
+ * 感谢 Color Black、Mao、AnthoPak
+Name: 全局返回
+Author: King
+Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
