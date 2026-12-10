@@ -312,6 +312,7 @@ static void BXALShowRespringMenu(id me) {
 
 static BOOL sBXRespringBtnInstalled = NO;
 static IMP  sBXRootViewDidLoadOrig = NULL;
+static IMP  sBXRootViewWillAppearOrig = NULL;
 static id   sBXRespringActiveToken = nil;
 static const NSInteger kBXRespringBtnTag = 0x42584258;  /* 'BXBX' */
 
@@ -380,6 +381,18 @@ static void BXALAttachRespringButtonToLivePages(void) {
 static void BXALRootViewDidLoadHook(id me, SEL sel) {
     if (sBXRootViewDidLoadOrig)
         ((void (*)(id, SEL))sBXRootViewDidLoadOrig)(me, sel);
+    BXALInstallExportAction();
+    BXALAttachRespringButton((UIViewController *)me);
+}
+
+/* v79: viewWillAppear fires EVERY time the page becomes visible, including a
+ * cold start after a real respring (where the ctor timers can all expire before
+ * the lazily-loaded preference bundle is ready). Re-attaching here is the
+ * definitive fix for "注销按钮有时候消失 / 导不出日志". Idempotent by tag. */
+static void BXALRootViewWillAppearHook(id me, SEL sel, BOOL animated) {
+    if (sBXRootViewWillAppearOrig)
+        ((void (*)(id, SEL, BOOL))sBXRootViewWillAppearOrig)(me, sel, animated);
+    BXALInstallExportAction();
     BXALAttachRespringButton((UIViewController *)me);
 }
 
@@ -416,6 +429,28 @@ void BXALInstallRespringButton(void) {
     else
         class_addMethod(root, vdl, (IMP)BXALRootViewDidLoadHook,
                         method_getTypeEncoding(m));
+
+    /* v79: also hook viewWillAppear: - the retry that never misses, because
+     * a visible settings page ALWAYS calls it (unlike our delayed timers). */
+    SEL vwa = sel_registerName("viewWillAppear:");
+    Method mw = class_getInstanceMethod(root, vwa);
+    if (mw) {
+        unsigned int wcnt = 0;
+        Method *wown = class_copyMethodList(root, &wcnt);
+        BOOL wHasOwn = NO;
+        for (unsigned int i = 0; i < wcnt; i++) {
+            if (sel_isEqual(method_getName(wown[i]), vwa)) { wHasOwn = YES; break; }
+        }
+        free(wown);
+        sBXRootViewWillAppearOrig = method_getImplementation(mw);
+        if (wHasOwn)
+            method_setImplementation(mw, (IMP)BXALRootViewWillAppearHook);
+        else
+            class_addMethod(root, vwa, (IMP)BXALRootViewWillAppearHook,
+                            method_getTypeEncoding(mw));
+        BXALLog(@"v79: viewWillAppear recheck installed");
+    }
+
     sBXRespringBtnInstalled = YES;
     BXALLog(@"v73: respring button installed");
     /* v74: patch the page that is ALREADY on screen right now. */
@@ -953,9 +988,17 @@ void BXALInstallAppListHook(void) {
         @try {
             Class rootCls = objc_getClass("BottomxRootListController");
             if (rootCls && [me isKindOfClass:rootCls]) {
+                /* v79: install BOTH actions here. The export action used to be
+                 * installed only from the ctor's fixed-delay timers; when the
+                 * preference bundle loaded late (post-respring) those timers
+                 * expired and bxExportSwipeLog: was never injected -> the export
+                 * button existed in Root.plist but tapping it did nothing. The
+                 * specifiers getter is guaranteed to run once the page is real.
+                 * Both installers are idempotent, so this is safe + cheap. */
+                BXALInstallExportAction();
                 BXALInstallRespringButton();
                 BXALAttachRespringButton((UIViewController *)me);
-                BXALLog(@"v75: respring button rechecked from specifiers");
+                BXALLog(@"v79: respring+export actions rechecked from specifiers");
             }
         } @catch (NSException *e) { /* ignore */ }
         @try {

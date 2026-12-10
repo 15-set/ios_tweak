@@ -133,6 +133,9 @@ jobs:
             "v78: hard respring via FBSystemService exitAndRelaunch:YES" \
             "v78: killing self (Preferences) for cold start" \
             "v78: killall -9 SpringBoard fallback spawned" \
+            "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
+            "v79: respring+export actions rechecked from specifiers" \
+            "v79: viewWillAppear recheck installed" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \

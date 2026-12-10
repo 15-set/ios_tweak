@@ -2288,6 +2288,66 @@ static void BXSyncMasterToProviders(void) {
           master, globalOn, edgeOn);
 }
 
+/* v79: mirror the authoritative per-app blocklists to the closed-source
+ * providers. When AltList is installed the settings lists are rendered by the
+ * NATIVE ATLApplicationListMultiSelectionController, which writes its own
+ * domain but never posts settings.changed and never mirrors to PanCake. Field
+ * log 全局返回(9) showed `globalBlk=0 edgeBlk=0` forever and no "global block
+ * wrote PanCake blacklistedApps" line — the native path bypassed all of our
+ * fallback mirror code. Now Root.plist gives both list cells a PostNotification
+ * and this mirror runs on every settings change in EVERY process:
+ *   com.colorblack.bottomx/GlobalBlockedApps -> com.anthopak.pancake/blacklistedApps
+ * We never touch a provider's `enabled` here (that stayed the v76 feedback
+ * loop); this is a one-way array mirror of the user's explicit block choices. */
+static void BXMirrorBlocklistsToProviders(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *bx = [ud persistentDomainForName:kBXDomain] ?: @{};
+    id g = bx[@"GlobalBlockedApps"];
+    if (!g) return;   /* user never edited the global block list - leave PanCake alone */
+    NSArray *ids = nil;
+    if ([g isKindOfClass:[NSArray class]]) ids = (NSArray *)g;
+    else if ([g isKindOfClass:[NSSet class]]) ids = [(NSSet *)g allObjects];
+    if (!ids) return;
+    @try {
+        CFStringRef cfKey = CFStringCreateWithCString(NULL, "blacklistedApps", kCFStringEncodingUTF8);
+        CFStringRef cfDom = CFStringCreateWithCString(NULL, "com.anthopak.pancake", kCFStringEncodingUTF8);
+        if (cfKey && cfDom) {
+            CFPreferencesSetAppValue(cfKey, (__bridge CFPropertyListRef)ids, cfDom);
+            CFPreferencesAppSynchronize(cfDom);
+            CFRelease(cfKey);
+            CFRelease(cfDom);
+        }
+    } @catch (NSException *e) { /* next path */ }
+    @autoreleasepool {
+        NSString *file = @"com.anthopak.pancake.plist";
+        for (NSString *dir in @[@"/var/mobile/Library/Preferences",
+                                @"/var/jb/var/mobile/Library/Preferences",
+                                @"/private/var/mobile/Library/Preferences",
+                                @"/private/var/jb/var/mobile/Library/Preferences"]) {
+            NSString *path = [dir stringByAppendingPathComponent:file];
+            @try {
+                NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
+                                          ?: [NSMutableDictionary dictionary];
+                d[@"blacklistedApps"] = ids;
+                [d writeToFile:path atomically:YES];
+            } @catch (NSException *e) { /* next path */ }
+        }
+    }
+    /* PanCake PrefsBridge listens on the DISTRIBUTED center. */
+    @try {
+        Class dnc = objc_getClass("NSDistributedNotificationCenter");
+        if (dnc) {
+            id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
+            if (center)
+                ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
+                    center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
+                    @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
+        }
+    } @catch (NSException *e) { /* ignore */ }
+    BXLog(@"v79: mirrored %lu global-block ids to PanCake blacklistedApps",
+          (unsigned long)ids.count);
+}
+
 static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
                                 CFStringRef name, const void *object,
                                 CFDictionaryRef userInfo) {
@@ -2300,11 +2360,15 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             CFStringRef dom = CFStringCreateWithCString(NULL, kBXDomain.UTF8String,
                                                         kCFStringEncodingUTF8);
             if (dom) { CFPreferencesAppSynchronize(dom); CFRelease(dom); }
+            CFStringRef lpDom = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
+                                                         kCFStringEncodingUTF8);
+            if (lpDom) { CFPreferencesAppSynchronize(lpDom); CFRelease(lpDom); }
         }
         [[NSUserDefaults standardUserDefaults] synchronize];
         /* v71: rebuild the in-memory preference snapshot FIRST, so the sync
          * and the runtime gate below read the just-changed values. */
         BXRefreshPrefsCache();
+        BXMirrorBlocklistsToProviders();   /* v79: native AltList path mirror */
         BXSyncMasterToProviders();
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
