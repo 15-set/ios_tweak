@@ -88,18 +88,24 @@ jobs:
 
           echo "=== 必须存在的字符串 ==="
           for s in \
-            "HZUIEnhance ctor (v3.3.5)" \
-            "%init done - hooked hello120hzPreRootListController" \
+            "HZUIEnhance ctor (v3.3.6)" \
+            "v3.3.6 hooked PSListController.specifiers" \
+            "PSListController" \
             "hello120hzPreRootListController" \
-            "specifiers hook fired" \
             "removed promo cell:" \
             "specifiers: kept=" \
+            "export button appended" \
             "exported report" \
             "bxHZExportReport:" \
+            "action installed on" \
             "hzCap" "com.king.hz100" "cn.zqbb.fix120hz" \
-            "UIActivityViewController" "Hello120Hz" \
-            "UIApplicationDidBecomeActiveNotification"; do
+            "UIActivityViewController"; do
             grep -Fq "$s" "$RUNNER_TEMP/HZUIEnhance.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "=== 禁止出现的旧标记(防缓存) ==="
+          for s in \
+            "cell:4" "v3.3.5" "specifiers hook fired"; do
+            grep -Fq "$s" "$RUNNER_TEMP/HZUIEnhance.dylib" && { echo "FATAL: 残留旧标记 $s"; exit 1; }
           done
           echo "校验通过"
 

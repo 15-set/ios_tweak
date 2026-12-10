@@ -4,87 +4,118 @@
 #import <objc/message.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <mach-o/dyld.h>
+#import <Preferences/PSSpecifier.h>
 
-/* HZUIEnhance — settings-page cleanup + diagnostic export for Hello 120Hz.
+/* HZUIEnhance v3.3.6 — settings-page cleanup + diagnostic export for Hello 120Hz.
  *
- * 1) filters the promo / affiliate cells at the bottom of the settings page
- *    (QQ group, credits, Hello CPU, Hello keyboard AI, Hello Folder,
- *    Hello Memory Status, Hello Repo, "你好 插件", ...) by matching the
- *    RUN-TIME label (the binary stores strings obfuscated, but PSSpecifier
- *    exposes the clear label once the page is built).
- * 2) appends a "导出日志" (Export Log) button that produces a self-contained
- *    diagnostic report: frame-rate cap / preference domains / device+OS /
- *    loaded tweak modules, then shares it via UIActivityViewController.
+ * RELIABILITY REWRITE (v3.3.6):
+ *   - hook PSListController.specifiers (a class that ALWAYS exists in the
+ *     Preferences process), exactly like the proven BXAppListHook.xm pattern.
+ *     We no longer rely on a late %init against the lazily-loaded
+ *     hello120hzPreRootListController class — that was the reason the button
+ *     never appeared and the page could crash.
+ *   - build the export row with [PSSpecifier preferenceSpecifierNamed:...
+ *     cell:PSButtonCell] using the REAL enum from <Preferences/PSSpecifier.h>
+ *     instead of a hand-guessed `cell:4` magic number.
+ *   - read a specifier's visible text via propertyForKey:/name/title/subtitle
+ *     and by dumping its whole properties dict, so promo cells (custom
+ *     HelloKbAISubtitle* classes) are actually matched.
+ *   - inject the action method with class_addMethod onto the controller class
+ *     so the button target always responds.
  *
- * The dylib is injected ONLY into com.apple.Preferences. It never touches
- * any frame-rate hook, so 0hello120hz / 0aaa100hz keep their byte-identical
- * binaries and the 90/100 Hz behaviour is untouched.
+ * It never touches any frame-rate hook; 0hello120hz / 0aaa100hz stay
+ * byte-identical.
  */
 
 static NSString *const kHZLogFile = @"Hello120HzUI.log";
 
+static NSString *HZLogPath(void) {
+    static NSString *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableArray *cands = [NSMutableArray array];
+        NSString *home = NSHomeDirectory() ?: @"/var/mobile";
+        [cands addObject:[[home stringByAppendingPathComponent:@"Library"] stringByAppendingPathComponent:@"Logs"]];
+        [cands addObject:@"/var/mobile/Library/Logs"];
+        [cands addObject:@"/var/jb/var/mobile/Library/Logs"];
+        for (NSString *dir in cands) {
+            @try {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                NSString *p = [dir stringByAppendingPathComponent:kHZLogFile];
+                if ([@"x" writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+                    cached = p; break;
+                }
+            } @catch (NSException *e) { /* try next */ }
+        }
+        if (!cached) cached = [NSTemporaryDirectory() stringByAppendingPathComponent:kHZLogFile];
+    });
+    return cached;
+}
+
 static void HZUILog(NSString *msg) {
     @try {
-        NSString *dir = @"/var/mobile/Library/Logs";
-        NSString *path = [dir stringByAppendingPathComponent:kHZLogFile];
-        NSString *line = [NSString stringWithFormat:@"%@ %@\n",
-            [NSDate date], msg];
+        NSString *path = HZLogPath();
+        NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
         NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
         if (fh) {
             [fh seekToEndOfFile];
             [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
             [fh closeFile];
         } else {
-            [line writeToFile:path atomically:YES
-                     encoding:NSUTF8StringEncoding error:nil];
+            [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
     } @catch (NSException *e) { /* never break settings */ }
 }
 
-/* ---------- specifier label reader (dynamic, no Preferences.framework link) ---------- */
-static NSString *HZSpecLabel(id spec) {
-    if (!spec) return nil;
-    NSString *label = nil;
+/* ---------- specifier visible-text reader ---------- */
+static NSString *HZSafeString(id v) {
+    return [v isKindOfClass:[NSString class]] ? (NSString *)v : nil;
+}
+
+static NSString *HZSpecText(id spec) {
+    NSMutableString *all = [NSMutableString string];
+    if (!spec) return all;
     @try {
-        SEL nameSel = sel_registerName("name");
-        if ([spec respondsToSelector:nameSel]) {
-            id v = ((id (*)(id, SEL))objc_msgSend)(spec, nameSel);
-            if ([v isKindOfClass:[NSString class]]) label = (NSString *)v;
+        for (NSString *sn in @[@"label", @"name", @"title", @"subtitle", @"footerText"]) {
+            SEL s = sel_registerName([sn UTF8String]);
+            if ([spec respondsToSelector:s]) {
+                NSString *str = HZSafeString(((id (*)(id, SEL))objc_msgSend)(spec, s));
+                if (str.length) [all appendFormat:@" %@", str];
+            }
         }
-        if (!label.length) {
-            SEL pkSel = sel_registerName("propertyForKey:");
-            if ([spec respondsToSelector:pkSel]) {
-                for (NSString *k in @[@"label", @"title", @"headerText"]) {
-                    id v = ((id (*)(id, SEL, id))objc_msgSend)(spec, pkSel, k);
-                    if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) {
-                        label = (NSString *)v;
-                        break;
-                    }
+        SEL ps = sel_registerName("properties");
+        if ([spec respondsToSelector:ps]) {
+            NSDictionary *props = ((id (*)(id, SEL))objc_msgSend)(spec, ps);
+            if ([props isKindOfClass:[NSDictionary class]]) {
+                for (id v in [props allValues]) {
+                    NSString *str = HZSafeString(v);
+                    if (str.length) [all appendFormat:@" %@", str];
                 }
             }
         }
     } @catch (NSException *e) { /* ignore */ }
-    return label;
+    return all;
 }
 
-/* Keywords that identify affiliate / promo cells. Matched case-insensitively
- * against the runtime label. Chinese terms are the primary signal; the ASCII
- * terms are kept because zqbb uses mixed labels (e.g. "Hello CPU (附赠)"). */
 static NSArray *HZPromoKeywords(void) {
+    /* Keep these SPECIFIC enough that the real frame-rate rows
+     * ("80 Hz"/"90 Hz"/"100 Hz"/"120 Hz"/"优选帧率"/"屏蔽异常") are never
+     * removed. Only the affiliate/other-product cells match. */
     return @[
-        @"交流群", @"感谢支持", @"由 zqbb", @"由zqbb",
+        @"交流群", @"感谢支持", @"by zqbb", @"来自 zqbb", @"由 zqbb",
         @"附赠", @"键盘侠", @"管理文件夹", @"内存和线程",
-        @"越狱源", @"你好 插件", @"你好插件",
-        @"hello cpu", @"hello folder", @"hello memory",
-        @"hello repo", @"hello keyboard", @"quickreply",
-        @"加入 qq", @"join qq"
+        @"越狱源", @"你好 插件", @"你好插件", @"欢迎加入", @"加入群",
+        @"hello cpu", @"hello folder", @"hello memory", @"hello repo",
+        @"hello keyboard", @"quickreply", @"hello cpu",
+        @"telegram", @"跟着", @"作者", @"公众号"
     ];
 }
 
 static BOOL HZIsPromoSpec(id spec) {
-    NSString *label = HZSpecLabel(spec);
-    if (!label.length) return NO;
-    NSString *low = [label lowercaseString];
+    NSString *text = HZSpecText(spec);
+    if (!text.length) return NO;
+    NSString *low = [text lowercaseString];
     for (NSString *kw in HZPromoKeywords()) {
         if ([low rangeOfString:kw options:NSCaseInsensitiveSearch].location != NSNotFound)
             return YES;
@@ -96,19 +127,14 @@ static BOOL HZIsPromoSpec(id spec) {
 static NSString *HZPrefDescription(NSString *domain) {
     NSMutableString *out = [NSMutableString string];
     @try {
-        NSDictionary *dom = [[NSUserDefaults standardUserDefaults]
-            persistentDomainForName:domain];
+        NSDictionary *dom = [[NSUserDefaults standardUserDefaults] persistentDomainForName:domain];
         if (dom.count) {
             NSArray *keys = [[dom allKeys] sortedArrayUsingSelector:@selector(compare:)];
-            for (NSString *k in keys) {
-                [out appendFormat:@"    %@ = %@\n", k, [dom objectForKey:k]];
-            }
+            for (NSString *k in keys) [out appendFormat:@"    %@ = %@\n", k, [dom objectForKey:k]];
         } else {
             [out appendString:@"    (no readable keys)\n"];
         }
-    } @catch (NSException *e) {
-        [out appendString:@"    (read error)\n"];
-    }
+    } @catch (NSException *e) { [out appendString:@"    (read error)\n"]; }
     return out;
 }
 
@@ -116,7 +142,7 @@ static NSString *HZLoadedModules(void) {
     NSMutableString *out = [NSMutableString string];
     NSMutableArray *wanted = [NSMutableArray arrayWithObjects:
         @"0hello120hz.dylib", @"0aaa100hz.dylib", @"0aaa90hz.dylib",
-        @"0aaa90hz", @"HZUIEnhance.dylib", nil];
+        @"HZUIEnhance.dylib", nil];
     NSMutableArray *found = [NSMutableArray array];
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
@@ -131,9 +157,7 @@ static NSString *HZLoadedModules(void) {
             }
         }
     }
-    for (NSString *w in wanted) {
-        [found addObject:[NSString stringWithFormat:@"    absent  %@", w]];
-    }
+    for (NSString *w in wanted) [found addObject:[NSString stringWithFormat:@"    absent  %@", w]];
     [out appendString:[found componentsJoinedByString:@"\n"]];
     return out;
 }
@@ -141,33 +165,31 @@ static NSString *HZLoadedModules(void) {
 static NSString *HZBuildReport(void) {
     UIDevice *dev = [UIDevice currentDevice];
     NSMutableString *r = [NSMutableString string];
-    [r appendString:@"==== Hello 120Hz 诊断报告 ====\n"];
-    [r appendFormat:@"生成时间: %@\n", [NSDate date]];
-    [r appendFormat:@"机型: %@\n", [dev model]];
-    [r appendFormat:@"系统: %@ %@\n", [dev systemName], [dev systemVersion]];
-    [r appendFormat:@"整合包: Hello120Hz 3.3.5 (90/100 由 hz100 统一提供)\n\n"];
+    [r appendString:@"==== Hello 120Hz diag ====\n"];
+    [r appendFormat:@"time: %@\n", [NSDate date]];
+    [r appendFormat:@"device: %@\n", [dev model]];
+    [r appendFormat:@"iOS: %@ %@\n", [dev systemName], [dev systemVersion]];
+    [r appendString:@"package: Hello120Hz 3.3.6 (90/100 by com.king.hz100 only)\n\n"];
 
-    [r appendString:@"[当前帧率档位]\n"];
-    CFPropertyListRef capRaw = CFPreferencesCopyAppValue(
-        CFSTR("hzCap"), CFSTR("com.king.hz100"));
+    [r appendString:@"[frame-rate cap]\n"];
+    CFPropertyListRef capRaw = CFPreferencesCopyAppValue(CFSTR("hzCap"), CFSTR("com.king.hz100"));
     NSInteger hzCap = capRaw && CFGetTypeID(capRaw) == CFNumberGetTypeID()
         ? [(__bridge NSNumber *)capRaw integerValue] : 0;
     if (capRaw) CFRelease(capRaw);
-    [r appendFormat:@"    hz100 帧率上限 hzCap = %ld Hz\n", (long)hzCap];
+    [r appendFormat:@"    com.king.hz100/hzCap = %ld\n", (long)hzCap];
 
-    [r appendString:@"\n[偏好域 com.king.hz100]\n"];
+    [r appendString:@"\n[com.king.hz100]\n"];
     [r appendString:HZPrefDescription(@"com.king.hz100")];
-    [r appendString:@"\n[偏好域 cn.zqbb.fix120hz]\n"];
+    [r appendString:@"\n[cn.zqbb.fix120hz]\n"];
     [r appendString:HZPrefDescription(@"cn.zqbb.fix120hz")];
-    [r appendString:@"\n[偏好域 com.king.hz90 (已移除扩展, 仅看残留)]\n"];
+    [r appendString:@"\n[com.king.hz90 (removed)]\n"];
     [r appendString:HZPrefDescription(@"com.king.hz90")];
 
-    [r appendString:@"\n[已加载模块]\n"];
+    [r appendString:@"\n[loaded modules]\n"];
     [r appendString:HZLoadedModules()];
-
-    [r appendString:@"\n[说明]\n"];
-    [r appendString:@"    hzCap 即当前选中的刷新率上限; 90/100 档由 0aaa100hz 提供。\n"];
-    [r appendString:@"    旧的 0aaa90hz 已从整合包移除以消除 90 档重复 hook 冲突。\n"];
+    [r appendString:@"\n[note]\n"];
+    [r appendString:@"    0aaa90hz removed to stop duplicate frame-rate hook.\n"];
+    [r appendString:@"    Select 90/100 to set hzCap; 80/120 stay native ProMotion.\n"];
     return r;
 }
 
@@ -178,13 +200,11 @@ static void HZExportReport(id me) {
         NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
         [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
         if (![text writeToFile:tmp atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
-            HZUILog(@"export write failed");
-            return;
+            HZUILog(@"export write failed"); return;
         }
         NSURL *url = [NSURL fileURLWithPath:tmp];
-        UIActivityViewController *vc =
-            [[UIActivityViewController alloc] initWithActivityItems:@[url]
-                                                applicationActivities:nil];
+        UIActivityViewController *vc = [[UIActivityViewController alloc]
+            initWithActivityItems:@[url] applicationActivities:nil];
         UIViewController *presenter = nil;
         if ([me isKindOfClass:[UIViewController class]]) presenter = (UIViewController *)me;
         if (!presenter) presenter = [[[UIApplication sharedApplication] keyWindow] rootViewController];
@@ -196,106 +216,110 @@ static void HZExportReport(id me) {
                 presenter.view.bounds.size.height-60, 1, 1);
         }
         [presenter presentViewController:vc animated:YES completion:nil];
-        HZUILog([NSString stringWithFormat:@"exported report (%lu bytes)",
-                 (unsigned long)text.length]);
+        HZUILog([NSString stringWithFormat:@"exported report (%lu bytes)", (unsigned long)text.length]);
     } @catch (NSException *e) {
         HZUILog([NSString stringWithFormat:@"export error %@", [e reason] ?: @"?"]);
     }
 }
 
-/* ---------- build an export button PSSpecifier dynamically ---------- */
-static id HZMakeExportButton(id target) {
-    Class PSSpecifierCls = objc_getClass("PSSpecifier");
-    if (!PSSpecifierCls) return nil;
-    SEL makeSel = sel_registerName("preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
-    if (![PSSpecifierCls respondsToSelector:makeSel]) return nil;
-    id btn = nil;
-    @try {
-        // cell 4 = PSButtonCell in libpreference
-        btn = ((id (*)(id, SEL, id, id, SEL, SEL, id, NSInteger, id))objc_msgSend)(
-            PSSpecifierCls, makeSel,
-            @"导出日志 (诊断报告)", target, NULL, NULL, nil, (NSInteger)4, nil);
-        SEL setProp = sel_registerName("setProperty:forKey:");
-        ((void (*)(id, SEL, id, id))objc_msgSend)(btn, setProp,
-            @"bxHZExportReport:", @"action");
-    } @catch (NSException *e) {
-        HZUILog([NSString stringWithFormat:@"make button error %@", [e reason] ?: @"?"]);
-        return nil;
+/* ---------- build specifiers ---------- */
+static BOOL HZArrayHasExport(NSArray *arr) {
+    for (id s in arr) {
+        @try {
+            NSString *t = HZSpecText(s);
+            if ([t rangeOfString:@"export"].location != NSNotFound ||
+                [t rangeOfString:@"导出"].location != NSNotFound) return YES;
+        } @catch (NSException *e) {}
     }
-    return btn;
+    return NO;
 }
 
-/* ---------- hook the settings controller ---------- */
-%hook hello120hzPreRootListController
-
-- (id)specifiers {
-    id orig = %orig;
-    HZUILog(@"specifiers hook fired");
+static NSArray *HZProcessSpecifiers(id me, NSArray *orig) {
     if (![orig isKindOfClass:[NSArray class]]) return orig;
-    NSMutableArray *out = [NSMutableArray array];
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:orig.count + 2];
     NSUInteger removed = 0;
-    for (id spec in (NSArray *)orig) {
+    for (id spec in orig) {
         if (HZIsPromoSpec(spec)) {
             removed++;
-            HZUILog([NSString stringWithFormat:@"removed promo cell: %@", HZSpecLabel(spec)]);
+            HZUILog([NSString stringWithFormat:@"removed promo cell: %@", HZSpecText(spec)]);
             continue;
         }
         [out addObject:spec];
     }
-    // append export button once (avoid duplicates if specifiers rebuilt)
-    BOOL hasExport = NO;
-    SEL nameSel = sel_registerName("name");
-    for (id s in out) {
+    if (!HZArrayHasExport(out)) {
         @try {
-            if ([s respondsToSelector:nameSel]) {
-                id v = ((id (*)(id, SEL))objc_msgSend)(s, nameSel);
-                if ([v isKindOfClass:[NSString class]] &&
-                    [(NSString *)v rangeOfString:@"导出日志"].location != NSNotFound) {
-                    hasExport = YES; break;
-                }
-            }
-        } @catch (NSException *e) { /* ignore */ }
+            PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"Diagnostics"];
+            [group setProperty:@"Tap to export frame-rate diagnostic report."
+                       forKey:@"footerText"];
+            [out addObject:group];
+            PSSpecifier *btn = [PSSpecifier preferenceSpecifierNamed:@"导出日志 (诊断报告)"
+                                                             target:me
+                                                                set:NULL
+                                                                get:NULL
+                                                             detail:nil
+                                                               cell:PSButtonCell
+                                                               edit:nil];
+            [btn setProperty:@"bxHZExportReport:" forKey:@"action"];
+            [out addObject:btn];
+            HZUILog(@"export button appended");
+        } @catch (NSException *e) {
+            HZUILog([NSString stringWithFormat:@"make button error %@", [e reason] ?: @"?"]);
+        }
     }
-    if (!hasExport) {
-        id btn = HZMakeExportButton(self);
-        if (btn) [out addObject:btn];
-    }
-    HZUILog([NSString stringWithFormat:@"specifiers: kept=%lu removed=%lu export=%d",
-             (unsigned long)out.count, (unsigned long)removed, hasExport]);
+    HZUILog([NSString stringWithFormat:@"specifiers: kept=%lu removed=%lu total=%lu",
+             (unsigned long)(out.count), (unsigned long)removed, (unsigned long)out.count]);
     return out;
 }
 
-%new
-- (void)bxHZExportReport:(id)sender {
-    HZExportReport(self);
+/* ---------- ensure the action method exists on the controller class ---------- */
+static void HZEnsureActionOnClass(Class cls) {
+    if (!cls) return;
+    SEL sel = sel_registerName("bxHZExportReport:");
+    if (class_getInstanceMethod(cls, sel)) return;
+    IMP imp = imp_implementationWithBlock(^(id me, id sender) { HZExportReport(me); });
+    class_addMethod(cls, sel, imp, "v@:@");
+    HZUILog([NSString stringWithFormat:@"action installed on %@", NSStringFromClass(cls)]);
 }
 
-%end
+/* ---------- hook PSListController.specifiers (always available) ---------- */
+static void HZInstallSpecifiersHook(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class ps = objc_getClass("PSListController");
+        if (!ps) { HZUILog(@"PSListController missing"); return; }
+        Method m = class_getInstanceMethod(ps, sel_registerName("specifiers"));
+        if (!m) { HZUILog(@"specifiers method missing"); return; }
+        IMP orig = method_getImplementation(m);
+        IMP imp = imp_implementationWithBlock(^NSArray *(id me) {
+            @try {
+                Class root = objc_getClass("hello120hzPreRootListController");
+                if (root && [me isKindOfClass:root]) {
+                    HZEnsureActionOnClass(root);
+                    NSArray *o = ((NSArray *(*)(id, SEL))orig)(me, sel_registerName("specifiers"));
+                    return HZProcessSpecifiers(me, o);
+                }
+            } @catch (NSException *e) {
+                HZUILog([NSString stringWithFormat:@"spec hook error %@", [e reason] ?: @"?"]);
+            }
+            return ((NSArray *(*)(id, SEL))orig)(me, sel_registerName("specifiers"));
+        });
+        method_setImplementation(m, imp);
+        HZUILog(@"v3.3.6 hooked PSListController.specifiers");
+    });
+}
 
-/* ---------- ctor: retry %init until the preference bundle class is loaded ---------- */
-static dispatch_once_t sOnceInit;
 %ctor {
     @autoreleasepool {
-        HZUILog(@"HZUIEnhance ctor (v3.3.5)");
-        // The preference bundle class is lazy-loaded when the user opens the
-        // page. Retry %init over the first ~60s and on every app-became-active.
-        void (^tryInit)(void) = ^{
-            if (objc_getClass("hello120hzPreRootListController")) {
-                dispatch_once(&sOnceInit, ^{
-                    %init;
-                    HZUILog(@"%init done - hooked hello120hzPreRootListController");
-                });
-            }
-        };
-        tryInit();
-        for (NSNumber *d in @[@0.2, @0.6, @1.2, @2.5, @4.0, @8.0, @15.0, @30.0, @60.0]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                (int64_t)(d.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                tryInit();
+        HZUILog(@"HZUIEnhance ctor (v3.3.6)");
+        HZInstallSpecifiersHook();
+        /* the class is loaded lazily; poll so we also install the action
+         * method as soon as the bundle registers (belt AND suspenders). */
+        for (int i = 0; i < 40; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                Class root = objc_getClass("hello120hzPreRootListController");
+                if (root) HZEnsureActionOnClass(root);
             });
         }
-        [[NSNotificationCenter defaultCenter] addObserverForName:
-            UIApplicationDidBecomeActiveNotification object:nil queue:nil
-            usingBlock:^(NSNotification *note) { tryInit(); }];
     }
 }
