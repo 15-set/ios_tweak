@@ -703,6 +703,10 @@ static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
 static UINavigationController *BXFindNav(id vc, NSInteger depth);
 static id BXTopViewController(void);
 static UIWindow *BXKeyWindow(void);
+/* v85: BXSuppressThirdPartyAssociatedInWindows (above) calls this before its
+ * definition below; without this forward decl the arm64/arm64e compile fails
+ * with "use of undeclared identifier 'BXAppInEdgeBlocked'". */
+static BOOL BXAppInEdgeBlocked(void);
 
 /* ---------------- v67: authoritative third-party runtime gate ----------------
  * Field log 全局返回.log proved the old approach (swizzling PanCake/leftPan
