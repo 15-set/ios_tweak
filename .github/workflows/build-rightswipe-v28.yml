@@ -27,13 +27,13 @@ jobs:
       - name: 安装依赖
         run: |
           set -e
-          # v73: Intel runner 镜像已移除系统 ldid，brew install ldid 会源码编译
-          # openssl@3 十分钟并因 link 冲突失败。ldid 改由 Theos 自带（下一步
-          # 把 $THEOS/bin 加进 PATH）；这里只补 xz/dpkg-deb，且全部容错。
+          # v73: Intel runner 镜像已移除系统 ldid。`brew install ldid` 会源码编译
+          # openssl@3（约十分钟）并可能因 openssl link 冲突返回非零，但 ldid
+          # 二进制确实装进了 Cellar。因此全部容错，最后手动补 /usr/local/bin 软链。
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
           export HOMEBREW_NO_ANALYTICS=1
-          for tool in xz dpkg-deb; do
+          for tool in ldid xz dpkg-deb; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               case "$tool" in
                 dpkg-deb) brew install dpkg >/dev/null 2>&1 || true ;;
@@ -41,7 +41,14 @@ jobs:
               esac
             fi
           done
+          # brew link 冲突时 ldid 已在 Cellar，补一个软链到 PATH。
+          if ! command -v ldid >/dev/null 2>&1; then
+            for d in /usr/local/Cellar/ldid/*/bin/ldid /opt/homebrew/Cellar/ldid/*/bin/ldid; do
+              if [ -x "$d" ]; then ln -sf "$d" /usr/local/bin/ldid; break; fi
+            done
+          fi
           echo "== tool check =="
+          command -v ldid || { echo "FATAL: ldid 不可用"; exit 1; }
           command -v xz || true
           command -v dpkg-deb || true
 
@@ -50,10 +57,6 @@ jobs:
           set -e
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
-          # Theos 自带预编译 ldid，把它放进后续所有步骤的 PATH。
-          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
-          test -x "$HOME/theos/bin/ldid" && echo "theos ldid 就位"
-          command -v ldid
 
       - name: 编译
         run: |
