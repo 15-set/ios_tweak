@@ -2117,6 +2117,8 @@ extern void BXALRegisterSelfControllers(void);
 extern void BXALEnsureATLClass(void);
 /* v66: one-tap export of OUR log as 全局返回.log (not the stock Bottom-x.log). */
 extern void BXALInstallExportAction(void);
+/* v73: top-right respring button with a confirm menu (settings page only). */
+extern void BXALInstallRespringButton(void);
 
 /* ---------------- v65.8: master switch drives all three providers ---------
  * The top "启用全部返回手势" switch (MasterEnabled) must be a REAL master:
@@ -2295,6 +2297,7 @@ __attribute__((constructor)) static void BXInit(void) {
                                dispatch_get_main_queue(), ^{
                     BXALInstallAppListHook();
                     BXALInstallExportAction();
+                    BXALInstallRespringButton();
                     BXALEnsureATLClass();
                 });
             }
