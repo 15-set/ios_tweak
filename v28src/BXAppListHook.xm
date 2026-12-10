@@ -28,6 +28,10 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <signal.h>
+#include <unistd.h>
+extern char **environ;
 
 static NSString *const kBXALDomain = @"com.colorblack.bottomx";
 static const char kBXALQueryKey    = 'q';
@@ -164,8 +168,23 @@ static void BXALDoRespring(void) {
                 return;
             }
         }
-    } @catch (NSException *e) { /* fall through to killall */ }
-    system("killall -9 SpringBoard");
+    } @catch (NSException *e) { /* fall through to posix_spawn killall */ }
+    /* system() is unavailable under the iOS SDK; spawn killall directly. */
+    @try {
+        const char *args[] = { "killall", "-9", "SpringBoard", NULL };
+        pid_t pid = -1;
+        const char *paths[] = {
+            "/usr/bin/killall", "/bin/killall",
+            "/var/jb/usr/bin/killall", "/var/jb/bin/killall", NULL
+        };
+        for (int i = 0; paths[i]; i++) {
+            if (access(paths[i], X_OK) == 0) {
+                if (posix_spawn(&pid, paths[i], NULL, NULL,
+                                (char *const *)args, environ) == 0) break;
+            }
+        }
+        (void)pid;
+    } @catch (NSException *e) { /* last resort: nothing else we can do */ }
 }
 
 static void BXALShowRespringMenu(id me) {
