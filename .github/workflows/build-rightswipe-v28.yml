@@ -27,26 +27,33 @@ jobs:
       - name: 安装依赖
         run: |
           set -e
-          # v70: `brew upgrade` 会卡在 Homebrew auto-update 数十分钟；runner
-          # 通常已带 ldid/xz/dpkg-deb，只在确实缺失时才安装，并关闭自动更新。
+          # v73: Intel runner 镜像已移除系统 ldid，brew install ldid 会源码编译
+          # openssl@3 十分钟并因 link 冲突失败。ldid 改由 Theos 自带（下一步
+          # 把 $THEOS/bin 加进 PATH）；这里只补 xz/dpkg-deb，且全部容错。
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
           export HOMEBREW_NO_ANALYTICS=1
-          for tool in ldid xz dpkg-deb; do
+          for tool in xz dpkg-deb; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               case "$tool" in
-                dpkg-deb) brew install dpkg ;;
-                *) brew install "$tool" ;;
+                dpkg-deb) brew install dpkg >/dev/null 2>&1 || true ;;
+                *) brew install "$tool" >/dev/null 2>&1 || true ;;
               esac
             fi
           done
-          command -v ldid; command -v xz; command -v dpkg-deb
+          echo "== tool check =="
+          command -v xz || true
+          command -v dpkg-deb || true
 
       - name: 安装 theos
         run: |
           set -e
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+          # Theos 自带预编译 ldid，把它放进后续所有步骤的 PATH。
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          test -x "$HOME/theos/bin/ldid" && echo "theos ldid 就位"
+          command -v ldid
 
       - name: 编译
         run: |
