@@ -226,26 +226,76 @@ static void BXALShowRespringMenu(id me) {
 
 static BOOL sBXRespringBtnInstalled = NO;
 static IMP  sBXRootViewDidLoadOrig = NULL;
+static char kBXRespringBtnAttached;
+
+/* v74: add the button to ONE already-loaded root controller instance.
+ * Idempotent via associated object; APPENDS to rightBarButtonItems so a
+ * stock right-side button (search/edit/Done) cannot hide ours. */
+static void BXALAttachRespringButton(UIViewController *vc) {
+    if (!vc) return;
+    @try {
+        Class root = objc_getClass("BottomxRootListController");
+        if (!root || ![vc isKindOfClass:root]) return;
+        if (objc_getAssociatedObject(vc, &kBXRespringBtnAttached)) return;
+        UINavigationItem *nav = vc.navigationItem;
+        if (!nav) return;
+        UIBarButtonItem *btn =
+            [[UIBarButtonItem alloc] initWithTitle:@"注销"
+                style:UIBarButtonItemStylePlain
+                target:vc
+                action:sel_registerName("bxShowRespringMenu:")];
+        NSMutableArray *items =
+            [NSMutableArray arrayWithArray:(nav.rightBarButtonItems ?: @[])];
+        [items addObject:btn];
+        [nav setRightBarButtonItems:items animated:NO];
+        objc_setAssociatedObject(vc, &kBXRespringBtnAttached, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        BXALLog(@"v74: respring button attached to live controller");
+    } @catch (NSException *e) { /* never break the settings page */ }
+}
+
+/* v74: walk a controller tree and patch any live root controller. */
+static void BXALWalkVCForRespring(UIViewController *vc) {
+    if (!vc) return;
+    BXALAttachRespringButton(vc);
+    @try {
+        for (UIViewController *child in [vc childViewControllers])
+            BXALWalkVCForRespring(child);
+        UIViewController *presented = [vc presentedViewController];
+        if (presented) BXALWalkVCForRespring(presented);
+        if ([vc isKindOfClass:[UINavigationController class]])
+            for (UIViewController *c in [(UINavigationController *)vc viewControllers])
+                BXALWalkVCForRespring(c);
+        if ([vc isKindOfClass:[UITabBarController class]])
+            for (UIViewController *c in [(UITabBarController *)vc viewControllers])
+                BXALWalkVCForRespring(c);
+    } @catch (NSException *e) { /* ignore */ }
+}
+
+/* v74: the swizzle is installed AFTER the page already ran viewDidLoad, so
+ * the visible page never gets a button. Scan live windows and patch the
+ * already-loaded controller in place - no respring / re-open needed. */
+static void BXALAttachRespringButtonToLivePages(void) {
+    @try {
+        NSArray *wins = [[UIApplication sharedApplication] windows];
+        for (UIWindow *w in wins)
+            BXALWalkVCForRespring([w rootViewController]);
+    } @catch (NSException *e) { /* ignore */ }
+    BXALLog(@"v74: live-page respring button scan done");
+}
 
 static void BXALRootViewDidLoadHook(id me, SEL sel) {
     if (sBXRootViewDidLoadOrig)
         ((void (*)(id, SEL))sBXRootViewDidLoadOrig)(me, sel);
-    @try {
-        UIViewController *vc = (UIViewController *)me;
-        UINavigationItem *nav = vc.navigationItem;
-        if (nav && !nav.rightBarButtonItem) {
-            UIBarButtonItem *btn =
-                [[UIBarButtonItem alloc] initWithTitle:@"注销"
-                    style:UIBarButtonItemStylePlain
-                    target:me
-                    action:sel_registerName("bxShowRespringMenu:")];
-            nav.rightBarButtonItem = btn;
-        }
-    } @catch (NSException *e) { /* never break the settings page */ }
+    BXALAttachRespringButton((UIViewController *)me);
 }
 
 void BXALInstallRespringButton(void) {
-    if (sBXRespringBtnInstalled) return;
+    if (sBXRespringBtnInstalled) {
+        /* v74: re-scan: a page may have loaded before the swizzle landed. */
+        BXALAttachRespringButtonToLivePages();
+        return;
+    }
     Class root = objc_getClass("BottomxRootListController");
     if (!root) return;
 
@@ -275,6 +325,8 @@ void BXALInstallRespringButton(void) {
                         method_getTypeEncoding(m));
     sBXRespringBtnInstalled = YES;
     BXALLog(@"v73: respring button installed");
+    /* v74: patch the page that is ALREADY on screen right now. */
+    BXALAttachRespringButtonToLivePages();
 }
 
 /* ---------- preference domain ---------- */
