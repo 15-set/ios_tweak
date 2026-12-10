@@ -1,5 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <mach-o/dyld.h>
 
 /* HZUIEnhance — settings-page cleanup + diagnostic export for Hello 120Hz.
@@ -148,7 +151,7 @@ static NSString *HZBuildReport(void) {
     CFPropertyListRef capRaw = CFPreferencesCopyAppValue(
         CFSTR("hzCap"), CFSTR("com.king.hz100"));
     NSInteger hzCap = capRaw && CFGetTypeID(capRaw) == CFNumberGetTypeID()
-        ? [(NSNumber *)capRaw integerValue] : 0;
+        ? [(__bridge NSNumber *)capRaw integerValue] : 0;
     if (capRaw) CFRelease(capRaw);
     [r appendFormat:@"    hz100 帧率上限 hzCap = %ld Hz\n", (long)hzCap];
 
