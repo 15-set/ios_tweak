@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    # v73: Intel runner 的 Homebrew 已停止提供 bottle，brew install ldid 会源码
+    # 编译 openssl 卡二十分钟。改用 ARM runner（bottle 完整），交叉编译 iOS
+    # arm64/arm64e tweak 与宿主架构无关。
+    runs-on: macos-15
     defaults:
       run:
         working-directory: v28src
