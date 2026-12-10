@@ -164,6 +164,28 @@ void BXALInstallExportAction(void) {
  * "注销" before SpringBoard is killed, so a stray tap cannot respring the
  * phone. Nothing in the gesture path is touched. */
 static void BXALDoRespring(void) {
+    /* v77: force every preference domain to disk BEFORE the hard respring.
+     * Field log 全局返回(7): toggling a switch then hitting 注销 lost the new
+     * value, while killing Settings from the app switcher kept it. Reason:
+     * PSSwitchCell writes through cfprefsd, and RestartRenderServer kills the
+     * processes before cfprefsd flushes its dirty cache to the plist files.
+     * An explicit synchronize (plus a NSUserDefaults flush) makes the just-
+     * toggled Master/Global/Edge switches survive the relaunch. */
+    @try {
+        const char *doms[] = {
+            "com.colorblack.bottomx",
+            "com.25mao.leftPanPrefs",
+            "com.anthopak.pancake",
+            NULL
+        };
+        for (int i = 0; doms[i]; i++) {
+            CFStringRef cf = CFStringCreateWithCString(NULL, doms[i],
+                                                       kCFStringEncodingUTF8);
+            if (cf) { CFPreferencesAppSynchronize(cf); CFRelease(cf); }
+        }
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        BXALLog(@"v77: pre-respring preference flush done");
+    } @catch (NSException *e) { /* never block the respring on a flush */ }
     BXALLog(@"v75: respring executing");
     /* v75: copy the REAL respring used by leftPanPrefs (verified inside
      * leftPanPrefs.bundle): SBSRelaunchAction reason "RestartRenderServer"

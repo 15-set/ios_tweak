@@ -99,7 +99,6 @@ static BOOL sBXCacheEdgeSwipe = YES;
 /* v76: the right-edge switch lives in leftPan's own domain. Cache it so the
  * runtime gate can stand leftPan down instantly instead of waiting for the
  * closed-source dylib to relaunch. */
-static BOOL sBXCacheLeftPanEnabled = YES;
 static double sBXCacheBackSpeed = 1.0;
 static double sBXCacheRange = 1.0;
 static NSSet *sBXCacheGlobalBlocked = nil;
@@ -250,6 +249,8 @@ static BOOL BXMasterEnabled(void) {
 /* v76: read a boolean from an arbitrary preference domain (used for leftPan's
  * own `enabled` switch). CFPreferencesAppSynchronize on that domain happens in
  * BXRefreshPrefsCache, so this always sees the just-toggled value. */
+static BOOL BXPrefBoolInDomain(NSString *key, NSString *domain, BOOL def)
+    __attribute__((unused)); /* v77: kept for diagnostics, no hot-path caller */
 static BOOL BXPrefBoolInDomain(NSString *key, NSString *domain, BOOL def) {
     if (!key.length || !domain.length) return def;
     NSDictionary *d = [[NSUserDefaults standardUserDefaults]
@@ -269,8 +270,14 @@ static BOOL BXGlobalSwitchOn(void) {
     return sBXCacheReady ? sBXCacheGlobalSwipe : YES;
 }
 static BOOL BXEdgeSwitchOn(void) {
-    if (sBXCacheReady) return sBXCacheLeftPanEnabled;
-    return BXPrefBoolInDomain(@"enabled", @"com.25mao.leftPanPrefs", YES);
+    /* v77: the right-edge switch is OUR OWN key (EdgeSwipeBackEnabled in
+     * com.colorblack.bottomx), the SAME truth source BXEdgeEnabled() uses.
+     * Never read leftPan's `enabled` back: that key is a pure OUTPUT we write
+     * in BXSyncMasterToProviders. Reading it created a cross-process feedback
+     * loop - every injected app re-wrote `master && edgeOn` from its own stale
+     * 1.5s cache, snapping the user's OFF back to ON (log: edge=1 forever). */
+    if (sBXCacheReady) return sBXCacheEdgeSwipe;
+    return BXPrefBool(@"EdgeSwipeBackEnabled", YES);
 }
 
 /* v71: refresh every cached value. Called at launch and from the Darwin
@@ -290,9 +297,9 @@ static void BXRefreshPrefsCache(void) {
     sBXCacheDebug       = BXPrefBool(@"DebugLog", NO);
     sBXCacheMaster      = BXPrefBool(@"MasterEnabled", NO);
     sBXCacheGlobalSwipe = BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    /* v77: single truth source for the right-edge switch. Do not seed it
+     * from leftPan's `enabled` - that key is our OUTPUT, not our input. */
     sBXCacheEdgeSwipe   = BXPrefBool(@"EdgeSwipeBackEnabled", YES);
-    sBXCacheLeftPanEnabled = BXPrefBoolInDomain(@"enabled",
-                                                @"com.25mao.leftPanPrefs", YES);
 
     NSNumber *speed = BXPrefNumber(@"BackSpeed");
     sBXCacheBackSpeed = speed ? [speed doubleValue] : 1.0;
@@ -2277,7 +2284,7 @@ static void BXSyncMasterToProviders(void) {
     } @catch (NSException *e) { /* ignore */ }
     BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
     BXLog(@"v67: master=%d -> PanCake+leftPan synced (domain+plist+distributed)", master);
-    BXLog(@"v76: provider prefs synced master=%d global=%d edge=%d",
+    BXLog(@"v77: provider prefs synced (one-way) master=%d global=%d edge=%d",
           master, globalOn, edgeOn);
 }
 

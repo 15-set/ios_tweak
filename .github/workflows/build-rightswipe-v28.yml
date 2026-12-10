@@ -132,7 +132,8 @@ jobs:
             "v75: respring button rechecked from specifiers" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
-            "v76: provider prefs synced master=" "v76: provider gate active" \
+            "v76: provider gate active" \
+            "v77: provider prefs synced (one-way) master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
             "v67: global block wrote PanCake blacklistedApps" \
             "v67: wrote plist" \
