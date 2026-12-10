@@ -1081,6 +1081,33 @@ void BXALInstallAppListHook(void) {
     method_setImplementation(m, imp);
     installed = YES;
 
+    /* v83: 注销按钮"延时/时有时无"的根因 —— 之前的 hook 装在懒加载的
+     * BottomxRootListController 上，冷启/删后台重开时该类可能早于/晚于
+     * 我们的定时重试出现，日志里 path-A ready 15:57:43 但按钮 15:57:47
+     * 才装上。改为 hook 系统类 PSListController.viewWillAppear:（设置进程
+     * 一启动就存在，不依赖偏好 bundle 加载），任何设置页每次出现都检查
+     * 是不是 root controller 并补按钮。幂等（按 tag），零延时。 */
+    @try {
+        SEL vwaSel = sel_registerName("viewWillAppear:");
+        Method mv = class_getInstanceMethod(ps, vwaSel);
+        if (mv) {
+            IMP vwaOrig = method_getImplementation(mv);
+            IMP vwaImp = imp_implementationWithBlock(^(id me, BOOL animated) {
+                ((void (*)(id, SEL, BOOL))vwaOrig)(me, vwaSel, animated);
+                @try {
+                    Class rootCls = objc_getClass("BottomxRootListController");
+                    if (rootCls && [me isKindOfClass:rootCls]) {
+                        BXALInstallExportAction();
+                        BXALInstallRespringButton();
+                        BXALAttachRespringButton((UIViewController *)me);
+                    }
+                } @catch (NSException *e) { /* never break Settings */ }
+            });
+            method_setImplementation(mv, vwaImp);
+            BXALLog(@"v83: PSListController.viewWillAppear hook installed");
+        }
+    } @catch (NSException *e) { /* ignore */ }
+
     /* The bundle is lazy: poll so we patch the class as soon as it registers,
      * even before Preferences calls specifiers on it. */
     for (int i = 0; i < 30; i++) {
@@ -1393,15 +1420,29 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
     }
 }
 
+/* v83: 陌陌两代 bundle id 归一（设置页写入端）。列表里可能显示旧 id
+ * com.wemomo.momoappdemo1，但真机进程是 com.cloud.timber。勾选时把别名一并
+ * 写进黑名单， PanCake 的原生黑名单才能拦住真机进程；取消时一并移除。 */
+static NSArray *BXALAliasesForBid(NSString *bid) {
+    if ([bid isEqualToString:@"com.cloud.timber"] ||
+        [bid hasPrefix:@"com.wemomo.momoappdemo"])
+        return @[@"com.wemomo.momoappdemo1", @"com.cloud.timber"];
+    return @[bid];
+}
+
 static void BXALFallbackSetBlock(id me, NSString *bid, BOOL on) {
     bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (bid.length == 0) return;
     NSMutableArray *ids = [BXALFallbackReadIDs(me) mutableCopy];
     BOOL had = [ids containsObject:bid];
-    if (on && !had) [ids addObject:bid];
-    if (!on && had) [ids removeObject:bid];
+    for (NSString *alias in BXALAliasesForBid(bid)) {
+        if (on && ![ids containsObject:alias]) [ids addObject:alias];
+        if (!on) [ids removeObject:alias];
+    }
     if (had == on) return;
     BXALFallbackWriteIDs(me, [ids sortedArrayUsingSelector:@selector(compare:)]);
+    BXALLog([NSString stringWithFormat:@"v83: block toggle bid=%@ on=%d ids=%@",
+             bid, on, [ids componentsJoinedByString:@","]]);
     @try { [me performSelector:@selector(reloadSpecifiers)]; }
     @catch (NSException *e) { /* ignore */ }
 }

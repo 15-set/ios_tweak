@@ -137,6 +137,9 @@ jobs:
             "v79: respring+export actions rechecked from specifiers" \
             "v79: viewWillAppear recheck installed" \
             "v80: prefs refreshed live globalBlk=%lu edgeBlk=%lu lpSel=%lu bid=%@" \
+            "com.cloud.timber" \
+            "v83: PSListController.viewWillAppear hook installed" \
+            "v83: block toggle bid=%@ on=%d ids=%@" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \

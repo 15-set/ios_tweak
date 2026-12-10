@@ -432,14 +432,36 @@ static NSSet *BXBlockedSet(NSString *key) {
     return out;
 }
 
+/* v83: 陌陌改过 bundle id —— 设置页 App 列表里显示的是旧 id
+ * com.wemomo.momoappdemo1，但真机上陌陌进程的 bundleIdentifier 是
+ * com.cloud.timber（全局返回(13).log 里 90 次 bid=com.cloud.timber 而黑名单
+ * 只有旧 id，gate 一直 globalBlk=0）。这里把两代 id 归一，任一命中即视为
+ * 同一 App，避免用户"勾了陌陌却不生效"。同一机制也用于右侧屏蔽。 */
+static NSString *BXCanonicalBid(NSString *bid) {
+    if ([bid isEqualToString:@"com.cloud.timber"] ||
+        [bid hasPrefix:@"com.wemomo.momoappdemo"])
+        return @"com.wemomo.momoappdemo1";
+    return bid;
+}
+
+static BOOL BXSetContainsCanonical(NSSet *set, NSString *bid) {
+    if ([set containsObject:bid]) return YES;
+    NSString *canon = BXCanonicalBid(bid);
+    if ([set containsObject:canon]) return YES;
+    /* 也接受名单里写的是别名、运行时是规范名（双向） */
+    for (NSString *s in set)
+        if ([BXCanonicalBid(s) isEqualToString:canon]) return YES;
+    return NO;
+}
+
 static BOOL BXAppInGlobalBlocked(void) {
     /* v71: cached set, refreshed on every settings.changed (the old v67
      * "no cache" comment was about a one-shot dispatch_once cache, which is
      * NOT what v71 does - the Darwin observer rebuilds this on every edit). */
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     if (bid.length == 0) return NO;
-    if (sBXCacheReady) return [sBXCacheGlobalBlocked containsObject:bid];
-    return [BXBlockedSet(@"GlobalBlockedApps") containsObject:bid];
+    if (sBXCacheReady) return BXSetContainsCanonical(sBXCacheGlobalBlocked, bid);
+    return BXSetContainsCanonical(BXBlockedSet(@"GlobalBlockedApps"), bid);
 }
 
 /* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
@@ -666,8 +688,8 @@ static BOOL BXAppInEdgeBlocked(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     if (bid.length == 0) return NO;
     if (sBXCacheReady) {
-        return [sBXCacheLeftPanSelected containsObject:bid] ||
-               [sBXCacheEdgeBlocked containsObject:bid];
+        return BXSetContainsCanonical(sBXCacheLeftPanSelected, bid) ||
+               BXSetContainsCanonical(sBXCacheEdgeBlocked, bid);
     }
     NSMutableSet *ids = [NSMutableSet set];
     /* v80: live read even on this early fallback path. */
