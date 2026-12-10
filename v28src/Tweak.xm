@@ -45,6 +45,7 @@ static const char kBXHitVCKey       = 'h';
 static const char kBXConsumedKey    = 'n';  /* this physical gesture already produced a decision */
 static const char kBXFilesNativePanKey = 'f';  /* v60: PanCake-style native pan on top VC view */
 static const char kBXFilesNavRefKey    = 'N';  /* v60: nav ref stored on the native pan */
+static const char kBXV88DisabledKey    = '8';  /* v88: pan we disabled in a global-blocked app */
 
 /* v60: set to YES once the native PanCake-style pan is installed inside the
  * Files app. While it is installed our window pan yields there (the native
@@ -824,6 +825,52 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
             if (![g isKindOfClass:[UIGestureRecognizer class]]) continue;
             if ([seen containsObject:g]) continue;
             [seen addObject:g];
+
+            /* v88 - 全局返回(18).log 决定性修复. 陌陌(com.cloud.timber)的侧滑返回
+             * 是普通 UIPanGestureRecognizer, BXIsThirdPartyBackRecognizer 认不出它,
+             * 而且黑名单命中时我方 pan 被 shouldBegin NO 禁掉 -> simQUERY 回调
+             * 根本不触发 (陌陌时段日志 0 条 simQUERY), 所以 v87 的现场禁用是死代码.
+             * 改在页面布局阶段(日志证明 gate pass 在陌陌里每次都跑)直接扫禁:
+             * 全局黑名单命中的第三方 App 里, 所有非我方 / 非 scrollView /
+             * 非系统原生 pop 的 pan 都可能是它的自定义返回, 一律禁用. 打标记以便
+             * 取消勾选后对称恢复. 系统 App 一律不碰(保原生侧滑 v72 铁律). */
+            if (!isSys && [g isKindOfClass:[UIPanGestureRecognizer class]]) {
+                BOOL ours = (objc_getAssociatedObject(g, &kBXPanKey) != nil);
+                UIView *gv = [g view];
+                BOOL scrollPan = NO;
+                if ([gv isKindOfClass:[UIScrollView class]])
+                    scrollPan = (g == [(UIScrollView *)gv panGestureRecognizer]);
+                BOOL stockPop = NO;
+                @try {
+                    id top = BXTopViewController();
+                    UINavigationController *nav = BXFindNav(top, 0);
+                    if (nav && g == [nav interactivePopGestureRecognizer]) stockPop = YES;
+                } @catch (NSException *e) { /* ignore */ }
+                if (!ours && !scrollPan) {
+                    if (globalBlocked && !stockPop) {
+                        @try {
+                            if (g.enabled) [g setEnabled:NO];
+                            objc_setAssociatedObject(g, &kBXV88DisabledKey, @YES,
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            BXLog(@"v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@",
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                                  NSStringFromClass([g class]),
+                                  NSStringFromClass([gv class]));
+                        } @catch (NSException *e) { /* ignore */ }
+                        continue;
+                    } else if (!globalBlocked && objc_getAssociatedObject(g, &kBXV88DisabledKey)) {
+                        @try {
+                            if (!g.enabled) [g setEnabled:YES];
+                            objc_setAssociatedObject(g, &kBXV88DisabledKey, nil,
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            BXLog(@"v88: sweep restored unblocked pan bid=%@ cls=%@",
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                                  NSStringFromClass([g class]));
+                        } @catch (NSException *e) { /* ignore */ }
+                    }
+                }
+            }
+
             if (!BXIsThirdPartyBackRecognizer(g)) continue;
 
             /* Never disable the system's own interactivePopGestureRecognizer. */
@@ -2727,6 +2774,8 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsFilesApp(), BXIsSystemApp());
 
         BXAddActionMethod();
+        BXLog(@"v88: BUILD banner bundle=%@ sys=%d blocked=%d - if you see v88 sweep, this build is LIVE",
+              bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());

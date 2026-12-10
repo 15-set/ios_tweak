@@ -152,6 +152,9 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
+            "v88: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@" \
+            "v88: sweep restored unblocked pan bid=%@ cls=%@" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
