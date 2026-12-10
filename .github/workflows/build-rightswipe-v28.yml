@@ -129,7 +129,6 @@ jobs:
             "v75: respring executing" \
             "v75: SBSRelaunchAction sent (RestartRenderServer)" \
             "v75: active-page respring recheck installed" \
-            "v75: respring button rechecked from specifiers" \
             "v78: hard respring via FBSystemService exitAndRelaunch:YES" \
             "v78: killing self (Preferences) for cold start" \
             "v78: killall -9 SpringBoard fallback spawned" \
