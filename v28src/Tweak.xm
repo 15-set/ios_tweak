@@ -313,12 +313,12 @@ static void BXRefreshPrefsCache(void) {
      * after a cross-process settings write). Once per settings change, not
      * on every gate pass (which runs at every navigation layout). */
     NSMutableSet *lpIds = [NSMutableSet set];
-    CFStringRef lpKey = CFStringCreateWithCString(NULL, "selectedApplications",
-                                                  kCFStringEncodingUTF8);
-    CFStringRef lpDom = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
-                                                  kCFStringEncodingUTF8);
-    if (lpKey && lpDom) {
-        CFPropertyListRef sel = CFPreferencesCopyAppValue(lpKey, lpDom);
+    CFStringRef lpKey2 = CFStringCreateWithCString(NULL, "selectedApplications",
+                                                   kCFStringEncodingUTF8);
+    CFStringRef lpDom2 = CFStringCreateWithCString(NULL, "com.25mao.leftPanPrefs",
+                                                   kCFStringEncodingUTF8);
+    if (lpKey2 && lpDom2) {
+        CFPropertyListRef sel = CFPreferencesCopyAppValue(lpKey2, lpDom2);
         if (sel) {
             if (CFGetTypeID(sel) == CFArrayGetTypeID())
                 [lpIds addObjectsFromArray:(__bridge NSArray *)sel];
@@ -326,8 +326,8 @@ static void BXRefreshPrefsCache(void) {
                 [lpIds addObjectsFromArray:[(__bridge NSSet *)sel allObjects]];
             CFRelease(sel);
         }
-        CFRelease(lpKey);
-        CFRelease(lpDom);
+        CFRelease(lpKey2);
+        CFRelease(lpDom2);
     }
     sBXCacheLeftPanSelected = [lpIds copy];
     sBXCacheReady = YES;
