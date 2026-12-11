@@ -989,27 +989,25 @@ Support: https://hashbang.productions/support/
 
 Package: com.king.globalback
 Architecture: iphoneos-arm64e
-Version: 0.7.4
+Version: 0.4.16
 Maintainer: King
 Installed-Size: 3252
-Depends: mobilesubstrate | ellekit, preferenceloader, ws.hbang.common (>= 1.14), com.opa334.altlist, firmware (>= 13.0)
-Conflicts: com.anthopak.pancake-rootless, com.25mao.leftpan
-Replaces: com.anthopak.pancake-rootless, com.25mao.leftpan
-Filename: debs/全局返回-0.7.4-v65-整合版.deb
-Size: 485056
-MD5sum: 70e6cb37910be5941c6e4bced7d167f4
-SHA1: bbeacbcec45dcd1e5482187b212d9e7f91ecd509
-SHA256: 000771b42ce80cffa1c21e7a4565e275c4489ef7399b54b4ad5aeef2922856d5
-SHA512: 18bd57a70bdb0c06f864b2e712a0e8b4ec2f35d573764cab61def66d1040a57a9fbe20fb5dcb8b26b020f8a595935f015736cd5de1b36678dd46c1cea21bd8fd
+Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 14.0)
+Filename: debs/全局返回-0.4.16-v64.deb
+Size: 342940
+MD5sum: 743662f923d133afe0e98a3b03246e26
+SHA1: 08bd0e48c137d4550dafe258c910921f71db15cb
+SHA256: 6279ab90c828d0ed1ab6e0d58c8bd4b3ab55d1fe4419ae6c6416a96d3717afd9
+SHA512: 8f9d49787d78f5c528f06f7fc46e67383da3ad5d705b41387ba5553d3a7d6495ae9f5f90eafa0d00f99a5a6a5e666bf6a6c270f152ff930f5eaf8dcf451912ee
 Section: 插件
-Description: 三合一返回整合（全局返回 + PanCake + 左滑返回），作者 King。
- * 系统 App：PanCake 负责整屏左滑返回；其他 App：全局返回负责
- * 右边缘返回：由「左滑返回」插件接管，灵敏度可调
- * 一次手势只返回一级；黑白名单可逐 App 屏蔽全局手势 / 右侧返回
- * 返回速度、手势范围仅作用于全局返回；PanCake 保持默认手感
- * 保留系统原生侧滑；兼容微信输入法、短信页、B站弹窗、微博看图
- .
- * 感谢 Color Black、Mao、AnthoPak
+Description: 基于 Color Black 的 Bottom-x 增强修改，作者 King。
+ * 右侧边缘左滑，或在屏幕任意位置从左往右滑动，逐级返回上一级
+ * 一次手势只返回一级，按手指落点定位导航栈，不跳级、不误触按钮
+ * 列表滚动不误触发返回；默认全局生效，无需设置
+ * 到最顶层时再滑：边缘手势回桌面，全局手势停止
+ * 兼容微信输入法删除键上滑全删、短信页左滑只返回不置顶
+ * 保留系统原生侧滑；视频全屏页全局手势不再被 App 手势吞掉
+ * 返回过渡用轻量淡出，不挡连续返回；日志写入 swipeback.log
 Name: 全局返回
 Author: King
 Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
