@@ -1,3 +1,60 @@
+Package: com.chargelimiter.mod
+Architecture: iphoneos-arm64
+Version: 1.17.3
+Maintainer: bswbw
+Installed-Size: 1293
+Depends: firmware (>= 15.0)
+Filename: debs/ChargeLimiter_1.17.3_iphoneos-arm64_targettemp3.deb
+Size: 198528
+MD5sum: 3b3bdad5ba9426f2cc74fac10673d354
+SHA1: 574254143aaa6908e10e8d76a4e59c0a5bb71471
+SHA256: 9bb74825b5f5975e80c04a7c51b70b6aeb0ad6d3e534c21933ecfbba0de59407
+SHA512: 075e86eb79c59d34245c0a197ad7a0aa435f76c05b4339a7a27a2be2777889d394eaf780ec6332761ee853f400cc669481b49eb44ba8cd83fca9f18a9ac9a44c
+Section: King
+Description: 充电上限/下限、电池温控、定时满充。全部在「设置」里配置，由后台守护进程执行，无桌面图标。作者 bswbw
+Name: ChargeLimiter
+Author: bswbw, King
+
+Package: com.dangkhoa.hotspotpro
+Architecture: iphoneos-arm64e
+Version: 0.7.0-cn4
+Maintainer: King <be-huge@local>
+Installed-Size: 1064
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
+Conflicts: com.be-huge.hotspotprocn
+Replaces: com.be-huge.hotspotprocn
+Filename: debs/HotspotPro_0.7.0-cn4_iphoneos-arm64e.deb
+Size: 103504
+MD5sum: 1f465269721710da44c81c0d3cb44bee
+SHA1: 2d006a2a63e5545a402e1bd5b979387c5e99972f
+SHA256: 20740b5051109cff1412a2eefd438a5ea7f3de18ced3eb663b6e3a08e3f8ae0e
+SHA512: 7cf4e05305f4e554db205c520af8927a70c0cbeb5ea9317632ce72ea0c2ed6d0c68742cef58020c693e0a0ea09102252bf0852a3f2ae58aacff337fca9f54527
+Section: King
+Description: 统计个人热点共享流量、查看接入设备并限制单设备流量。设置界面已完整汉化，其余功能与原版一致。
+Tag: purpose::extension, role::enduser
+Name: HotspotPro (简体中文)
+Author: DangKhoa (汉化: King)
+icon: https://huayuarc.github.io/icon/HotspotPro.jpg
+
+Package: org.coolstar.sileo
+Architecture: iphoneos-arm64e
+Version: 2.5.1-18
+Maintainer: wwg151 <wwg151@users.noreply.github.com>
+Depends: firmware (>= 11.0), firmware(>=12.2) | org.swift.libswift (>=5.0), coreutils (>= 8.30-1), dpkg (>= 1.19.4-1), apt (>= 1.8.2), libzstd1
+Filename: debs/sileo_roothide_2.5.1-18.deb
+Size: 3519176
+MD5sum: f76616cd15f74bf93eb8435ddc1733b4
+SHA1: a2fe46cff7983675aaaeccdb91fc29f2cf4cc58c
+SHA256: d8e46837cebdc8a22416d2a8adb80c104ee1dc1e7b5cf13d5081f082a09a3f17
+SHA512: 55d2c66845f7052dd25619d666254a0cb7db13891650ab4b9c3ff913f7fe6c7b16c5496da0157b7eba622dbc53246a0ba849178cbbcf48052e960ab6f55e365e
+Section: King
+Description: A modern APT package manager frontend
+Name: Sileo roothide
+Author: wwg151 <wwg151@users.noreply.github.com>
+Icon: https://getsileo.app/img/icon.png
+SileoDepiction: https://featuredpage.getsileo.app/depiction.json
+
 Package: com.king.globalback
 Architecture: iphoneos-arm64e
 Version: 0.4.16
@@ -23,6 +80,26 @@ Name: 全局返回
 Author: King
 Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
 
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.6.0
+Maintainer: Huayuarc, King
+Installed-Size: 240
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-v29.deb
+Size: 30590
+MD5sum: 3c295349decc7d96ccac38520dedcb63
+SHA1: ff0a8fe387608636c83b29a4b8d545139dbdfd6e
+SHA256: dcaf6fc9b5231ec106cf5cb7195835b33ef9567173c259827ac184888d944b2d
+SHA512: 18af48beaf9739538ab83779fbb3d9c234395a19a087fd6d50719dc71f07bd4ab88038c914817acac0296e44e60c27cc7d046b065641e0807dede8d09cb03048
+Section: King
+Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
+ 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
+ SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
+Name: 手机亮屏
+Author: Ntonia, King
+
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
 Version: 1.6.2-286
@@ -45,45 +122,6 @@ Name: CPU智能温控（ios15）
 Author: Huayuarc
 Icon: https://raw.githubusercontent.com/qq391160/cputhermal-assets/main/IMG_1132.png
 Sileodepiction: https://huayuarc.github.io/sileodepiction/CPUthermal/js.json
-
-Package: com.chargelimiter.mod
-Architecture: iphoneos-arm64
-Version: 1.17.3
-Maintainer: bswbw
-Installed-Size: 1293
-Depends: firmware (>= 15.0)
-Filename: debs/ChargeLimiter_1.17.3_iphoneos-arm64_targettemp3.deb
-Size: 198528
-MD5sum: 3b3bdad5ba9426f2cc74fac10673d354
-SHA1: 574254143aaa6908e10e8d76a4e59c0a5bb71471
-SHA256: 9bb74825b5f5975e80c04a7c51b70b6aeb0ad6d3e534c21933ecfbba0de59407
-SHA512: 075e86eb79c59d34245c0a197ad7a0aa435f76c05b4339a7a27a2be2777889d394eaf780ec6332761ee853f400cc669481b49eb44ba8cd83fca9f18a9ac9a44c
-Section: Tweaks
-Description: 充电上限/下限、电池温控、定时满充。全部在「设置」里配置，由后台守护进程执行，无桌面图标。作者 bswbw
-Name: ChargeLimiter
-Author: bswbw, King
-
-Package: com.dangkhoa.hotspotpro
-Architecture: iphoneos-arm64e
-Version: 0.7.0-cn4
-Maintainer: King <be-huge@local>
-Installed-Size: 1064
-Pre-Depends: rootless-compat(>= 0.9)
-Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
-Conflicts: com.be-huge.hotspotprocn
-Replaces: com.be-huge.hotspotprocn
-Filename: debs/HotspotPro_0.7.0-cn4_iphoneos-arm64e.deb
-Size: 103504
-MD5sum: 1f465269721710da44c81c0d3cb44bee
-SHA1: 2d006a2a63e5545a402e1bd5b979387c5e99972f
-SHA256: 20740b5051109cff1412a2eefd438a5ea7f3de18ced3eb663b6e3a08e3f8ae0e
-SHA512: 7cf4e05305f4e554db205c520af8927a70c0cbeb5ea9317632ce72ea0c2ed6d0c68742cef58020c693e0a0ea09102252bf0852a3f2ae58aacff337fca9f54527
-Section: Tweaks
-Description: 统计个人热点共享流量、查看接入设备并限制单设备流量。设置界面已完整汉化，其余功能与原版一致。
-Tag: purpose::extension, role::enduser
-Name: HotspotPro (简体中文)
-Author: DangKhoa (汉化: King)
-icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
 Package: cn.llld.biaoji
 Architecture: iphoneos-arm64e
@@ -501,26 +539,6 @@ Section: Tweaks
 Description: 屏蔽快捷指令自动化通知!
 Name: 屏蔽快捷指令自动化通知
 Author: zqbb
-
-Package: com.netskao.batterycycleembedded
-Architecture: iphoneos-arm64e
-Version: 0.6.0
-Maintainer: Huayuarc, King
-Installed-Size: 240
-Pre-Depends: rootless-compat (>= 0.9)
-Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v29.deb
-Size: 30590
-MD5sum: 3c295349decc7d96ccac38520dedcb63
-SHA1: ff0a8fe387608636c83b29a4b8d545139dbdfd6e
-SHA256: dcaf6fc9b5231ec106cf5cb7195835b33ef9567173c259827ac184888d944b2d
-SHA512: 18af48beaf9739538ab83779fbb3d9c234395a19a087fd6d50719dc71f07bd4ab88038c914817acac0296e44e60c27cc7d046b065641e0807dede8d09cb03048
-Section: Tweaks
-Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
- 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
- SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
-Name: 手机亮屏
-Author: Ntonia, King
 
 Package: com.sharehotspotvpn.tweak
 Architecture: iphoneos-arm64e
@@ -972,24 +990,6 @@ Section: 插件
 Description: roothide core package
 Name: roothide core
 Author: roothide
-
-Package: org.coolstar.sileo
-Architecture: iphoneos-arm64e
-Version: 2.5.1-18
-Maintainer: wwg151 <wwg151@users.noreply.github.com>
-Depends: firmware (>= 11.0), firmware(>=12.2) | org.swift.libswift (>=5.0), coreutils (>= 8.30-1), dpkg (>= 1.19.4-1), apt (>= 1.8.2), libzstd1
-Filename: debs/sileo_roothide_2.5.1-18.deb
-Size: 3519176
-MD5sum: f76616cd15f74bf93eb8435ddc1733b4
-SHA1: a2fe46cff7983675aaaeccdb91fc29f2cf4cc58c
-SHA256: d8e46837cebdc8a22416d2a8adb80c104ee1dc1e7b5cf13d5081f082a09a3f17
-SHA512: 55d2c66845f7052dd25619d666254a0cb7db13891650ab4b9c3ff913f7fe6c7b16c5496da0157b7eba622dbc53246a0ba849178cbbcf48052e960ab6f55e365e
-Section: 插件
-Description: A modern APT package manager frontend
-Name: Sileo roothide
-Author: wwg151 <wwg151@users.noreply.github.com>
-Icon: https://getsileo.app/img/icon.png
-SileoDepiction: https://featuredpage.getsileo.app/depiction.json
 
 Package: ws.hbang.common
 Architecture: iphoneos-arm64e
