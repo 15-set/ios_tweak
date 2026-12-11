@@ -768,6 +768,9 @@ static BOOL BXAppInEdgeBlocked(void) {
  * handleNavigationTransition: action? That is the signature shared by
  * PanCake and leftPan (and by UIKit's own stock pop, which we exclude by
  * pointer below). */
+/* v93 forward declaration: BXPhysSweep (below) calls this before its definition. */
+static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g);
+
 /* ================= v93: PHYSICAL removal of blocked-app back gestures =============
  * 全局返回(25).log 决定性根因: 陌陌真的加载了 v91(三道方法锁全装上), 但
  * `v91: blocked state transition` = 0 且 re-enable 从没拦到 _UIParallaxTransition-
