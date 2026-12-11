@@ -48,7 +48,7 @@ static const char kBXFilesNativePanKey = 'f';  /* v60: PanCake-style native pan 
 static const char kBXFilesNavRefKey    = 'N';  /* v60: nav ref stored on the native pan */
 static const char kBXV88DisabledKey    = '8';  /* v88: pan we disabled in a global-blocked app */
 static const char kBXV93HolderViewKey  = 'W';  /* v93: view a disabled pan was PHYSICALLY removed from (for symmetric restore) */
-/* v95: dedicated marker for pans we PHYSICALLY removed from the view tree.
+/* v96: dedicated marker for pans we PHYSICALLY removed from the view tree.
  * Kept SEPARATE from kBXV88DisabledKey: v88 tags EVERY pan in a blocked app,
  * and v93's BXPhysRemovePan used to return NO on that tag, so physical removal
  * never ran (field log 27: "PHYSICALLY removed" = 0). Only this new marker now
@@ -827,7 +827,7 @@ static BOOL BXPhysRemovePan(UIGestureRecognizer *g, UIView *holder) {
             objc_setAssociatedObject(g, &kBXV88DisabledKey, @YES,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [holder removeGestureRecognizer:g];
-            BXLog(@"v95: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@",
+            BXLog(@"v96: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@",
                   [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
                   NSStringFromClass([g class]),
                   NSStringFromClass([holder class]));
@@ -848,7 +848,7 @@ static void BXPhysRestoreAll(void) {
         objc_setAssociatedObject(g, &kBXV88DisabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (holder) {
             @try { [holder addGestureRecognizer:g]; } @catch (NSException *e) { /* ignore */ }
-            BXLog(@"v95: restored back pan cls=%@", NSStringFromClass([g class]));
+            BXLog(@"v96: restored back pan cls=%@", NSStringFromClass([g class]));
         }
         objc_setAssociatedObject(g, &kBXV93HolderViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1201,7 +1201,7 @@ static void BXInstallSetEnabledLock(void) {
     if (am) {
         IMP aOrig = method_getImplementation(am);
         IMP aRepl = imp_implementationWithBlock(^(UIView *me, UIGestureRecognizer *g) {
-            /* v95: only refuse recognizers WE physically removed (kBXV95PhysKey).
+            /* v96: only refuse recognizers WE physically removed (kBXV95PhysKey).
              * Block condition mirrors BXPhysSweep: any of the three channels
              * blocked in a non-system app. System apps / normal gestures pass. */
             if (g && objc_getAssociatedObject(g, &kBXV95PhysKey) != nil) {
@@ -1215,7 +1215,7 @@ static void BXInstallSetEnabledLock(void) {
                             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
                             if (now - sLastAddLog > 2.0) {
                                 sLastAddLog = now;
-                                BXLog(@"v95: blocked re-add cls=%@ bid=%@",
+                                BXLog(@"v96: blocked re-add cls=%@ bid=%@",
                                       NSStringFromClass([g class]),
                                       [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
                             }
@@ -1227,7 +1227,7 @@ static void BXInstallSetEnabledLock(void) {
             if (aOrig) ((void (*)(id, SEL, id))aOrig)(me, sel_registerName("addGestureRecognizer:"), g);
         });
         method_setImplementation(am, aRepl);
-        BXLog(@"v95: addGestureRecognizer guard installed");
+        BXLog(@"v96: addGestureRecognizer guard installed");
     }
     sBXSetEnabledHooked = YES;
     BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
@@ -1312,7 +1312,7 @@ static void BXGateThirdPartyGesturesNow(void) {
     UIWindow *key = BXKeyWindow();
     if (key) BXGateOneView(key, master, isSys, globalOn, edgeOn,
                            globalBlocked, edgeBlocked, seen);
-    /* v95: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
+    /* v96: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
      * bypassed by UIKit writing the enabled/state ivars directly, so remove
      * the back gestures from the view hierarchy itself. Block decision covers
      * both per-app lists and all three master switches, system apps excluded. */
@@ -3047,9 +3047,52 @@ static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
             NSUInteger n = MIN(pn.length, cand.length);
             if (n >= 4 && [[pn substringToIndex:n] isEqualToString:[cand substringToIndex:n]])
                 return YES;
+            /* v96 FALLBACK: 陌陌 p_comm = "Timber", bid = com.cloud.timber.
+             * 取 bid 每个 >=5 字符的段(com/cloud/timber), 大小写不敏感地
+             * 判断是否出现在 p_comm 里 —— 即使 proc_bundleid 不可用也能杀到。 */
+            for (NSString *seg in [cand componentsSeparatedByString:@"."]) {
+                if (seg.length < 5) continue;
+                if ([pn rangeOfString:seg options:NSCaseInsensitiveSearch].location != NSNotFound)
+                    return YES;
+            }
         }
     }
     return NO;
+}
+
+/* v96 ROOT FIX: p_comm is the Mach-O executable name (陌陌 = "Timber" / "momo"),
+ * NOT the CFBundleIdentifier (com.cloud.timber). Prefix-matching p_comm against
+ * bundle ids NEVER hit — field log 28 proved it: "sysctl enumerated processes"
+ * ran, "killed blocked app by pcomm" = 0, so the frozen 陌陌 was never killed and
+ * kept running its OLD dylib (log 28: momo loaded v94, not v95). Kill sweep must
+ * resolve the REAL bundle id via libproc's proc_bundleid(). dlopen/dlsym so we
+ * carry no hard link, and try rootless /var/jb paths too. */
+static NSString *BXProcBundleIDForPID(pid_t pid) {
+    static int (*sProcBundleID)(int, char *, size_t) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *paths[] = {
+            "/usr/lib/libproc.dylib",
+            "/var/jb/usr/lib/libproc.dylib",
+            "/usr/lib/system/libproc.dylib",
+            "/var/jb/usr/lib/system/libproc.dylib",
+            NULL
+        };
+        void *h = NULL;
+        for (int i = 0; paths[i]; i++) {
+            h = dlopen(paths[i], RTLD_LAZY | RTLD_LOCAL);
+            if (h) break;
+        }
+        if (h) sProcBundleID = (int (*)(int, char *, size_t))dlsym(h, "proc_bundleid");
+        BXSBRespringLog(sProcBundleID ? "v96: proc_bundleid resolved"
+                                      : "v96: proc_bundleid UNAVAILABLE");
+    });
+    if (!sProcBundleID || pid <= 0) return nil;
+    char buf[256] = {0};
+    if (sProcBundleID(pid, buf, sizeof(buf)) == 0 && buf[0] != '\0') {
+        return [NSString stringWithUTF8String:buf];
+    }
+    return nil;
 }
 
 /* v92 ROOT FIX: 全局返回(24) 证明 v91 的 SBApplicationController runningApplications
@@ -3074,14 +3117,25 @@ static void BXSBKillBlockedApps(void) {
             if (procs) {
                 if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
                     size_t n = sz / sizeof(struct kinfo_proc);
-                    BXSBRespringLog("v92: sysctl enumerated processes");
+                    BXSBRespringLog("v96: sysctl enumerated processes");
                     for (size_t i = 0; i < n; i++) {
                         const char *pc = procs[i].kp_proc.p_comm;
                         pid_t pid = procs[i].kp_proc.p_pid;
                         if (pid <= 0) continue;
-                        if (BXProcNameInBlocklist(pc, blk)) {
+                        /* v96: PRIMARY — real CFBundleIdentifier via proc_bundleid.
+                         * 陌陌 p_comm = "Timber" but bid = com.cloud.timber, so the
+                         * old p_comm match never hit. Now we match on the real bid. */
+                        NSString *realBid = BXProcBundleIDForPID(pid);
+                        BOOL hit = NO;
+                        if (realBid.length > 0 && BXSetContainsCanonical(blk, realBid)) {
+                            hit = YES;
+                        }
+                        /* FALLBACK — p_comm match (catches apps where exec name == bid) */
+                        if (!hit && BXProcNameInBlocklist(pc, blk)) hit = YES;
+                        if (hit) {
                             kill(pid, SIGKILL);
-                            BXSBRespringLog("v92: killed blocked app by pcomm");
+                            BXSBRespringLog(realBid.length > 0 ? "v96: killed blocked app by bundleid"
+                                                               : "v96: killed blocked app by pcomm");
                         }
                     }
                 } else {
@@ -3215,7 +3269,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v95: BUILD banner bundle=%@ sys=%d blocked=%d - self-contained physical block live",
+        BXLog(@"v96: BUILD banner bundle=%@ sys=%d blocked=%d - proc_bundleid kill sweep live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());

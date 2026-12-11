@@ -152,11 +152,14 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v95: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v95: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@" \
-            "v95: blocked re-add cls=%@ bid=%@" \
-            "v95: addGestureRecognizer guard installed" \
-            "v95: restored back pan cls=%@" \
+            "v96: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v96: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@" \
+            "v96: blocked re-add cls=%@ bid=%@" \
+            "v96: addGestureRecognizer guard installed" \
+            "v96: restored back pan cls=%@" \
+            "v96: proc_bundleid resolved" \
+            "v96: killed blocked app by bundleid" \
+            "v96: sysctl enumerated processes" \
             "v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@" \
             "v88: sweep restored unblocked pan bid=%@ cls=%@" \
             "v89: setEnabled lock installed" \
