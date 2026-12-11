@@ -3322,6 +3322,71 @@ static NSString *BXProbeCallerTag(double ourAge) {
     return tag;
 }
 
+/* v100 ROOT-CAUSE CUT: decide whether the current dismiss/pop was DRIVEN BY A
+ * SWIPE GESTURE (PanCake / our BX / parallax / leftPan). A plain button tap or
+ * App-internal navigation has a call stack with NO gesture frames -> allowed.
+ * A gesture-driven back goes through UIGestureRecognizer's sendActions, so the
+ * stack contains a recognizer / handlePan / rightToLeft / parallax frame.
+ * This lets us block the back at the ACTION layer regardless of which recognizer
+ * class PanCake uses, where it is attached or how it is re-added — the three
+ * layers that failed repeatedly in v93-v99. */
+/* Two flags from one stack scan:
+ *  - hasLeftPan: the right-edge leftPan.dylib channel (governed by the EDGE
+ *    list / edge switch, NOT by the global list) -> never block it here.
+ *  - hasGlobal: PanCake / our BX / generic pan recognizer driving the back.
+ * Only hasGlobal && !hasLeftPan is blocked by the global blacklist. */
+static void BXScanGestureFrames(BOOL *hasGlobal, BOOL *hasLeftPan) {
+    if (hasGlobal) *hasGlobal = NO;
+    if (hasLeftPan) *hasLeftPan = NO;
+    @try {
+        NSArray *syms = [NSThread callStackSymbols];
+        for (NSString *s in syms) {
+            const char *cs = [s UTF8String] ?: "";
+            /* skip our own frames to avoid self-identification */
+            if (strstr(cs, "BXEdgeSwipeBack") || strstr(cs, "BXProbe") ||
+                strstr(cs, "BXInstallGestureSourceProbe") ||
+                strstr(cs, "BXScanGestureFrames") ||
+                strstr(cs, "BXTryBlockGestureBack"))
+                continue;
+            if (strstr(cs, "leftPan") || strstr(cs, "LeftPan")) {
+                if (hasLeftPan) *hasLeftPan = YES;
+                continue; /* leftPan wins: never block the right-edge channel */
+            }
+            if (strstr(cs, "rightToLeft") || strstr(cs, "PanCake") ||
+                strstr(cs, "pancake") || strstr(cs, "handlePan") ||
+                strstr(cs, "_handlePan") || strstr(cs, "PanGesture") ||
+                strstr(cs, "Parallax") || strstr(cs, "ScreenEdgePan") ||
+                strstr(cs, "UIGestureRecognizer")) {
+                if (hasGlobal) *hasGlobal = YES;
+            }
+        }
+    } @catch (NSException *e) { /* leave flags NO: fail open, never误伤 */ }
+}
+
+/* Return YES if this App/channel must have the back blocked AND the call stack
+ * shows a gesture-driven return. master/global OFF blocks all apps; the global
+ * blocked list blocks only listed non-system apps. The edge/leftPan channel is
+ * deliberately NOT touched here (it is governed by the edge list / edge switch
+ * and lives in leftPan.dylib). */
+static BOOL BXTryBlockGestureBack(NSString *kind) {
+    @try {
+        if (BXIsSystemApp()) return NO;                 /* never touch system apps */
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        BOOL globalOff = !BXMasterEnabled() || !BXGlobalSwitchOn();
+        BOOL appBlocked = BXAppInGlobalBlocked();
+        if (!globalOff && !appBlocked) return NO;
+        /* A pop via the native interactivePopGestureRecognizer (system edge
+         * swipe) is the one thing we must preserve. It never calls dismiss,
+         * so we only block on dismiss. Additionally require a global-channel
+         * gesture frame; if the right-edge leftPan is the driver, pass. */
+        BOOL hasGlobal = NO, hasLeftPan = NO;
+        BXScanGestureFrames(&hasGlobal, &hasLeftPan);
+        if (hasLeftPan || !hasGlobal) return NO;
+        BXLog(@"v100: BLOCKED gesture-driven back kind=%@ bid=%@", kind, bid);
+        return YES;
+    } @catch (NSException *e) { return NO; }
+}
+
 static void BXProbeLogPop(NSString *kind, id target) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     /* 节流: 同类 pop 每秒最多一条, 避免刷屏; 返回动作本身不频繁. */
@@ -3400,6 +3465,10 @@ static void BXInstallGestureSourceProbe(void) {
         IMP orig = method_getImplementation(m);
         IMP n = imp_implementationWithBlock(^void(id me, BOOL animated, id completion) {
             BXProbeLogPop(@"dismissViewControllerAnimated:completion:", me);
+            /* v100: only a GESTURE-DRIVEN dismiss in a globally-blocked app is
+             * refused. Button taps / app-internal dismisses have no gesture
+             * frame and pass through untouched. */
+            if (BXTryBlockGestureBack(@"dismiss")) return;
             ((void (*)(id, SEL, BOOL, id))orig)(me, sel, animated, completion);
         });
         method_setImplementation(m, n); installed++;
@@ -3453,7 +3522,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v99: BUILD banner bundle=%@ sys=%d blocked=%d - re-add guard + probe fixed",
+        BXLog(@"v100: BUILD banner bundle=%@ sys=%d blocked=%d - action-layer gesture dismiss block",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

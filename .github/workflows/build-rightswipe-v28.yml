@@ -152,7 +152,8 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v99: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v100: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v100: BLOCKED gesture-driven back kind=%@ bid=%@" \
             "v99: POP PROBE installed count=%d" \
             "v99: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@" \
             "v99: blocked re-add cls=%@ view=%@ bid=%@" \
