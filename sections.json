@@ -4,12 +4,7 @@
       "name": "King",
       "orig": "",
       "pkgs": [
-        "com.dangkhoa.hotspotpro",
-        "com.netskao.batterycycletime",
-        "com.netskao.batterycycleembedded",
-        "com.sharehotspotvpn.tweak",
-        "byg.iosios.net.smartbatteryios15",
-        "org.coolstar.sileo"
+        "com.king.globalback"
       ]
     },
     {
