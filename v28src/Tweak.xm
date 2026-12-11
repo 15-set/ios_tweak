@@ -33,6 +33,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
+#include <ctype.h>
 #include <sys/sysctl.h>
 
 static const char kBXInstalledKey   = 'i';
@@ -3049,11 +3051,22 @@ static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
                 return YES;
             /* v96 FALLBACK: 陌陌 p_comm = "Timber", bid = com.cloud.timber.
              * 取 bid 每个 >=5 字符的段(com/cloud/timber), 大小写不敏感地
-             * 判断是否出现在 p_comm 里 —— 即使 proc_bundleid 不可用也能杀到。 */
+             * 判断是否出现在 p_comm 里 —— 即使 proc_bundleid 不可用也能杀到。
+             * 用纯 C 逐字符比较, 不用 rangeOfString:options:(CI禁该宽判定selector)。 */
             for (NSString *seg in [cand componentsSeparatedByString:@"."]) {
                 if (seg.length < 5) continue;
-                if ([pn rangeOfString:seg options:NSCaseInsensitiveSearch].location != NSNotFound)
-                    return YES;
+                const char *hay = [pn UTF8String];
+                const char *nee = [seg UTF8String];
+                if (!hay || !nee) continue;
+                size_t hl = strlen(hay), nl = strlen(nee);
+                BOOL found = NO;
+                for (size_t k = 0; k + nl <= hl; k++) {
+                    size_t m = 0;
+                    while (m < nl && tolower((unsigned char)hay[k+m]) ==
+                                       tolower((unsigned char)nee[m])) m++;
+                    if (m == nl) { found = YES; break; }
+                }
+                if (found) return YES;
             }
         }
     }
