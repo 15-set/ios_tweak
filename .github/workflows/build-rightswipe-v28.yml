@@ -10,10 +10,7 @@ permissions:
 
 jobs:
   build:
-    # v73: Intel runner 的 Homebrew 已停止提供 bottle，brew install ldid 会源码
-    # 编译 openssl 卡二十分钟。改用 ARM runner（bottle 完整），交叉编译 iOS
-    # arm64/arm64e tweak 与宿主架构无关。
-    runs-on: macos-15
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: v28src
@@ -30,30 +27,8 @@ jobs:
       - name: 安装依赖
         run: |
           set -e
-          # v73: Intel runner 镜像已移除系统 ldid。`brew install ldid` 会源码编译
-          # openssl@3（约十分钟）并可能因 openssl link 冲突返回非零，但 ldid
-          # 二进制确实装进了 Cellar。因此全部容错，最后手动补 /usr/local/bin 软链。
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          export HOMEBREW_NO_INSTALL_CLEANUP=1
-          export HOMEBREW_NO_ANALYTICS=1
-          for tool in ldid xz dpkg-deb; do
-            if ! command -v "$tool" >/dev/null 2>&1; then
-              case "$tool" in
-                dpkg-deb) brew install dpkg >/dev/null 2>&1 || true ;;
-                *) brew install "$tool" >/dev/null 2>&1 || true ;;
-              esac
-            fi
-          done
-          # brew link 冲突时 ldid 已在 Cellar，补一个软链到 PATH。
-          if ! command -v ldid >/dev/null 2>&1; then
-            for d in /usr/local/Cellar/ldid/*/bin/ldid /opt/homebrew/Cellar/ldid/*/bin/ldid; do
-              if [ -x "$d" ]; then ln -sf "$d" /usr/local/bin/ldid; break; fi
-            done
-          fi
-          echo "== tool check =="
-          command -v ldid || { echo "FATAL: ldid 不可用"; exit 1; }
-          command -v xz || true
-          command -v dpkg-deb || true
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v dpkg-deb
 
       - name: 安装 theos
         run: |
@@ -108,119 +83,11 @@ jobs:
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
-            "init v65.0.0" "v65: PROBE ctor entered bundle=" \
-            "v65.8: master-sync observer registered" \
-            "v65.8: master=%d -> PanCake+leftPan enabled synced" \
-            "v65.8: ATL fallback class registered (AltList absent)" \
-            "v65.8: ATL fallback specs key=%@ shown=%lu/%lu" \
-            "v66: dlopen AltList OK" \
-            "v66: master OFF - runtime gate active" \
-            "v66: leftPan setter gated" \
-            "v66: bxExportSwipeLog: installed" \
-            "bxExportSwipeLog:" \
-            "v70: app list kept=%lu hidden-components-dropped=%lu" \
-            "v69: battery-safe logging + throttled gate loaded" \
-            "v71: cached prefs + verbose-only hot logs loaded" \
-            "v73: respring button installed" \
-            "v73: respring menu opened" \
-            "v73: respring confirmed" \
-            "v74: respring button attached to live controller" \
-            "v74: live-page respring button scan done" \
-            "v75: respring executing" \
-            "v75: active-page respring recheck installed" \
-            "v81: respring begin (unbuffered logger live)" \
-            "v82: killall -9 SpringBoard spawned FIRST" \
-            "v82: SBSRelaunchAction RestartRenderServer sent" \
-            "v82: killing self (Preferences) for cold start" \
-            "v110: PanCake block wrote blacklistedApps (%lu apps): %@" \
-            "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
-            "v79: respring+export actions rechecked from specifiers" \
-            "v79: viewWillAppear recheck installed" \
-            "v80: prefs refreshed live globalBlk=%lu edgeBlk=%lu lpSel=%lu bid=%@" \
-            "com.cloud.timber" \
-            "v83: PSListController.viewWillAppear hook installed" \
-            "v83: block toggle bid=%@ on=%d ids=%@" \
-            "v84: global block LIVE check bid=%@ hit=%d liveCount=%lu" \
-            "v84: SpringBoard do-respring receiver installed" \
-            "v84: posted do-respring to SpringBoard (true relaunch)" \
-            "v84: calling FBSystemService exitAndRelaunch:YES" \
-            "v84: killed SpringBoard by pid via sysctl+kill" \
-            "com.colorblack.bottomx.do-respring" \
-            "v110: associated gate ACTIVE master=%d global=%d edge=%d pancakeBlk=%d edgeBlk=%d" \
-            "dismissCurrentViewController" \
-            "v86: native pop gate bid=%@ want=%d globalBlk=%d navs=%ld" \
-            "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
-            "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
-            "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v106: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v106: killed pid=%d bid=%s pcomm=%s" \
-            "v106: blocked-app kill sweep done at respring" \
-            "v106: enumerated processes, killing blocked" \
-            "v107: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v107: exact-only kill fallback loaded" \
-            "v108: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v108: global block union count=%lu (prefs + shared plist)" \
-            "v108: savePrefs per-key + shared plist mirror" \
-            "v110: BUILD banner bundle=%@ sys=%d global=%lu pancake=%lu - split inject guard" \
-            "v110: Choicy inject-guard synced global=%lu pancake=%lu wrote=%d" \
-            "v110: Choicy sync skipped" \
-            "v110: PanCake block wrote blacklistedApps" \
-            "v110: associated gate ACTIVE master=%d global=%d edge=%d pancakeBlk=%d edgeBlk=%d" \
-            "v110: gate third-party=%@ disabled=%d master=%d global=%d edge=%d globalBlk=%d pancakeBlk=%d edgeBlk=%d sys=%d" \
-            "BXKingPanCakeAppListController" \
-            "com.opa334.choicyprefs.plist" \
-            "com.colorblack.bottomx.plist" \
-            "v111: filter exclusions synced bottom=%lu pancake=%lu edge=%lu wrote=%d%d%d" \
-            "v111: filter write issue b=%@ p=%@ e=%@" \
-            "filter plist not writable" \
-            "filter plist not found" \
-            "ExcludedBundles" \
-            "v112: LOAD OPT-OUT bid=%@ globalBlk=%lu - no hooks installed in this process" \
-            "v112: BUILD banner bundle=%@ sys=%d - load-time opt-out active" \
-            "v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
-            "v105: gate bid=%@ globalBlk=%d pancakeAllowed=%d customAllowed=%d" \
-            "v105: custom global pan REFUSED at begin bid=%@" \
-            "v102: proc_pidinfo resolved" \
-            "v102: proc_pidinfo UNAVAILABLE" \
-            "v103: killed pid=%d bid=%s pcomm=%s" \
-            "v103: SpringBoard late kill sweep (snapshot-restore window)" \
-            "v103: late kill sweep done" \
-            "v99: POP PROBE installed count=%d" \
-            "v99: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@" \
-            "v99: blocked re-add cls=%@ view=%@ bid=%@" \
-            "v96: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@" \
-            "v96: addGestureRecognizer guard installed" \
-            "v96: restored back pan cls=%@" \
-            "v96: killed blocked app by bundleid" \
-            "v96: sysctl enumerated processes" \
-            "v110: gate third-party=" \
-            "v89: setEnabled lock installed" \
-            "v89: blocked UIKit re-enable cls=%@ bid=%@" \
-            "v90: isEnabled getter lock installed" \
-            "v90: killed blocked app process" \
-            "v90: blocked-app kill sweep done" \
-            "v91: blocked state transition cls=%@ bid=%@ from=%ld" \
-            "v91: setState lock installed" \
-            "v91: SpringBoard boot - unconditional blocked-app kill sweep" \
-            "v92: sysctl enumerated processes" \
-            "v92: killed blocked app by pcomm" \
-            "bxShowRespringMenu:" \
-            "v110: gate third-party=" "v76: gate pass master=" \
-            "v76: provider gate active" \
-            "v77: provider prefs synced (one-way) master=" \
-            "v67: right-edge block wrote leftPan selectedApplications" \
-            "v110: PanCake block wrote blacklistedApps (%lu apps): %@" \
-            "v67: wrote plist" \
-            "com.anthopak.pancake.registerPrefs" \
-            "handleNavigationTransition:" \
-            "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
-            "GlobalBlockedApps" "PanCakeBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
-            "v65.1: PanCake recognizer disabled" \
-            "setPancake_dismissPanGestureRecognizer:" \
-            "setPancake_pushBackPoppedVCEdgePanGestureRecognizer:" \
-            "bxGetBlock:" "bxSetBlock:forSpecifier:" \
-            "com.anthopak.pancake" "com.25mao.leftPanPrefs" \
-            "blacklistedApps" "selectedApplications" "UserBlocklist" \
+            "init v64.0.0" "v64: PROBE ctor entered bundle=" \
+            "v65: LOAD OPT-OUT bid=%@ - blacklisted, no hooks installed" \
+            "v65: LOAD OPT-OUT bid=" \
+            "BXIsBlacklisted" "BXBlocklistSet" "BXCanonicalBid" \
+            "com.wemomo.momoappdemo1" "com.cloud.timber" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
@@ -263,9 +130,9 @@ jobs:
                    "BXManualBundleIDInput" \
                    "auto add from input" "hook installed on BottomxAppListController" \
                    "page mode=" "init v27.0.0" \
-                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" "init v62.0.0" "init v64.0.0" \
+                   "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" "init v62.0.0" \
                    "v59: files native nav pan installed" "v59: swizzled UINavigationController viewDidAppear:" \
-                   "v61: PROBE ctor entered bundle=" "v62: PROBE ctor entered bundle=" "v64: PROBE ctor entered bundle=" \
+                   "v61: PROBE ctor entered bundle=" "v62: PROBE ctor entered bundle=" \
                    "disabled stock interactivePopGestureRecognizer" \
                    "restored stock interactivePopGestureRecognizer"; do
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
