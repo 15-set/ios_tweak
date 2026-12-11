@@ -3753,7 +3753,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v105: BUILD banner bundle=%@ sys=%d blocked=%d - unified live frontmost-bid gate",
+        BXLog(@"v106: BUILD banner bundle=%@ sys=%d blocked=%d - respring kills blocked apps in-process",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

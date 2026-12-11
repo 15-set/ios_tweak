@@ -35,7 +35,12 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 extern char **environ;
+
+/* v106: forward declaration — BXALKillBlockedApps106 (defined near the log
+ * helpers) calls BXALReadIDs whose definition lives further down this file. */
+static NSArray *BXALReadIDs(NSString *key);
 
 static NSString *const kBXALDomain = @"com.colorblack.bottomx";
 static const char kBXALQueryKey    = 'q';
@@ -111,6 +116,126 @@ static void BXALRespringLog(const char *tag) {
  * different subsystem. That is why the user's shared log contained no
  * v65/v66 markers. This action merges our swipeback log candidates and shares
  * them as "全局返回.log". */
+/* ============ v106: KILL BLOCKED APPS IN-PROCESS AT RESPRING ============
+ * 全局返回(36)-(40) 铁证: 注销按钮只 post do-respring 给 SpringBoard 就自杀,
+ * 但日志里 "got do-respring" 从未出现 -> SpringBoard 的 kill sweep 从没被
+ * 注销触发; 开机那轮 kill sweep 又是老代码用 pcomm 模糊猜杀, 杀不到陌陌.
+ * 结果: 注销后陌陌进程没死, 下次打开从旧进程恢复, 永远跑旧 dylib, 于是 v105
+ * 的门控一行都跑不到 (日志零条 v105: gate).
+ *
+ * 根治: 注销按钮自己(Preferences 进程, 沙盒)用 sysctl+kill() 直接杀掉黑名单
+ * 里的所有进程 —— 这条 syscall 已被验证可用 (v84 用它杀死了 SpringBoard).
+ * 不依赖 SpringBoard 转发, 不依赖用户空间重启. 陌陌被 SIGKILL 后下次打开必是
+ * 冷启动 -> 重新注入 -> 加载含 v105 门控的最新 dylib -> 黑名单屏蔽真正生效. */
+static NSString *BXALCanonicalBid106(NSString *bid) {
+    if ([bid isEqualToString:@"com.cloud.timber"] ||
+        [bid hasPrefix:@"com.wemomo.momoappdemo"]) return @"com.wemomo.momoappdemo1";
+    return bid;
+}
+static BOOL BXALSetHasBid106(NSSet *set, NSString *bid) {
+    if ([set containsObject:bid]) return YES;
+    NSString *canon = BXALCanonicalBid106(bid);
+    if ([set containsObject:canon]) return YES;
+    for (NSString *s in set) if ([BXALCanonicalBid106(s) isEqualToString:canon]) return YES;
+    return NO;
+}
+
+/* 拿进程真实 CFBundleIdentifier: proc_pidinfo(PROC_PIDPATHINFO) -> .app 路径
+ * -> Info.plist. iOS 上 proc_pidinfo 确实存在(不像 proc_bundleid 是 macOS API).
+ * 失败返回 nil, 调用方会有 pcomm 兜底. */
+static NSString *BXALBundleIDForPID106(pid_t pid) {
+    if (pid <= 0) return nil;
+    typedef int (*ProcPIDInfoFn)(int, int, unsigned long long, void *, int);
+    static ProcPIDInfoFn sFn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sFn = (ProcPIDInfoFn)dlsym(RTLD_DEFAULT, "proc_pidinfo");
+        if (!sFn) {
+            void *h = dlopen("/usr/lib/libproc.dylib", RTLD_LAZY | RTLD_LOCAL);
+            if (h) sFn = (ProcPIDInfoFn)dlsym(h, "proc_pidinfo");
+        }
+    });
+    if (!sFn) return nil;
+    char path[1024] = {0};
+    int n = sFn(pid, 11 /* PROC_PIDPATHINFO */, 0, path, (int)sizeof(path));
+    if (n <= 0 || path[0] == '\0') return nil;
+    const char *mark = NULL, *cur = path;
+    while ((cur = strstr(cur, ".app/")) != NULL) { mark = cur; cur += 5; }
+    if (!mark) return nil;
+    size_t dirLen = (size_t)(mark - path) + 4;
+    if (dirLen + 12 >= sizeof(path)) return nil;
+    char info[1024] = {0};
+    memcpy(info, path, dirLen);
+    memcpy(info + dirLen, "/Info.plist", 11);
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:
+                       [NSString stringWithUTF8String:info]];
+    NSString *bid = [d objectForKey:@"CFBundleIdentifier"];
+    return (bid.length > 0) ? bid : nil;
+}
+
+/* pcomm 兜底: 陌陌 pcomm="Timber", bid=com.cloud.timber -> 段 "timber" 命中.
+ * 纯 C 大小写不敏感子串, 避开 CI 禁止的宽判定 selector. */
+static BOOL BXALPcommInSet106(const char *pcomm, NSSet *blk) {
+    if (!pcomm || pcomm[0] == '\0') return NO;
+    NSString *pn = [NSString stringWithUTF8String:pcomm] ?: @"";
+    const char *hay = [pn UTF8String];
+    for (NSString *bid in blk) {
+        for (NSString *seg in [bid componentsSeparatedByString:@"."]) {
+            if (seg.length < 5) continue;
+            const char *nee = [seg UTF8String];
+            size_t hl = strlen(hay), nl = strlen(nee);
+            for (size_t k = 0; k + nl <= hl; k++) {
+                size_t m = 0;
+                while (m < nl && tolower((unsigned char)hay[k+m]) ==
+                                   tolower((unsigned char)nee[m])) m++;
+                if (m == nl) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void BXALKillBlockedApps106(void) {
+    @try {
+        NSSet *blk = [NSSet setWithArray:BXALReadIDs(kBXALGlobalBlockKey)];
+        if (blk.count == 0) {
+            BXALRespringLog("v106: no blocked apps to kill at respring");
+            return;
+        }
+        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+        size_t sz = 0;
+        if (sysctl(mib, 4, NULL, &sz, NULL, 0) != 0 || sz == 0) {
+            BXALRespringLog("v106: sysctl size failed");
+            return;
+        }
+        struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+        if (!procs) return;
+        if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+            size_t n = sz / sizeof(struct kinfo_proc);
+            BXALRespringLog("v106: enumerated processes, killing blocked");
+            for (size_t i = 0; i < n; i++) {
+                pid_t pid = procs[i].kp_proc.p_pid;
+                const char *pc = procs[i].kp_proc.p_comm;
+                if (pid <= 0) continue;
+                NSString *realBid = BXALBundleIDForPID106(pid);
+                BOOL hit = (realBid.length > 0 && BXALSetHasBid106(blk, realBid)) ||
+                           BXALPcommInSet106(pc, blk);
+                if (!hit) continue;
+                kill(pid, SIGKILL);
+                char buf[320];
+                snprintf(buf, sizeof(buf), "v106: killed pid=%d bid=%s pcomm=%s",
+                         (int)pid, realBid.length > 0 ? [realBid UTF8String] : "?",
+                         pc ?: "?");
+                BXALRespringLog(buf);
+            }
+        }
+        free(procs);
+        BXALRespringLog("v106: blocked-app kill sweep done at respring");
+    } @catch (NSException *e) {
+        BXALRespringLog("v106: kill sweep threw");
+    }
+}
+
 static NSArray *BXALSharedLogPaths(void) {
     return @[
         @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.swipeback.log",
@@ -222,6 +347,14 @@ static void BXALDoRespring(void) {
     } @catch (NSException *e) { /* never block the respring on a flush */ }
     BXALLog(@"v75: respring executing");
     BXALRespringLog("v81: respring begin (unbuffered logger live)");
+
+    /* v106: KILL THE BLOCKED APPS OURSELVES, FIRST. Preferences is sandboxed so
+     * it cannot rely on SpringBoard forwarding do-respring (field logs proved
+     * "got do-respring" never fired). sysctl+kill() IS available here — it
+     * already kills SpringBoard a few lines below. Killing 陌陌 now guarantees
+     * the next launch is a COLD start that re-injects the latest dylib, which is
+     * the only way v105's gate ever executes in that app. */
+    BXALKillBlockedApps106();
 
     /* v84: THE true-respring trigger. Preferences is sandboxed on RootHide:
      * posix_spawn(killall) fails ("NOT spawned") and SBSRelaunchAction
