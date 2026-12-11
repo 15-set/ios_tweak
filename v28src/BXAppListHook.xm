@@ -1815,7 +1815,14 @@ static BOOL BXALWriteFilterExclusions(NSString *fname, NSSet *ids, NSString **ou
     BOOL wrote = NO;
     for (NSString *dir in dirs) {
         NSString *p = [dir stringByAppendingPathComponent:fname];
-        @try { if ([base writeToFile:p atomically:YES]) wrote = YES; }
+        @try {
+            /* Settings runs as mobile; the DynamicLibraries dir is root-owned
+             * 0755, so atomically:YES (temp file + rename in that dir) fails.
+             * postinst chmod 666'd the FILE, so an in-place write succeeds.
+             * Try atomic first, fall back to in-place. */
+            if ([base writeToFile:p atomically:YES]) wrote = YES;
+            else if ([base writeToFile:p atomically:NO]) wrote = YES;
+        }
         @catch (NSException *e) { /* try next path */ }
     }
     if (!wrote && outErr) *outErr = @"filter plist not writable";
