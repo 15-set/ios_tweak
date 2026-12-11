@@ -1,4 +1,4 @@
-/*
+﻿/*
  * BXAppListHook v35 - Path A blacklist / whitelist editor.
  *
  * Problem: the stock BottomxAppListController in Bottom-xPrefs.bundle calls
@@ -151,38 +151,38 @@ static NSMutableDictionary *BXALPrefs(void) {
     return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
 }
 
+/* v73: 沙盒 App 里 cfprefsd 可能读不到本域，dylib 侧会直接读磁盘文件，
+ * 所以设置页每次保存后都要把同一份内容写进这些文件。 */
+static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict);
+
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setPersistentDomain:d forName:kBXALDomain];
     [ud synchronize];
+    /* v73: NSSet 不是合法 plist 类型，落盘前统一转成 NSArray。 */
+    NSMutableDictionary *fileCopy = [NSMutableDictionary dictionary];
+    for (id k in d) {
+        id v = d[k];
+        if ([v isKindOfClass:[NSSet class]]) fileCopy[k] = [(NSSet *)v allObjects];
+        else fileCopy[k] = v;
+    }
+    BXALWritePlistEverywhere(@"com.colorblack.bottomx.plist", fileCopy);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
 }
 
 static NSString *BXALKeyForController(id ctrl) {
+    /* v73: 统一名单键。旧的 mode=whitelist/blocklist 分流会让点行与开关写入
+     * 不同的键，开关状态看起来"没生效"。现在两者都写 GlobalBlockedApps。 */
     NSString *mode = nil;
     @try {
         PSSpecifier *sp = [ctrl performSelector:@selector(specifier)];
         mode = [[sp performSelector:@selector(userInfo)] objectForKey:@"mode"];
-        if (![mode isKindOfClass:[NSString class]])
-            mode = [sp performSelector:@selector(name)];
     } @catch (NSException *e) { /* ignore */ }
-    if (![mode isKindOfClass:[NSString class]]) {
-        @try { mode = [ctrl performSelector:@selector(title)]; }
-        @catch (NSException *e) { /* ignore */ }
-    }
-    NSString *low = [[mode isKindOfClass:[NSString class]] ? (NSString *)mode : @""
-                     lowercaseString];
-    /* v65.2: the shipped settings page uses mode=whitelist / mode=blocklist.
-     * "blocklist" does NOT contain "black", so the old check silently made the
-     * blacklist page read the WHITELIST key - that is why it looked empty/wrong.
-     * Accept every spelling the stock bundle may pass. */
-    BOOL black = [low containsString:@"black"] || [low containsString:@"block"] ||
-                 [low containsString:@"\u9ed1"];
     BXALLog([NSString stringWithFormat:@"app-list mode=%@ -> %@", mode ?: @"(nil)",
-             black ? @"UserBlocklist" : @"UserWhitelist"]);
-    return black ? @"UserBlocklist" : @"UserWhitelist";
+             kBXALGlobalBlockKey]);
+    return kBXALGlobalBlockKey;
 }
 
 /* v65.2: bundle ids PanCake / leftPan already block in their OWN prefs. The
@@ -247,7 +247,7 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
         BXALLog([NSString stringWithFormat:@"add %@ to %@", bid, key]);
     }
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
+    d[key] = ids;   /* v73: must be NSArray - NSSet is not a plist type */
     BXALSavePrefs(d);
     [ctrl performSelector:@selector(reloadSpecifiers)];
 }
@@ -264,7 +264,7 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
      * edge key so a stale leftPan blacklist entry is always cleaned up. */
     if (had == on && ![key isEqualToString:kBXALEdgeBlockKey]) return;
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
+    d[key] = ids;   /* v73: must be NSArray - NSSet is not a plist type */
     BXALSavePrefs(d);
     BXALLog([NSString stringWithFormat:@"block %@ %@ in %@ -> %@",
              on ? @"ON" : @"OFF", bid, key, on ? @"YES" : @"NO"]);
@@ -343,8 +343,60 @@ static BOOL BXALAppIsHiddenLikeAltList(id app, NSString *bid) {
     return NO;
 }
 
-static NSArray *BXALInstalledApps(void) {
+/* v73: 扫描磁盘上的 App 包目录。LSApplicationWorkspace 的 allInstalledApplications
+ * 只包含注册过的 App，巨魔（TrollStore）/ 自签 ipa / 部分 rootless 应用经常不在
+ * 里面，这就是"黑名单列表只显示一部分 App"的原因。这里把所有安装目录都扫一遍，
+ * 用 Info.plist 取 bundle id 与名称，和 LS 的结果合并去重。 */
+static NSArray *BXALScanBundleDirs(void) {
     NSMutableArray *out = [NSMutableArray array];
+    NSArray *roots = @[
+        @"/var/containers/Bundle/Application",
+        @"/private/var/containers/Bundle/Application",
+        @"/var/mobile/Containers/Bundle/Application",
+        @"/Applications",
+        @"/var/jb/Applications",
+        @"/var/jb/var/containers/Bundle/Application",
+        @"/private/preboot/Applications",
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *root in roots) {
+        NSArray *children = [fm contentsOfDirectoryAtPath:root error:nil];
+        if (!children.count) continue;
+        for (NSString *child in children) {
+            @autoreleasepool {
+                if ([child hasPrefix:@"."]) continue;
+                NSString *childPath = [root stringByAppendingPathComponent:child];
+                NSMutableArray *apps = [NSMutableArray array];
+                if ([child hasSuffix:@".app"]) {
+                    [apps addObject:childPath];
+                } else {
+                    NSArray *inner = [fm contentsOfDirectoryAtPath:childPath error:nil];
+                    for (NSString *n in inner) {
+                        if ([n hasSuffix:@".app"])
+                            [apps addObject:[childPath stringByAppendingPathComponent:n]];
+                    }
+                }
+                for (NSString *appPath in apps) {
+                    @try {
+                        NSBundle *b = [NSBundle bundleWithPath:appPath];
+                        NSDictionary *info = [b infoDictionary];
+                        NSString *bid = info[@"CFBundleIdentifier"];
+                        if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
+                        if ([[bid lowercaseString] containsString:@"com.apple.webapp"]) continue;
+                        if (BXALTagArrayContainsHidden(info[@"SBAppTags"])) continue;
+                        NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: bid;
+                        if (![name isKindOfClass:[NSString class]] || !name.length) name = bid;
+                        [out addObject:@{ @"id": bid, @"name": name }];
+                    } @catch (NSException *e) { /* 下一个 App */ }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+static NSArray *BXALInstalledApps(void) {
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary];
     NSUInteger dropped = 0;
     @try {
         Class wsClass = objc_getClass("LSApplicationWorkspace");
@@ -369,17 +421,28 @@ static NSArray *BXALInstalledApps(void) {
                 @catch (NSException *e) { /* ignore */ }
                 if (![name isKindOfClass:[NSString class]] || [(NSString *)name length] == 0)
                     name = bid;
-                [out addObject:@{ @"id": bid, @"name": name }];
+                byId[bid] = @{ @"id": bid, @"name": name };
             } @catch (NSException *e) { /* ignore this app */ }
         }
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"enumerate error %@", [e reason] ?: @"?"]);
     }
+
+    /* v73: merge every app bundle found on disk (TrollStore / sideloaded ipa). */
+    NSUInteger scanned = 0;
+    for (NSDictionary *app in BXALScanBundleDirs()) {
+        NSString *bid = app[@"id"];
+        if (!byId[bid]) { byId[bid] = app; scanned++; }
+    }
+
+    NSMutableArray *out = [[byId allValues] mutableCopy];
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
     BXALLog([NSString stringWithFormat:@"v70: app list kept=%lu hidden-components-dropped=%lu",
              (unsigned long)out.count, (unsigned long)dropped]);
+    BXALLog([NSString stringWithFormat:@"v73: disk scan added=%lu total=%lu",
+             (unsigned long)scanned, (unsigned long)out.count]);
     return out;
 }
 
@@ -400,16 +463,18 @@ static NSArray *BXALInstalledApps(void) {
 @end
 
 /* ---------- specifier builder ---------- */
+/* v73: 每个 App 一个开关，写的是 GlobalBlockedApps。打开 = 该 App 不启用本插件
+ * （冷启动不注入 + 运行时两个手势都关）。同一份名单也用于冷启动退出判断。 */
 static NSArray *BXALBuildSpecs(id ctrl) {
-    NSString *key = BXALKeyForController(ctrl);
     NSString *query = objc_getAssociatedObject(ctrl, &kBXALQueryKey) ?: @"";
     NSString *q = [query lowercaseString];
-    NSArray *ids = BXALReadIDs(key);
+    NSArray *ids = BXALReadIDs(kBXALGlobalBlockKey);
     NSArray *apps = BXALInstalledApps();
 
     NSMutableArray *specs = [NSMutableArray array];
-    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（点选加入 / 再点移除）"];
-    [group setProperty:@"在上方搜索栏输入 App 名称或 Bundle ID；点按条目加入或移出名单。"
+    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:
+                          [NSString stringWithFormat:@"全部应用（%lu）", (unsigned long)apps.count]];
+    [group setProperty:@"打开开关 = 该 App 不启用返回手势（全局 + 右侧边缘都关闭，冷启动也不加载插件）。"
                forKey:@"footerText"];
     [specs addObject:group];
 
@@ -427,46 +492,19 @@ static NSArray *BXALBuildSpecs(id ctrl) {
                            on ? @"\u2713 " : @"", name, bid];
         PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
                                                          target:ctrl
-                                                            set:NULL
-                                                            get:NULL
+                                                            set:@selector(bxSetBlock:forSpecifier:)
+                                                            get:@selector(bxGetBlock:)
                                                          detail:nil
-                                                           cell:PSButtonCell
+                                                           cell:PSSwitchCell
                                                            edit:nil];
-        [row setProperty:@"bxToggleApp:" forKey:@"action"];
         [row setProperty:bid forKey:@"bxBundleId"];
+        [row setProperty:kBXALGlobalBlockKey forKey:@"bxBlockKey"];
         [specs addObject:row];
-
-        /* v65: two switches under each app row.
-         *  - 全局手势屏蔽: GlobalBlockedApps (PanCake + our global back)
-         *  - 右侧返回屏蔽: EdgeBlockedApps (leftPan) */
-        NSString *indent = @"    ";
-        PSSpecifier *gsw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@全局手势屏蔽", indent]
-                                                         target:ctrl
-                                                            set:@selector(bxSetBlock:forSpecifier:)
-                                                            get:@selector(bxGetBlock:)
-                                                         detail:nil
-                                                           cell:PSSwitchCell
-                                                           edit:nil];
-        [gsw setProperty:bid forKey:@"bxBundleId"];
-        [gsw setProperty:kBXALGlobalBlockKey forKey:@"bxBlockKey"];
-        [specs addObject:gsw];
-
-        PSSpecifier *esw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@右侧返回屏蔽", indent]
-                                                         target:ctrl
-                                                            set:@selector(bxSetBlock:forSpecifier:)
-                                                            get:@selector(bxGetBlock:)
-                                                         detail:nil
-                                                           cell:PSSwitchCell
-                                                           edit:nil];
-        [esw setProperty:bid forKey:@"bxBundleId"];
-        [esw setProperty:kBXALEdgeBlockKey forKey:@"bxBlockKey"];
-        [specs addObject:esw];
         shown++;
     }
 
-    BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu thirdParty=%lu",
-             key, query, (unsigned long)shown, (unsigned long)apps.count,
-             (unsigned long)BXALThirdPartyBlockedIDs().count]);
+    BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu",
+             kBXALGlobalBlockKey, query, (unsigned long)shown, (unsigned long)apps.count]);
     return specs;
 }
 
