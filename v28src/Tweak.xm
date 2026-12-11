@@ -47,6 +47,7 @@ static const char kBXConsumedKey    = 'n';  /* this physical gesture already pro
 static const char kBXFilesNativePanKey = 'f';  /* v60: PanCake-style native pan on top VC view */
 static const char kBXFilesNavRefKey    = 'N';  /* v60: nav ref stored on the native pan */
 static const char kBXV88DisabledKey    = '8';  /* v88: pan we disabled in a global-blocked app */
+static const char kBXV93HolderViewKey  = 'W';  /* v93: view a disabled pan was PHYSICALLY removed from (for symmetric restore) */
 
 /* v60: set to YES once the native PanCake-style pan is installed inside the
  * Files app. While it is installed our window pan yields there (the native
@@ -767,6 +768,111 @@ static BOOL BXAppInEdgeBlocked(void) {
  * handleNavigationTransition: action? That is the signature shared by
  * PanCake and leftPan (and by UIKit's own stock pop, which we exclude by
  * pointer below). */
+/* ================= v93: PHYSICAL removal of blocked-app back gestures =============
+ * 全局返回(25).log 决定性根因: 陌陌真的加载了 v91(三道方法锁全装上), 但
+ * `v91: blocked state transition` = 0 且 re-enable 从没拦到 _UIParallaxTransition-
+ * PanGestureRecognizer. 结论: UIKit 对系统原生返回手势的 enabled/state 一律
+ * 直接写 ivar, 完全绕过 setEnabled:/isEnabled/setState: 三个方法级 hook.
+ * 前 8 版全打在方法层, 这就是一直失败的原因.
+ *
+ * v93 换到物理层: 把手势从 view 的 gestureRecognizers 里真正移除. 手势一旦
+ * 不在 hit-test 链里, 就永远收不到触摸, UIKit 改 ivar 也没用 —— 这是唯一
+ * UIKit 无法用 ivar 写回绕过的层. 三件事:
+ *  ① BXPhysSweep: 黑名单命中的非系统 App 里, 对"系统原生返回 + 第三方返回"
+ *     手势 removeGestureRecognizer, 并把 (手势 -> 原 holder view) 存进关联对象.
+ *  ② hook UIView addGestureRecognizer:: 带 v93 移除标记的手势禁止被重新加回.
+ *  ③ 对称恢复: 取消勾选后把保存的手势加回 holder view, 清标记, 原生侧滑恢复.
+ * 严格门控: 仅 globalBlocked && !isSys; 滚动 pan / 我方 pan / 系统 App 一律不碰.
+ */
+static BOOL BXIsNativeBackPanClass(UIGestureRecognizer *g) {
+    if (!g) return NO;
+    BOOL par = [g isKindOfClass:NSClassFromString(@"_UIParallaxTransitionPanGestureRecognizer")];
+    BOOL edge = [g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]];
+    return par || edge;
+}
+
+/* global strong-ref list of pans we physically removed (they are no longer in
+ * any view tree, so this is the only way to find them again for restore). */
+static NSMutableArray *sBXRmPans = nil;
+
+/* Physically remove a blocked-app back pan from its view. Returns YES if removed. */
+static BOOL BXPhysRemovePan(UIGestureRecognizer *g, UIView *holder) {
+    if (!g || !holder) return NO;
+    if (objc_getAssociatedObject(g, &kBXV88DisabledKey)) return NO; /* already handled */
+    @try {
+        if ([holder gestureRecognizers] &&
+            [[holder gestureRecognizers] containsObject:g]) {
+            if (!sBXRmPans) sBXRmPans = [NSMutableArray array];
+            [sBXRmPans addObject:g];
+            objc_setAssociatedObject(g, &kBXV93HolderViewKey, holder,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(g, &kBXV88DisabledKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [holder removeGestureRecognizer:g];
+            BXLog(@"v93: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@",
+                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                  NSStringFromClass([g class]),
+                  NSStringFromClass([holder class]));
+            return YES;
+        }
+    } @catch (NSException *e) { /* ignore */ }
+    return NO;
+}
+
+/* Symmetric restore: re-add any pans we physically removed once unblocked. */
+static void BXPhysRestoreAll(void) {
+    if (!sBXRmPans || sBXRmPans.count == 0) return;
+    for (UIGestureRecognizer *g in [sBXRmPans copy]) {
+        UIView *holder = objc_getAssociatedObject(g, &kBXV93HolderViewKey);
+        if (holder) {
+            @try { [holder addGestureRecognizer:g]; } @catch (NSException *e) { /* ignore */ }
+            BXLog(@"v93: restored back pan cls=%@", NSStringFromClass([g class]));
+        }
+        objc_setAssociatedObject(g, &kBXV88DisabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(g, &kBXV93HolderViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [sBXRmPans removeAllObjects];
+}
+
+/* Physically sweep every window for back pans in a globally-blocked non-system
+ * app and remove them. Called from the layout-time gate. */
+static void BXPhysSweep(BOOL globalBlocked, BOOL isSys) {
+    if (!globalBlocked || isSys) {
+        BXPhysRestoreAll();  /* unblocked or system app: give native swipe back */
+        return;
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return;
+    NSMutableSet *seen = [NSMutableSet set];
+    for (UIWindow *w in [app windows]) {
+        for (UIView *root in @[(id)w, (id)[w rootViewController].view]) {
+            if (!root) continue;
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+            while (stack.count) {
+                UIView *v = [stack lastObject];
+                [stack removeLastObject];
+                if (!v || [seen containsObject:v]) continue;
+                [seen addObject:v];
+                @try {
+                    for (UIGestureRecognizer *g in ([v gestureRecognizers] ?: @[])) {
+                        if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+                        if (objc_getAssociatedObject(g, &kBXPanKey)) continue; /* ours */
+                        UIView *gv = [g view];
+                        /* never touch a scroll view's own pan (list scrolling) */
+                        if ([gv isKindOfClass:[UIScrollView class]] &&
+                            g == [(UIScrollView *)gv panGestureRecognizer]) continue;
+                        /* native system pop, or a third-party back pan */
+                        BOOL native = BXIsNativeBackPanClass(g);
+                        BOOL third = BXIsThirdPartyBackRecognizer(g);
+                        if (native || third) BXPhysRemovePan(g, v);
+                    }
+                } @catch (NSException *e) { /* ignore */ }
+                for (UIView *sub in [v subviews]) [stack addObject:sub];
+            }
+        }
+    }
+}
+
 static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
     if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
     /* never touch one of ours */
@@ -1030,6 +1136,38 @@ static void BXInstallSetEnabledLock(void) {
         method_setImplementation(sm, sRepl);
     }
     BXLog(@"v91: setState lock installed");
+
+    /* v93: stop UIKit from re-adding a pan we physically removed. When a
+     * recognizer carrying kBXV88DisabledKey is added to ANY view in a
+     * globally-blocked non-system app, refuse the add (skip the original IMP).
+     * This is the physical-layer companion to BXPhysSweep: once removed, a
+     * back pan can never re-enter the hit-test chain. Strict gate protects
+     * system apps, our own pans (unmarked), and every normal gesture. */
+    Method am = class_getInstanceMethod([UIView class],
+                                        sel_registerName("addGestureRecognizer:"));
+    if (am) {
+        IMP aOrig = method_getImplementation(am);
+        IMP aRepl = imp_implementationWithBlock(^(UIView *me, UIGestureRecognizer *g) {
+            if (g && objc_getAssociatedObject(g, &kBXV88DisabledKey) != nil) {
+                @try {
+                    if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
+                        static CFAbsoluteTime sLastAddLog = 0;
+                        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                        if (now - sLastAddLog > 2.0) {
+                            sLastAddLog = now;
+                            BXLog(@"v93: blocked re-add cls=%@ bid=%@",
+                                  NSStringFromClass([g class]),
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                        }
+                        return; /* refuse: never add it back while blocked */
+                    }
+                } @catch (NSException *e) { /* fall through */ }
+            }
+            if (aOrig) ((void (*)(id, SEL, id))aOrig)(me, sel_registerName("addGestureRecognizer:"), g);
+        });
+        method_setImplementation(am, aRepl);
+        BXLog(@"v93: addGestureRecognizer guard installed");
+    }
     sBXSetEnabledHooked = YES;
     BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
 }
@@ -1113,6 +1251,10 @@ static void BXGateThirdPartyGesturesNow(void) {
     UIWindow *key = BXKeyWindow();
     if (key) BXGateOneView(key, master, isSys, globalOn, edgeOn,
                            globalBlocked, edgeBlocked, seen);
+    /* v93: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
+     * bypassed by UIKit writing the enabled/state ivars directly, so remove
+     * the back gestures from the view hierarchy itself. */
+    BXPhysSweep(globalBlocked, isSys);
     /* v69: this hook runs on EVERY page layout. Only log when the state
      * actually changed (or once a minute) - not on every pass - so idle
      * navigation does not burn disk IO / battery writing duplicate lines. */
@@ -3011,7 +3153,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v92: BUILD banner bundle=%@ sys=%d blocked=%d - sysctl kill + setState lock live",
+        BXLog(@"v93: BUILD banner bundle=%@ sys=%d blocked=%d - physical pan removal live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
