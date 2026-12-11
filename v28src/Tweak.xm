@@ -989,6 +989,46 @@ static void BXInstallSetEnabledLock(void) {
         method_setImplementation(gm, grepl);
         BXLog(@"v90: isEnabled getter lock installed");
     }
+    /* v91 ULTIMATE interception: hook setState: / _setState:. A gesture can only
+     * fire its action after its state advances from Possible(0) to Began(1)+.
+     * v89 blocked -setEnabled: re-enable and v90 blocked the isEnabled getter,
+     * but 全局返回(23) proved BOTH were never loaded into 陌陌 (it ran the v89
+     * dylib, blocked-re-enable=0 because UIKit writes the ivar directly). Hook
+     * the state transition at its source: for a recognizer bearing our disable
+     * mark + live global-blocklist hit + non-system app, force ANY transition
+     * into Began or beyond down to Failed(5). No matter how UIKit revives the
+     * enabled ivar, the gesture can never recognize -> back is fully cut off.
+     * Strictly gated (mark + blocklist + non-system) so system native swipe and
+     * unmarked gestures are untouched (v72 rule preserved). */
+    SEL stateSels[] = { sel_registerName("setState:"), sel_registerName("_setState:") };
+    for (int si = 0; si < 2; si++) {
+        Method sm = class_getInstanceMethod([UIGestureRecognizer class], stateSels[si]);
+        if (!sm) continue;
+        IMP sOrig = method_getImplementation(sm);
+        SEL sSel  = stateSels[si];
+        IMP sRepl = imp_implementationWithBlock(^(UIGestureRecognizer *me, NSInteger st) {
+            NSInteger finalSt = st;
+            if (st >= 1 && objc_getAssociatedObject(me, &kBXV88DisabledKey) != nil) {
+                @try {
+                    if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
+                        finalSt = 5; /* UIGestureRecognizerStateFailed */
+                        static CFAbsoluteTime sLastStateLog = 0;
+                        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                        if (now - sLastStateLog > 2.0) {
+                            sLastStateLog = now;
+                            BXLog(@"v91: blocked state transition cls=%@ bid=%@ from=%ld",
+                                  NSStringFromClass([me class]),
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                                  (long)st);
+                        }
+                    }
+                } @catch (NSException *e) { /* fall through */ }
+            }
+            if (sOrig) ((void (*)(id, SEL, NSInteger))sOrig)(me, sSel, finalSt);
+        });
+        method_setImplementation(sm, sRepl);
+    }
+    BXLog(@"v91: setState lock installed");
     sBXSetEnabledHooked = YES;
     BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
 }
@@ -2885,6 +2925,21 @@ __attribute__((constructor)) static void BXInit(void) {
                 CFSTR("com.colorblack.bottomx.do-respring"),
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
             BXSBRespringLog("v84: SpringBoard do-respring receiver installed");
+            /* v91 ROOT FIX for "装包后陌陌一直跑旧 dylib": 全局返回(19)-(23) 反复
+             * 证明 Sileo 装包后的 respring / 手动重启都不发 do-respring 通知, 所以
+             * v90 的 kill 逻辑从来没执行过 -> 后台冻结的陌陌从没被杀 -> 每次"重开"
+             * 都是从旧进程恢复, 跑的是 v88/v89 dylib, 新代码永远加载不进去.
+             * 这里改成 SpringBoard 每次启动(开机/任何形式 respring)都无条件杀掉
+             * 黑名单里"正在运行"的第三方 App, 保证下次打开必是冷启动加载最新 dylib.
+             * 延迟 2.5s 等 SpringBoard 的 SBApplicationController 完成初始化. */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(2.5 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                @autoreleasepool {
+                    BXSBRespringLog("v91: SpringBoard boot - unconditional blocked-app kill sweep");
+                    BXSBKillBlockedApps();
+                }
+            });
             return;
         }
 
@@ -2900,7 +2955,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v88: BUILD banner bundle=%@ sys=%d blocked=%d - if you see v88 sweep, this build is LIVE",
+        BXLog(@"v91: BUILD banner bundle=%@ sys=%d blocked=%d - setState+isEnabled+setEnabled locks live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
