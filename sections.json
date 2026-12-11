@@ -4,7 +4,11 @@
       "name": "King",
       "orig": "",
       "pkgs": [
-        "com.king.globalback"
+        "com.king.globalback",
+        "com.chargelimiter.mod",
+        "com.dangkhoa.hotspotpro",
+        "com.netskao.batterycycleembedded",
+        "org.coolstar.sileo"
       ]
     },
     {
