@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/sysctl.h>
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -2826,6 +2827,33 @@ static void BXSBRespringLog(const char *tag) {
  * 旧 v88 进程, 所以用户测的永远是旧代码. SpringBoard 无沙盒, 这里在真正
  * relaunch 之前枚举 runningApplications, 命中全局黑名单的 App 直接 SIGKILL,
  * 下次打开必是冷启动 -> 加载当前已安装的最新 dylib. */
+/* v92: 判断一个内核进程名 p_comm (最长 15 字符, 会被截断) 是否属于全局黑名单
+ * 里的某个 App。双向前缀匹配: p_comm 是 bid 的前缀(bid 被截断) 或 bid 是
+ * p_comm 的前缀。陌陌 com.cloud.timber 正好 15 字符能全匹配; 旧 id
+ * com.wemomo.momoappdemo1 会截断成 com.wemomo.momoapp, 用前缀匹配覆盖。 */
+static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
+    if (!pcomm || pcomm[0] == '\0' || !blk) return NO;
+    NSString *pn = [NSString stringWithUTF8String:pcomm] ?: @"";
+    for (NSString *bid in blk) {
+        if (bid.length == 0) continue;
+        NSString *canon = BXCanonicalBid(bid);
+        for (NSString *cand in @[ bid, canon ]) {
+            if (cand.length == 0) continue;
+            /* p_comm 截断到 MAXCOMLEN: 任一方向前缀匹配即命中 */
+            NSUInteger n = MIN(pn.length, cand.length);
+            if (n >= 4 && [[pn substringToIndex:n] isEqualToString:[cand substringToIndex:n]])
+                return YES;
+        }
+    }
+    return NO;
+}
+
+/* v92 ROOT FIX: 全局返回(24) 证明 v91 的 SBApplicationController runningApplications
+ * 在 RootHide 下拿不到"后台冻结"的陌陌 -> killed blocked app process=0 -> 用户装
+ * v91 后陌陌从未重载, 一直跑 v88. 改用 sysctl KERN_PROC_ALL 直接遍历内核进程表,
+ * 按进程名(p_comm)模糊匹配黑名单, 命中直接 SIGKILL —— 这条路径在 v84 的
+ * 注销里已验证可用(sysctl+kill 杀 SpringBoard 成功). 冻结/后台进程同样在内核
+ * 进程表里, 一定杀得到。SBApplicationController 路径保留为补充。 */
 static void BXSBKillBlockedApps(void) {
     @try {
         NSSet *blk = BXBlockedSet(@"GlobalBlockedApps");
@@ -2833,35 +2861,63 @@ static void BXSBKillBlockedApps(void) {
             BXSBRespringLog("v90: no blocked apps to kill");
             return;
         }
-        /* 确保私有框架已加载 (FBSystemService 路径也会 dlopen, 这里前置) */
+
+        /* ---- 主路径: sysctl 遍历所有进程, 按 p_comm 匹配杀 ---- */
+        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+        size_t sz = 0;
+        if (sysctl(mib, 4, NULL, &sz, NULL, 0) == 0 && sz > 0) {
+            struct kinfo_proc *procs = (struct kinfo_proc *)malloc(sz);
+            if (procs) {
+                if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
+                    size_t n = sz / sizeof(struct kinfo_proc);
+                    BXSBRespringLog("v92: sysctl enumerated processes");
+                    for (size_t i = 0; i < n; i++) {
+                        const char *pc = procs[i].kp_proc.p_comm;
+                        pid_t pid = procs[i].kp_proc.p_pid;
+                        if (pid <= 0) continue;
+                        if (BXProcNameInBlocklist(pc, blk)) {
+                            kill(pid, SIGKILL);
+                            BXSBRespringLog("v92: killed blocked app by pcomm");
+                        }
+                    }
+                } else {
+                    BXSBRespringLog("v92: second sysctl failed");
+                }
+                free(procs);
+            }
+        } else {
+            BXSBRespringLog("v92: first sysctl size failed");
+        }
+
+        /* ---- 补充路径: SBApplicationController runningApplications ---- */
         const char *fw[] = {
             "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
             "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",
             NULL
         };
         for (int i = 0; fw[i]; i++) (void)dlopen(fw[i], RTLD_LAZY);
-        Class sac = objc_getClass("SBApplicationController");
-        id ctl = sac ? ((id (*)(id, SEL))objc_msgSend)((id)sac,
-                       sel_registerName("sharedInstance")) : nil;
-        SEL runSel = sel_registerName("runningApplications");
-        SEL bidSel = sel_registerName("bundleIdentifier");
-        SEL pidSel = sel_registerName("pid");
-        if (!ctl || ![ctl respondsToSelector:runSel]) {
-            BXSBRespringLog("v90: SBApplicationController unavailable");
-            return;
-        }
-        NSArray *apps = ((NSArray *(*)(id, SEL))objc_msgSend)(ctl, runSel) ?: @[];
-        for (id app in apps) {
-            @try {
-                NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(app, bidSel);
-                if (!bid || !BXSetContainsCanonical(blk, bid)) continue;
-                int pid = ((int (*)(id, SEL))objc_msgSend)(app, pidSel);
-                if (pid > 0) {
-                    kill((pid_t)pid, SIGKILL);
-                    BXSBRespringLog("v90: killed blocked app process");
+        @try {
+            Class sac = objc_getClass("SBApplicationController");
+            id ctl = sac ? ((id (*)(id, SEL))objc_msgSend)((id)sac,
+                           sel_registerName("sharedInstance")) : nil;
+            SEL runSel = sel_registerName("runningApplications");
+            SEL bidSel = sel_registerName("bundleIdentifier");
+            SEL pidSel = sel_registerName("pid");
+            if (ctl && [ctl respondsToSelector:runSel]) {
+                NSArray *apps = ((NSArray *(*)(id, SEL))objc_msgSend)(ctl, runSel) ?: @[];
+                for (id app in apps) {
+                    @try {
+                        NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(app, bidSel);
+                        if (!bid || !BXSetContainsCanonical(blk, bid)) continue;
+                        int pid = ((int (*)(id, SEL))objc_msgSend)(app, pidSel);
+                        if (pid > 0) {
+                            kill((pid_t)pid, SIGKILL);
+                            BXSBRespringLog("v90: killed blocked app process");
+                        }
+                    } @catch (NSException *e) { /* keep going */ }
                 }
-            } @catch (NSException *e) { /* keep going */ }
-        }
+            }
+        } @catch (NSException *e) { /* SAC is optional; sysctl path is primary */ }
         BXSBRespringLog("v90: blocked-app kill sweep done");
     } @catch (NSException *e) {
         BXSBRespringLog("v90: kill sweep threw");
@@ -2955,7 +3011,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v91: BUILD banner bundle=%@ sys=%d blocked=%d - setState+isEnabled+setEnabled locks live",
+        BXLog(@"v92: BUILD banner bundle=%@ sys=%d blocked=%d - sysctl kill + setState lock live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
