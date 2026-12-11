@@ -638,6 +638,26 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
+/* v66 - Sileo (package manager). Field log BXEdgeSwipeBack-24.log proved the
+ * 3rd-level "source" page carries a plain UIPanGestureRecognizer on
+ * Sileo.PackageCollectionViewCell. That pan is NOT a back gesture (a rightward
+ * drag on a package cell) but BXAppNativeBackPanActive mistook it for an app
+ * native back and we yielded, so neither Sileo nor our tweak popped -> the
+ * swipe died there. Levels 2 and 4 have no such cell pan, which is why only
+ * level 3 failed. Exact bundle-id scope: Sileo never yields; every other app
+ * keeps the v19/Xiaohongshu anti-double-pop behaviour byte-for-byte. */
+static BOOL BXIsSileoApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        yes = [bid isEqualToString:@"com.golden.back"] ||
+              [bid isEqualToString:@"com.sileo"] ||
+              [bid hasSuffix:@".sileo"];
+    });
+    return yes;
+}
+
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
  * sheet. Never walk the parent chain: the video page STPlayerController has
  * STListVC as an ancestor, so parent matching would kill video-page back
@@ -823,6 +843,13 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
      * (field-confirmed in BXEdgeSwipeBack.log). Scoped to Bilibili only. */
     if (BXIsBilibiliApp()) {
         BXLog(@"v42: bilibili - skip app-native-back yield");
+        return NO;
+    }
+
+    /* v66: Sileo's package-cell rightward pan is not a back gesture. Yielding
+     * to it killed the level-3 "source" page return; never yield in Sileo. */
+    if (BXIsSileoApp()) {
+        BXLog(@"v66: sileo - skip app-native-back yield");
         return NO;
     }
 
