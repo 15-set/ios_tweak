@@ -756,6 +756,8 @@ static NSMutableDictionary *BXALPrefs(void) {
 
 /* v108: forward decl (BXALWritePlistEverywhere is defined near line 1540). */
 static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict);
+/* v109: forward decl (Choicy inject-guard sync defined near BXALWritePlistEverywhere). */
+static void BXALSyncChoicyInjectGuard(NSArray *ids);
 
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -792,6 +794,16 @@ static void BXALSavePrefs(NSMutableDictionary *d) {
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
     BXALLog(@"v108: savePrefs per-key + shared plist mirror");
+    /* v109 INJECTION-LEVEL BLOCK: mirror the global blocklist into Choicy's
+     * per-App deniedTweaks so the two global-back dylibs (PanCake + our own
+     * BXEdgeSwipeBack) are NEVER dlopen'd inside a blocked App. Choicy's
+     * dlopen hook already proved effective on 陌陌 in field log (26).
+     * Non-fatal: if Choicy is absent this is a no-op. */
+    @try {
+        NSArray *gids = [d objectForKey:kBXALGlobalBlockKey];
+        if ([gids isKindOfClass:[NSArray class]])
+            BXALSyncChoicyInjectGuard(gids);
+    } @catch (NSException *e) { /* Choicy absent / write failed: ignore */ }
 }
 
 static NSString *BXALKeyForController(id ctrl) {
@@ -1581,6 +1593,102 @@ static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict) {
             if ([dict writeToFile:path atomically:YES])
                 BXALLog([NSString stringWithFormat:@"v67: wrote plist %@", path]);
         } @catch (NSException *e) { /* try next path */ }
+    }
+}
+
+/* v109: INJECTION-LEVEL block via the already-installed Choicy tweak.
+ * Choicy.dylib hooks the tweak loader's dlopen and, for each App, reads its
+ * com.opa334.choicyprefs.plist appSettings. With allowDenyMode=2 (DENY) and
+ * deniedTweaks containing a dylib's basename, should_load_dylib() returns
+ * false and the dylib is never dlopen'd — i.e. NOT injected at all.
+ *
+ * That is exactly the user's definition of 屏蔽: blocked Apps must not let
+ * PanCake.dylib (system whole-screen back) or BXEdgeSwipeBack.dylib (our
+ * global back) load. System native edge-swipe is unrelated to tweaks and
+ * stays. Field log (26) proved Choicy's dlopen block works on 陌陌.
+ *
+ * We only write Choicy's preference plist + post its ReloadPrefs notification
+ * (same pattern Choicy's own settings uses). ChoicySB receives ReloadPrefs,
+ * diffs appSettings and terminates each changed App so the next launch is a
+ * cold start without those two dylibs. No Choicy binary is modified. */
+/* v109: local forward decl (normaliser defined further below). */
+static NSArray *BXALAliasesForBid(NSString *bid);
+static void BXALSyncChoicyInjectGuard(NSArray *ids) {
+    static NSString *const kCPAppSettings = @"appSettings";
+    static NSString *const kCPCustomEnabled = @"customTweakConfigurationEnabled";
+    static NSString *const kCPAllowDenyMode = @"allowDenyMode";
+    static NSString *const kCPDeniedTweaks = @"deniedTweaks";
+    /* Basenames Choicy matches (dylib name with ".dylib" stripped). */
+    NSArray *denyDylibs = @[ @"PanCake", @"BXEdgeSwipeBack" ];
+    /* Choicy preference plist lives under the jbroot in RootHide/rootless.
+     * Write every candidate path, mirroring BXALWritePlistEverywhere. */
+    NSArray *dirs = @[
+        @"/var/mobile/Library/Preferences",
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+    ];
+    NSString *fname = @"com.opa334.choicyprefs.plist";
+    @try {
+        /* Read whichever existing plist we can find, so we preserve the user's
+         * OTHER Choicy per-App settings (do not clobber them). */
+        NSMutableDictionary *prefs = nil;
+        for (NSString *dir in dirs) {
+            NSString *p = [dir stringByAppendingPathComponent:fname];
+            NSDictionary *existing = [NSDictionary dictionaryWithContentsOfFile:p];
+            if (existing) { prefs = [existing mutableCopy]; break; }
+        }
+        if (!prefs) prefs = [NSMutableDictionary dictionary];
+
+        NSMutableDictionary *apps = [[prefs objectForKey:kCPAppSettings] mutableCopy];
+        if (!apps) apps = [NSMutableDictionary dictionary];
+
+        NSMutableSet *blocked = [NSMutableSet setWithArray:ids];
+        /* Remove stale entries we previously created for apps no longer blocked.
+         * Mark our entries with a private key so we never touch settings the
+         * user configured manually in Choicy. */
+        NSMutableArray *toRemove = [NSMutableArray array];
+        for (NSString *bid in [apps allKeys]) {
+            NSDictionary *cfg = [apps objectForKey:bid];
+            if (![cfg isKindOfClass:[NSDictionary class]]) continue;
+            if ([[cfg objectForKey:@"__bxInjectGuard"] boolValue] &&
+                ![blocked containsObject:bid]) {
+                [toRemove addObject:bid];
+            }
+        }
+        [apps removeObjectsForKeys:toRemove];
+
+        /* Normalise 陌陌 two-generation ids so both names are denied. */
+        for (NSString *rawBid in blocked) {
+            if (![rawBid isKindOfClass:[NSString class]] || rawBid.length == 0) continue;
+            NSArray *aliases = BXALAliasesForBid(rawBid);
+            for (NSString *bid in aliases) {
+                NSMutableDictionary *cfg = [[apps objectForKey:bid] mutableCopy];
+                if (!cfg) cfg = [NSMutableDictionary dictionary];
+                [cfg setObject:@YES forKey:kCPCustomEnabled];
+                [cfg setObject:@2 forKey:kCPAllowDenyMode];   /* 2 = DENY */
+                [cfg setObject:denyDylibs forKey:kCPDeniedTweaks];
+                [cfg setObject:@YES forKey:@"__bxInjectGuard"];
+                [apps setObject:cfg forKey:bid];
+            }
+        }
+        [prefs setObject:apps forKey:kCPAppSettings];
+
+        BOOL wroteAny = NO;
+        for (NSString *dir in dirs) {
+            NSString *p = [dir stringByAppendingPathComponent:fname];
+            if ([prefs writeToFile:p atomically:YES]) wroteAny = YES;
+        }
+        /* Tell ChoicySB to reload; it kills changed Apps → cold launch. */
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFSTR("com.opa334.choicyprefs/ReloadPrefs"), NULL, NULL, YES);
+        BXALLog([NSString stringWithFormat:
+                 @"v109: Choicy inject-guard synced blocked=%lu deny=%@ wrote=%d",
+                 (unsigned long)blocked.count, [denyDylibs componentsJoinedByString:@","], wroteAny]);
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v109: Choicy sync skipped (%@)",
+                 [e reason] ?: @"?"]);
     }
 }
 
