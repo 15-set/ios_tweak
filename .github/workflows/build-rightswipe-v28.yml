@@ -32,9 +32,15 @@ jobs:
 
       - name: 安装 theos
         run: |
-          set -e
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+          for i in 1 2 3 4 5; do
+            rm -rf "$HOME/theos"
+            if git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"; then
+              test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位" && break
+            fi
+            echo "theos clone attempt $i failed, retry in 5s"
+            sleep 5
+          done
+          test -e "$HOME/theos/bin/dm.pl"
 
       - name: 编译
         run: |
