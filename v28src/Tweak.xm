@@ -446,6 +446,36 @@ static NSSet *BXBlockedSet(NSString *key) {
         CFRelease(cfKey);
         CFRelease(cfDom);
     }
+    /* v108 ROOT FIX — 跨进程名单可见性:
+     * 全局返回(43)铁证: 设置页自己的 v84 LIVE check liveCount=12(含陌陌), 但
+     * 陌陌进程里 v105: gate globalBlk=0 —— 两个进程读同一偏好域却不一致。
+     * 根因: 陌陌/哔哩是独立沙盒, CFPreferencesCopyAppValue 读不到设置页进程
+     * 写进 com.colorblack.bottomx 域的名单(沙盒偏好域隔离)。PanCake/leftPan
+     * 生效是因为它们的名单同时落盘到共享 plist 文件, 而我们只写偏好域。
+     * 修复: 设置页 v108 起把名单真相源落盘到共享 plist, 这里取「偏好域 ∪
+     * 共享文件」并集 —— 沙盒 App 读不到偏好域时仍能从文件读到完整名单。
+     * 取消勾选时两个源都被更新为不含该 id, 并集自然也不含, 不会误拦。 */
+    for (NSString *path in @[
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+        id fileRaw = [d objectForKey:key];
+        if ([fileRaw isKindOfClass:[NSArray class]])
+            [out addObjectsFromArray:(NSArray *)fileRaw];
+        else if ([fileRaw isKindOfClass:[NSSet class]])
+            [out addObjectsFromArray:[(NSSet *)fileRaw allObjects]];
+    }
+    if ([key isEqualToString:@"GlobalBlockedApps"]) {
+        static NSUInteger sLastUnionCount = NSNotFound;
+        if (out.count != sLastUnionCount) {
+            BXLog(@"v108: global block union count=%lu (prefs + shared plist)",
+                  (unsigned long)out.count);
+            sLastUnionCount = out.count;
+        }
+    }
     return out;
 }
 
@@ -3764,6 +3794,8 @@ __attribute__((constructor)) static void BXInit(void) {
         BXLog(@"v106: BUILD banner bundle=%@ sys=%d blocked=%d - respring kills blocked apps in-process",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"v107: BUILD banner bundle=%@ sys=%d blocked=%d - exact-only kill fallback",
+              bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
+        BXLog(@"v108: BUILD banner bundle=%@ sys=%d blocked=%d - shared plist blocklist",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

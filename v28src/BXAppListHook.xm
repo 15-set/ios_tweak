@@ -754,13 +754,44 @@ static NSMutableDictionary *BXALPrefs(void) {
     return BXALLiveDomain(kBXALDomain);
 }
 
+/* v108: forward decl (BXALWritePlistEverywhere is defined near line 1540). */
+static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict);
+
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setPersistentDomain:d forName:kBXALDomain];
-    [ud synchronize];
+    /* v108 ROOT FIX A — 12→10 名单丢失的真凶:
+     * 旧代码 setPersistentDomain 把整个偏好域用内存快照 d 覆盖回去。设置页里
+     * 任何一次开关/列表操作, 只要它手里的 d 是较早读到的快照, 就会把别的进程
+     * (或另一次操作)刚写进来的 GlobalBlockedApps 覆盖掉 —— 全局返回(43) 铁证:
+     * 16:03 写入 12 个(含陌陌), 16:07 无任何勾选日志却掉回 10 个, 陌陌被冲掉。
+     * 改为「逐 key 写」: 只写本次真正改动的 key, 不再整体覆盖整个域。 */
+    CFStringRef dom = CFStringCreateWithCString(NULL, kBXALDomain.UTF8String,
+                                                kCFStringEncodingUTF8);
+    if (dom) {
+        for (NSString *k in d) {
+            id v = [d objectForKey:k];
+            if (!v) continue;
+            CFStringRef cfk = CFStringCreateWithCString(NULL, k.UTF8String,
+                                                       kCFStringEncodingUTF8);
+            if (!cfk) continue;
+            CFPreferencesSetAppValue(cfk, (__bridge CFPropertyListRef)v, dom);
+            CFRelease(cfk);
+        }
+        CFPreferencesAppSynchronize(dom);
+        CFRelease(dom);
+    }
+    /* v108 ROOT FIX B — 跨进程名单可见性真凶:
+     * 陌陌/哔哩是独立沙盒进程, 它们的 CFPreferencesCopyAppValue 读不到设置页
+     * 进程写进 com.colorblack.bottomx 域的名单(沙盒偏好域隔离)。PanCake 和
+     * leftPan 之所以生效, 是因为它们的名单同时落盘到了共享 plist 文件 ——
+     * 而我们的 com.colorblack.bottomx.plist 从来没被写过(只有开关走偏好域)。
+     * 现在把真相源落盘到所有共享路径, 让运行时门控/注销能从文件读到名单。 */
+    @try { BXALWritePlistEverywhere(@"com.colorblack.bottomx.plist", d); }
+    @catch (NSException *e) { /* non-fatal: domain write already done */ }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
+    BXALLog(@"v108: savePrefs per-key + shared plist mirror");
 }
 
 static NSString *BXALKeyForController(id ctrl) {
