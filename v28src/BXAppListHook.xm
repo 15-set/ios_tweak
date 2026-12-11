@@ -760,6 +760,8 @@ static NSMutableDictionary *BXALPrefs(void) {
 static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict);
 /* v109/v110: forward decl (Choicy inject-guard sync defined near BXALWritePlistEverywhere). */
 static void BXALSyncChoicyInjectGuard(void);
+/* v111: forward decl - filter plist ExcludedBundles (loader-level block, no Choicy). */
+static void BXALSyncFilterExclusions(void);
 
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -802,6 +804,14 @@ static void BXALSavePrefs(NSMutableDictionary *d) {
      * Non-fatal: if Choicy is absent this is a no-op. */
     @try { BXALSyncChoicyInjectGuard(); }
     @catch (NSException *e) { /* Choicy absent / write failed: ignore */ }
+    /* v111 INJECTION-LEVEL BLOCK that does NOT depend on Choicy: write each
+     * blocklist into the matching dylib's adjacent filter plist as
+     * Filter.ExcludedBundles. Substrate / ElleKit / RootHide read that file at
+     * process spawn and skip injection entirely for a listed bundle id. The
+     * tweak is never loaded in the blocked App - the user's definition of 屏蔽.
+     * postinst chmod 666's the filter plists so mobile can write them. */
+    @try { BXALSyncFilterExclusions(); }
+    @catch (NSException *e) { /* filter write failed: non-fatal */ }
 }
 
 static NSString *BXALKeyForController(id ctrl) {
@@ -1642,6 +1652,8 @@ void BXALSyncChoicyIfSettings(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     if (![bid isEqualToString:@"com.apple.Preferences"]) return;
     BXALSyncChoicyInjectGuard();
+    /* v111: loader-native filter block (no Choicy dependency). */
+    BXALSyncFilterExclusions();
 }
 
 /* v110: read a blocklist from BOTH the live preference domain and the shared
@@ -1755,6 +1767,86 @@ static void BXALSyncChoicyInjectGuard(void) {
         BXALLog([NSString stringWithFormat:@"v110: Choicy sync skipped (%@)",
                  [e reason] ?: @"?"]);
     }
+}
+
+/* v111: INJECTION-LEVEL block via the loader's OWN filter plist - no Choicy.
+ *
+ * Every jailbreak injection library reads the dylib's adjacent .plist at
+ * process spawn and honours Filter/ExcludedBundles: a bundle id listed there
+ * makes the loader skip that dylib completely, so the tweak is never loaded
+ * into the App. That is the user's exact definition of 屏蔽 and it needs no
+ * third-party tweak. Choicy's dlopen hook (v109/v110) proved unreliable in
+ * this integrated setup (global=12 wrote=1 yet 陌陌 still injected), so v111
+ * uses the loader-native mechanism instead.
+ *
+ *   GlobalBlockedApps  -> BXEdgeSwipeBack.plist  (our global-back dylib)
+ *   PanCakeBlockedApps -> PanCake.plist          (system-app back dylib)
+ *   EdgeBlockedApps    -> leftPan.plist          (right-edge back dylib)
+ *
+ * The loader reads the file when the target process is spawned, so the block
+ * takes effect after 注销 + reopening the App (no userspace reboot needed).
+ * postinst chmod 666's the three plists so the mobile Preferences process can
+ * write them. dylibs and their existing Filter/Bundles are left untouched. */
+static BOOL BXALWriteFilterExclusions(NSString *fname, NSSet *ids, NSString **outErr) {
+    /* find the live filter plist, merge ExcludedBundles, write every path */
+    NSMutableDictionary *base = nil;
+    NSArray *dirs = @[
+        @"/var/jb/Library/MobileSubstrate/DynamicLibraries",
+        @"/Library/MobileSubstrate/DynamicLibraries",
+        @"/private/preboot/jb/Library/MobileSubstrate/DynamicLibraries",
+        @"/var/jb/private/preboot/jb/Library/MobileSubstrate/DynamicLibraries",
+    ];
+    for (NSString *dir in dirs) {
+        NSString *p = [dir stringByAppendingPathComponent:fname];
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+        if (d) { base = [d mutableCopy]; break; }
+    }
+    if (!base) {
+        if (outErr) *outErr = @"filter plist not found";
+        return NO;
+    }
+    NSMutableDictionary *filter = [[base objectForKey:@"Filter"] mutableCopy];
+    if (!filter) filter = [NSMutableDictionary dictionary];
+    /* 陌陌 two-generation ids arrive already normalised from the 3 sets. */
+    NSArray *sorted = [[ids allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    [filter setObject:sorted forKey:@"ExcludedBundles"];
+    [base setObject:filter forKey:@"Filter"];
+
+    BOOL wrote = NO;
+    for (NSString *dir in dirs) {
+        NSString *p = [dir stringByAppendingPathComponent:fname];
+        @try { if ([base writeToFile:p atomically:YES]) wrote = YES; }
+        @catch (NSException *e) { /* try next path */ }
+    }
+    if (!wrote && outErr) *outErr = @"filter plist not writable";
+    return wrote;
+}
+
+static void BXALSyncFilterExclusions(void) {
+    NSSet *globalSet = BXALGuardReadIDs(kBXALGlobalBlockKey);
+    NSSet *pancakeSet = BXALGuardReadIDs(kBXALPanCakeBlockKey);
+    NSSet *edgeSet = BXALGuardReadIDs(kBXALEdgeBlockKey);
+
+    /* normalise 陌陌 aliases in each set so the loader matches the real pid */
+    NSMutableSet *g = [NSMutableSet set], *pc = [NSMutableSet set], *eg = [NSMutableSet set];
+    for (NSString *bid in globalSet)
+        for (NSString *a in BXALAliasesForBid(bid)) [g addObject:a];
+    for (NSString *bid in pancakeSet)
+        for (NSString *a in BXALAliasesForBid(bid)) [pc addObject:a];
+    for (NSString *bid in edgeSet)
+        for (NSString *a in BXALAliasesForBid(bid)) [eg addObject:a];
+
+    NSString *err1 = nil, *err2 = nil, *err3 = nil;
+    BOOL w1 = BXALWriteFilterExclusions(@"BXEdgeSwipeBack.plist", g, &err1);
+    BOOL w2 = BXALWriteFilterExclusions(@"PanCake.plist", pc, &err2);
+    BOOL w3 = BXALWriteFilterExclusions(@"leftPan.plist", eg, &err3);
+    BXALLog([NSString stringWithFormat:
+             @"v111: filter exclusions synced bottom=%lu pancake=%lu edge=%lu wrote=%d%d%d",
+             (unsigned long)g.count, (unsigned long)pc.count, (unsigned long)eg.count,
+             w1, w2, w3]);
+    if (!w1 || !w2 || !w3)
+        BXALLog([NSString stringWithFormat:@"v111: filter write issue b=%@ p=%@ e=%@",
+                 err1 ?: @"ok", err2 ?: @"ok", err3 ?: @"ok"]);
 }
 
 /* forward decl: 陌陌 two-generation bundle-id alias normaliser (defined below). */
