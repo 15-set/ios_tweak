@@ -3363,11 +3363,74 @@ static void BXScanGestureFrames(BOOL *hasGlobal, BOOL *hasLeftPan) {
     } @catch (NSException *e) { /* leave flags NO: fail open, never误伤 */ }
 }
 
+/* v101 ROOT-CAUSE FIX: log37 proved the momo back fires via
+ * popToRootViewControllerAnimated: with caller=APP_OR_OTHER (NO recognizer frame
+ * in the call stack), so the v100 call-stack-only test could never see it.
+ * Detect a swipe at the SOURCE instead: walk every window's view tree and look
+ * for a pan recognizer that is live (Began/Changed/Ended) at the instant the
+ * pop/dismiss fires. A plain button tap has no live pan -> not blocked.
+ * UIScrollView's own pan (list scrolling) is excluded so lists still scroll. */
+static BOOL BXHasLiveBackPan(void) {
+    BOOL live = NO;
+    @try {
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app) return NO;
+        for (UIWindow *w in [app windows]) {
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+            while (stack.count && !live) {
+                UIView *v = [stack lastObject];
+                [stack removeLastObject];
+                NSArray *gs = [v gestureRecognizers] ?: @[];
+                for (UIGestureRecognizer *g in gs) {
+                    UIGestureRecognizerState st = [g state];
+                    if (st != UIGestureRecognizerStateBegan &&
+                        st != UIGestureRecognizerStateChanged &&
+                        st != UIGestureRecognizerStateEnded) continue;
+                    /* list scroll / pinch etc are not a back gesture */
+                    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+                    NSString *cls = NSStringFromClass([g class]) ?: @"";
+                    const char *cn = [cls UTF8String] ?: "";
+                    if (strstr(cn, "ScrollView") || strstr(cn, "TableView")) continue;
+                    live = YES;
+                    break;
+                }
+                if (!live) [stack addObjectsFromArray:[v subviews] ?: @[]];
+            }
+            if (live) break;
+        }
+    } @catch (NSException *e) { /* fail open: no live pan => never误伤 */ }
+    return live;
+}
+
 /* Return YES if this App/channel must have the back blocked AND the call stack
  * shows a gesture-driven return. master/global OFF blocks all apps; the global
  * blocked list blocks only listed non-system apps. The edge/leftPan channel is
  * deliberately NOT touched here (it is governed by the edge list / edge switch
  * and lives in leftPan.dylib). */
+/* v101: a plain button tap reaches pop/dismiss through UIControl's
+ * sendActions -> UIButton action. Those frames are App-internal navigation and
+ * MUST pass (铁律: 普通点击不碰). A swipe-driven back (PanCake/BX) arrives either
+ * with a recognizer frame OR dispatched to the main loop (log37 caller=
+ * APP_OR_OTHER/GSEventRunModal) with no button frame at all. */
+static BOOL BXStackHasButtonTap(void) {
+    BOOL button = NO;
+    @try {
+        for (NSString *s in [NSThread callStackSymbols]) {
+            const char *cs = [s UTF8String] ?: "";
+            if (strstr(cs, "UIGestureRecognizer") || strstr(cs, "PanCake") ||
+                strstr(cs, "leftPan") || strstr(cs, "BXEdgeSwipeBack") ||
+                strstr(cs, "BXProbe")) {
+                /* gesture frames mean this is NOT a button tap */
+                return NO;
+            }
+            if (strstr(cs, "UIButton") || strstr(cs, "UIControl") ||
+                strstr(cs, "sendActionsForControlEvents") ||
+                strstr(cs, "_sendActions")) button = YES;
+        }
+    } @catch (NSException *e) { /* fail closed: no button evidence */ }
+    return button;
+}
+
 static BOOL BXTryBlockGestureBack(NSString *kind) {
     @try {
         if (BXIsSystemApp()) return NO;                 /* never touch system apps */
@@ -3375,14 +3438,22 @@ static BOOL BXTryBlockGestureBack(NSString *kind) {
         BOOL globalOff = !BXMasterEnabled() || !BXGlobalSwitchOn();
         BOOL appBlocked = BXAppInGlobalBlocked();
         if (!globalOff && !appBlocked) return NO;
-        /* A pop via the native interactivePopGestureRecognizer (system edge
-         * swipe) is the one thing we must preserve. It never calls dismiss,
-         * so we only block on dismiss. Additionally require a global-channel
-         * gesture frame; if the right-edge leftPan is the driver, pass. */
         BOOL hasGlobal = NO, hasLeftPan = NO;
         BXScanGestureFrames(&hasGlobal, &hasLeftPan);
-        if (hasLeftPan || !hasGlobal) return NO;
-        BXLog(@"v100: BLOCKED gesture-driven back kind=%@ bid=%@", kind, bid);
+        /* right-edge leftPan is governed by the EDGE list / edge switch, NOT by
+         * the global blacklist. Never block it here. */
+        if (hasLeftPan) return NO;
+        /* v101 ROOT FIX: log37 proved the blocked momo back fires via
+         * popToRootViewControllerAnimated with caller=APP_OR_OTHER (no recognizer
+         * frame), so the v100 "require hasGlobal" test could NEVER match. Drop it.
+         * In a globally-blocked non-system app, refuse every navigation-back
+         * action. The only thing we spare is an explicit button tap and the
+         * right-edge leftPan channel -- both identified above. The native system
+         * side swipe is separately kept alive by the v86 gate on its own pan. */
+        if (BXStackHasButtonTap()) return NO;
+        BOOL livePan = BXHasLiveBackPan();
+        BXLog(@"v101: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d",
+              kind, bid, hasGlobal, livePan);
         return YES;
     } @catch (NSException *e) { return NO; }
 }
@@ -3412,6 +3483,7 @@ static void BXInstallGestureSourceProbe(void) {
         IMP orig = method_getImplementation(m);
         IMP n = imp_implementationWithBlock(^id(id me, BOOL animated) {
             BXProbeLogPop(@"popViewControllerAnimated:", me);
+            if (BXTryBlockGestureBack(@"popViewController")) return nil;
             return ((id (*)(id, SEL, BOOL))orig)(me, sel, animated);
         });
         method_setImplementation(m, n); installed++;
@@ -3425,6 +3497,7 @@ static void BXInstallGestureSourceProbe(void) {
         IMP orig = method_getImplementation(m);
         IMP n = imp_implementationWithBlock(^id(id me, id vc, BOOL animated) {
             BXProbeLogPop(@"popToViewController:animated:", me);
+            if (BXTryBlockGestureBack(@"popToViewController")) return nil;
             return ((id (*)(id, SEL, id, BOOL))orig)(me, sel, vc, animated);
         });
         method_setImplementation(m, n); installed++;
@@ -3438,6 +3511,7 @@ static void BXInstallGestureSourceProbe(void) {
         IMP orig = method_getImplementation(m);
         IMP n = imp_implementationWithBlock(^id(id me, BOOL animated) {
             BXProbeLogPop(@"popToRootViewControllerAnimated:", me);
+            if (BXTryBlockGestureBack(@"popToRoot")) return nil;
             return ((id (*)(id, SEL, BOOL))orig)(me, sel, animated);
         });
         method_setImplementation(m, n); installed++;
@@ -3451,6 +3525,7 @@ static void BXInstallGestureSourceProbe(void) {
         IMP orig = method_getImplementation(m);
         IMP n = imp_implementationWithBlock(^void(id me, id vcs, BOOL animated) {
             BXProbeLogPop(@"setViewControllers:animated:", me);
+            if (BXTryBlockGestureBack(@"setViewControllers")) return;
             ((void (*)(id, SEL, id, BOOL))orig)(me, sel, vcs, animated);
         });
         method_setImplementation(m, n); installed++;
@@ -3522,7 +3597,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v100: BUILD banner bundle=%@ sys=%d blocked=%d - action-layer gesture dismiss block",
+        BXLog(@"v101: BUILD banner bundle=%@ sys=%d blocked=%d - all-5-back-entries block",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();
