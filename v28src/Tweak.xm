@@ -579,45 +579,27 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
-/* v67 - Sileo (bundle id com.golden.back, field-confirmed in
- * BXEdgeSwipeBack-24.log: "init v64.0.0 bundle=com.golden.back"). The 3rd-level
- * "source" page (插件源 -> 软件源 -> 包列表) carries a plain
- * UIPanGestureRecognizer on Sileo.PackageCollectionViewCell. That pan is a
- * cell drag, NOT a back gesture. v64 mistook it for an app-native back and
- * yielded, so neither Sileo nor our tweak popped -> level-3 back died, while
- * level 2 and level 4 (no such cell pan) worked fine.
+/ * v69 - ROOT CAUSE of v67/v68 never taking effect: the old skip was gated by
+ * an exact bundle-id match. Field log 40 proved the running app never hit that
+ * branch (v68 log 0 times, yield still firing on the package cell). That bundle
+ * id came from a wrong reading of an older log, where an "init ... bundle=" line
+ * and the cell yield were TWO DIFFERENT processes in one merged file - so the
+ * id gate was simply wrong and locked the fix out.
  *
- * Scope is deliberately NARROW (v66 lesson: an app-wide "never yield" broke
- * all of Sileo): match the exact bundle id AND the exact cell class, and skip
- * ONLY that one pan in the yield scan. Every other Sileo page keeps the exact
- * v64 behaviour; every other app is untouched; thresholds/gesture logic are
- * byte-for-byte v64. */
-static BOOL BXIsSileoApp(void) {
-    static BOOL yes = NO;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        yes = [bid isEqualToString:@"com.golden.back"];
-    });
-    return yes;
-}
-
-/* v68 - a finger on a cell's TEXT hits a subview (UILabel/contentView), not the
- * cell itself. Those subviews carry the same cell drag pan; v67's exact-class
- * check missed them, so the pan was still mistaken for an app-native back and
- * we yielded -> third-level back died on text but worked on empty background.
- * Walk up from the touched view: if ANY ancestor within 8 levels is a cell,
- * the pan belongs to a cell drag, not a back. Scoped to com.golden.back only,
- * and only skips pans INSIDE cells - Sileo's real nav interactivePop pan lives
- * on the nav view (not in a cell) and keeps its v64 yield behaviour (no v66
- * app-wide "never yield" over-reach). */
-static BOOL BXViewInsideSileoCell(UIView *v) {
+ * v69 removes the bundle-id gate entirely. A pan whose recognizer sits inside
+ * a table/collection cell (the cell itself or any subview within 8 levels) is
+ * a cell drag, never a navigation back. Skipping it in the yield scan is safe
+ * app-wide: a real nav/interactivePop back pan lives on the nav view, not in a
+ * cell, so it keeps its exact v64 yield behaviour. Messages / Bilibili / photo
+ * viewer already return before this point, untouched. Thresholds and gesture
+ * logic stay byte-for-byte v64. */
+static BOOL BXViewInsideCell(UIView *v) {
     UIView *cur = v;
     int d = 0;
     while (cur && d++ < 8) {
         NSString *cls = NSStringFromClass([cur class]) ?: @"";
-        if ([cls hasSuffix:@"PackageCollectionViewCell"] ||
-            [cls hasSuffix:@"PackageTableViewCell"] ||
+        if ([cls hasSuffix:@"CollectionViewCell"] ||
+            [cls hasSuffix:@"TableViewCell"] ||
             [cur isKindOfClass:[UICollectionViewCell class]] ||
             [cur isKindOfClass:[UITableViewCell class]]) return YES;
         cur = [cur superview];
@@ -625,10 +607,20 @@ static BOOL BXViewInsideSileoCell(UIView *v) {
     return NO;
 }
 
-static BOOL BXIsSileoPackageCellPan(UIGestureRecognizer *g, UIView *v) {
-    if (!BXIsSileoApp()) return NO;
+static BOOL BXIsCellDragPan(UIGestureRecognizer *g, UIView *v) {
     (void)g;
-    return BXViewInsideSileoCell(v);
+    return BXViewInsideCell(v);
+}
+
+/* v69 - one-shot diagnostic: print the real bundle id of whatever process is
+ * being scanned, so the next exported log tells us the exact id directly. */
+static BOOL BXLogProbeBidOnce(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        BXLog(@"v69: app-native-back probe bid=%@",
+              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+    });
+    return YES;
 }
 
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
@@ -800,6 +792,8 @@ static void BXFilesSwizzleNav(void) {
 static CFAbsoluteTime sAppNativePanAt = 0;
 
 static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view) {
+    BXLogProbeBidOnce();   /* v69: log the real bid once per process */
+
     /* v20/v27: in Messages the cell's rightward swipe is "pin/edit", not a
      * back. Never mistake it for an app-native back or we yield and lose the
      * swipe entirely. Our back wins there instead (see delegate below).
@@ -827,13 +821,15 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             if (g == ours) continue;
             if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            /* v68: any pan inside a Sileo cell (cell itself or a subview such
-             * as a text label) is a cell drag, not a back. Skip it so level-3
-             * returns whether the finger lands on text or on empty space.
-             * Scoped to com.golden.back; Sileo's real nav back pan is not
-             * inside a cell and keeps v64 behaviour. */
-            if (BXIsSileoPackageCellPan(g, v)) {
-                BXLog(@"v68: sileo cell-inner pan - not a back, skip yield");
+            /* v69: any pan inside a cell (cell itself or a subview such as a
+             * text label) is a cell drag, not a back. Skip it so back returns
+             * whether the finger lands on text or on empty space. No bid gate
+             * (v67/v68's exact bundle-id gate was wrong and locked the fix out).
+             * A real nav/interactivePop back pan is not inside a cell and keeps
+             * its exact v64 yield behaviour. */
+            if (BXIsCellDragPan(g, v)) {
+                BXLog(@"v69: cell-inner pan - not a back, skip yield on %@",
+                      NSStringFromClass([v class]));
                 continue;
             }
             /* v39: skip ONLY the real stock interactivePopGestureRecognizer.
