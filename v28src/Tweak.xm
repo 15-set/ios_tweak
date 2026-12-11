@@ -803,6 +803,37 @@ static BOOL BXIsNativeBackPanClass(UIGestureRecognizer *g) {
     return par || edge;
 }
 
+static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g); /* forward (v99) */
+
+/* v99: the ONE authoritative "is this a back/dismiss pan" predicate, shared by
+ * the physical sweep AND the addGestureRecognizer guard. Log 32 proved the same
+ * pans were physically removed at 05:14:50/52/55 — UIKit/PanCake re-added them
+ * and the old guard only refused pans added to UIWindow, so re-adds to
+ * UILayoutContainerView / UIDropShadowView survived and kept swiping back.
+ * Every caller must use this same test so a pan we remove can never be re-added. */
+static BOOL BXIsBackCapablePan(UIGestureRecognizer *g, UIView *onView) {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+    if (objc_getAssociatedObject(g, &kBXPanKey)) return NO;   /* ours */
+    if (objc_getAssociatedObject(g, &kBXV95PhysKey)) return YES; /* one we removed */
+    if (BXIsNativeBackPanClass(g)) return YES;
+    if (BXIsThirdPartyBackRecognizer(g)) return YES;
+    UIView *gv = [g view] ?: onView;
+    if ([gv isKindOfClass:[UIWindow class]] ||
+        (onView && [onView isKindOfClass:[UIWindow class]])) return YES;
+    NSString *vn = NSStringFromClass([gv class]) ?: @"";
+    if ([vn containsString:@"LayoutContainer"] || [vn containsString:@"DropShadow"])
+        return YES;
+    /* a pan whose target is a nav/VC is a back/dismiss gesture */
+    @try {
+        for (id t in ([g valueForKey:@"_targets"] ?: @[])) {
+            id target = [t valueForKey:@"_target"];
+            if ([target isKindOfClass:[UINavigationController class]] ||
+                [target isKindOfClass:[UIViewController class]]) return YES;
+        }
+    } @catch (NSException *e) { /* ignore */ }
+    return NO;
+}
+
 /* global strong-ref list of pans we physically removed (they are no longer in
  * any view tree, so this is the only way to find them again for restore). */
 static NSMutableArray *sBXRmPans = nil;
@@ -906,46 +937,12 @@ static void BXPhysSweep(BOOL globalBlocked, BOOL edgeBlocked,
                         /* never touch a scroll view's own pan (list scrolling) */
                         if ([gv isKindOfClass:[UIScrollView class]] &&
                             g == [(UIScrollView *)gv panGestureRecognizer]) continue;
-                        /* v97 ROOT FIX: stop relying on fragile action-name
-                         * recognition. Field log 29 proved the blocked 陌陌 still
-                         * popped after our pan was disabled (global=0) AND the
-                         * native pan was removed — yet `gate third-party` stayed 0.
-                         * The survivor is PanCake's WHOLE-PAGE pan: a plain
-                         * UIPanGestureRecognizer on the WINDOW with target action
-                         * `rightToLeftPanGesture:` (never in our classifier list).
-                         * Choicy full-block stopped it by denying the whole dylib.
-                         *
-                         * Remove every back-CAPABLE pan: native pop, any pan whose
-                         * targets are a UINavigationController / UIViewController
-                         * (PanCake & leftPan both target a VC to pop/dismiss), and
-                         * pans on nav container views — PLUS any pan attached to a
-                         * UIWindow itself (PanCake's whole-page pan). Scroll views'
-                         * own pan and our recognizers stay untouched, so list
-                         * scrolling / swipe-to-delete / multi-select still work. */
-                        BOOL native = BXIsNativeBackPanClass(g);
-                        BOOL third  = BXIsThirdPartyBackRecognizer(g);
-                        BOOL windowPan = [v isKindOfClass:[UIWindow class]];
-                        BOOL navContainerPan = NO;
-                        if (gv) {
-                            NSString *vcName = NSStringFromClass([gv class]);
-                            if ([vcName containsString:@"LayoutContainer"] ||
-                                [vcName containsString:@"DropShadow"])
-                                navContainerPan = YES;
-                        }
-                        /* a pan targeting a nav/VC is a back/dismiss gesture */
-                        BOOL targetsVC = NO;
-                        @try {
-                            NSArray *tgts = [g valueForKey:@"_targets"] ?: @[];
-                            for (id t in tgts) {
-                                id target = [t valueForKey:@"_target"];
-                                if ([target isKindOfClass:[UINavigationController class]] ||
-                                    [target isKindOfClass:[UIViewController class]]) {
-                                    targetsVC = YES; break;
-                                }
-                            }
-                        } @catch (NSException *e) { /* ignore */ }
-                        if (native || third || windowPan || navContainerPan || targetsVC)
-                            BXPhysRemovePan(g, v);
+                        /* v99: use the ONE shared predicate. Log 32 proved the
+                         * same native pan was removed at 05:14:50/52/55 — UIKit
+                         * re-added it to UILayoutContainerView and the old guard
+                         * (window-only) never refused the re-add. Now the guard
+                         * uses this identical test for ANY view. */
+                        if (BXIsBackCapablePan(g, v)) BXPhysRemovePan(g, v);
                     }
                 } @catch (NSException *e) { /* ignore */ }
                 for (UIView *sub in [v subviews]) [stack addObject:sub];
@@ -974,6 +971,10 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
             NSStringFromSelector(sel_registerName("dismissCurrentViewController")),
             NSStringFromSelector(sel_registerName("dismissCurrentViewController:")),
             NSStringFromSelector(sel_registerName("dismissViewControllerAnimated:completion:")),
+            /* v99: PanCake's whole-page back pan action (log 32 strings) —
+             * this was the sole missing selector; without it the classifier
+             * never fired and `gate third-party` stayed 0 in every log. */
+            NSStringFromSelector(sel_registerName("rightToLeftPanGesture:")),
         ];
     });
     /* UIGestureRecognizer stores its targets in the private _targets array of
@@ -1244,17 +1245,21 @@ static void BXInstallSetEnabledLock(void) {
                            !BXEdgeSwitchOn() || BXAppInGlobalBlocked() ||
                            BXAppInEdgeBlocked();
                 if (blk) {
-                    BOOL marked = (objc_getAssociatedObject(g, &kBXV95PhysKey) != nil);
-                    BOOL ours   = (objc_getAssociatedObject(g, &kBXPanKey) != nil);
-                    BOOL windowBackPan = [me isKindOfClass:[UIWindow class]] &&
-                        [g isKindOfClass:[UIPanGestureRecognizer class]] && !ours;
-                    if (marked || windowBackPan) {
+                    /* v99 ROOT FIX: the old guard refused only pans added to a
+                     * UIWindow. Log 32 showed the native back pan re-added three
+                     * times to UILayoutContainerView/UIDropShadowView (removed at
+                     * 05:14:50/52/55) — those re-adds slipped past the guard and
+                     * kept the swipe alive. Refuse a back-capable pan added to ANY
+                     * view while blocked, using the exact same predicate as the
+                     * physical sweep. Scroll pans and our own pans still pass. */
+                    if (BXIsBackCapablePan(g, me)) {
                         static CFAbsoluteTime sLastAddLog = 0;
                         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
                         if (now - sLastAddLog > 2.0) {
                             sLastAddLog = now;
-                            BXLog(@"v96: blocked re-add cls=%@ bid=%@",
+                            BXLog(@"v99: blocked re-add cls=%@ view=%@ bid=%@",
                                   NSStringFromClass([g class]),
+                                  NSStringFromClass([me class]),
                                   [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
                         }
                         return; /* refuse: never add it back while blocked */
@@ -3285,31 +3290,30 @@ static void BXOnTrueRespringRequest(CFNotificationCenterRef center, void *observ
  * ============================================================ */
 static CFAbsoluteTime sBXProbeLastLog = 0;
 
-static NSString *BXProbeCallerTag(void) {
-    /* 从调用栈里挑出能表明"谁调用"的关键帧. 用 callStackSymbols (公开 API,
-     * 不引入任何被 CI 禁止的字符串). */
+static NSString *BXProbeCallerTag(double ourAge) {
+    /* v99 FIX of the v98 self-referential bug: v98 logged caller=OUR_BX with
+     * ourAge=999 (i.e. WE never popped) because the probe hook itself lives in
+     * BXEdgeSwipeBack.dylib, so the FIRST stack frame always matched our own
+     * image name. Decide OUR_BX from the authoritative sOurPopAt timestamp only;
+     * for third parties scan the stack but SKIP all our own frames. */
+    if (ourAge >= 0 && ourAge < 0.8) return @"OUR_BX";
     NSString *tag = @"?";
     @try {
         NSArray *syms = [NSThread callStackSymbols];
         for (NSString *s in syms) {
             const char *cs = [s UTF8String] ?: "";
-            /* 二进制镜像名会出现在栈帧里. 逐个识别注入的三方 dylib 与 App. */
-            if (strstr(cs, "BXEdgeSwipeBack") || strstr(cs, "bx_handlePan")) {
-                tag = @"OUR_BX"; break;
-            }
-            if (strstr(cs, "PanCake") || strstr(cs, "pancake")) {
-                tag = @"PANCAKE"; break;
-            }
-            if (strstr(cs, "leftPan") || strstr(cs, "LeftPan")) {
-                tag = @"LEFTPAN"; break;
-            }
+            if (strstr(cs, "BXEdgeSwipeBack") || strstr(cs, "BXProbe") ||
+                strstr(cs, "bx_handlePan") || strstr(cs, "BXInstallGestureSourceProbe"))
+                continue; /* our own hook frames — never self-identify */
+            if (strstr(cs, "PanCake") || strstr(cs, "pancake")) { tag = @"PANCAKE"; break; }
+            if (strstr(cs, "leftPan") || strstr(cs, "LeftPan")) { tag = @"LEFTPAN"; break; }
         }
         if ([tag isEqualToString:@"?"]) {
-            /* 没命中三方镜像: 取第一个非 UIKit/非我们自身的业务帧, 通常是 App 自己. */
             for (NSString *s in syms) {
                 const char *cs = [s UTF8String] ?: "";
                 if (strstr(cs, "UIKit") || strstr(cs, "BXEdgeSwipeBack") ||
-                    strstr(cs, "Foundation") || strstr(cs, "libsystem")) continue;
+                    strstr(cs, "BXProbe") || strstr(cs, "Foundation") ||
+                    strstr(cs, "libsystem")) continue;
                 tag = [NSString stringWithFormat:@"APP_OR_OTHER: %@", s];
                 break;
             }
@@ -3323,10 +3327,10 @@ static void BXProbeLogPop(NSString *kind, id target) {
     /* 节流: 同类 pop 每秒最多一条, 避免刷屏; 返回动作本身不频繁. */
     if (now - sBXProbeLastLog < 0.5) return;
     sBXProbeLastLog = now;
-    NSString *caller = BXProbeCallerTag();
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
     double ourAge = (sOurPopAt > 0) ? (now - sOurPopAt) : 999.0;
-    BXLog(@"v98: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@",
+    NSString *caller = BXProbeCallerTag(ourAge);
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+    BXLog(@"v99: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@",
           kind, bid, caller, ourAge, NSStringFromClass([target class]));
 }
 
@@ -3401,7 +3405,7 @@ static void BXInstallGestureSourceProbe(void) {
         method_setImplementation(m, n); installed++;
     } while (0);
 
-    BXLog(@"v98: POP PROBE installed count=%d", installed);
+    BXLog(@"v99: POP PROBE installed count=%d", installed);
 }
 
 __attribute__((constructor)) static void BXInit(void) {
@@ -3449,9 +3453,9 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v98: BUILD banner bundle=%@ sys=%d blocked=%d - gesture source probe live",
+        BXLog(@"v99: BUILD banner bundle=%@ sys=%d blocked=%d - re-add guard + probe fixed",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
-        /* v98: 最底层返回探针, 定位绕过手势层 hook 的返回真凶. 只加日志不改行为. */
+        /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());

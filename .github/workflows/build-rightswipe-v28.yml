@@ -152,11 +152,11 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v98: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v98: POP PROBE installed count=%d" \
-            "v98: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@" \
+            "v99: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v99: POP PROBE installed count=%d" \
+            "v99: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@" \
+            "v99: blocked re-add cls=%@ view=%@ bid=%@" \
             "v96: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@" \
-            "v96: blocked re-add cls=%@ bid=%@" \
             "v96: addGestureRecognizer guard installed" \
             "v96: restored back pan cls=%@" \
             "v96: proc_bundleid resolved" \
