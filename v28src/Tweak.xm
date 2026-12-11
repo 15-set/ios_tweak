@@ -204,10 +204,7 @@ static BOOL BXDebugLog(void) {
 }
 
 static BOOL BXMasterEnabled(void) {
-    /* v65: the top "启用 全局返回" switch was removed from Settings.
-     * The tweak is therefore always on; the two gesture sub-switches below
-     * remain the user-facing controls. Never read the stale MasterEnabled key. */
-    return YES;
+    return BXPrefBool(@"MasterEnabled", NO);
 }
 
 static BOOL BXEdgeEnabled(void) {
@@ -216,62 +213,6 @@ static BOOL BXEdgeEnabled(void) {
 
 static BOOL BXGlobalEnabled(void) {
     return BXMasterEnabled() && BXPrefBool(@"GlobalSwipeBackEnabled", YES);
-}
-
-/* ---------------- blacklist (v65 load-time opt-out) ----------------
- * Apps in UserBlocklist get NO hooks at all: the constructor returns before
- * installing any gesture. That is as close to "not injected" as an injected
- * dylib can be, and needs no Choicy / injector filter support. */
-
-static NSString *const kBXBlocklistKey = @"UserBlocklist";
-
-static void BXCollectIDs(id raw, NSMutableSet *out) {
-    if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
-    else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
-    else if ([raw isKindOfClass:[NSString class]]) [out addObject:(NSString *)raw];
-}
-
-static NSString *BXCanonicalBid(NSString *bid) {
-    /* 陌陌 two-generation ids: one tick blocks both. */
-    if ([bid isEqualToString:@"com.wemomo.momoappdemo1"]) return @"com.cloud.timber";
-    return bid;
-}
-
-static NSSet *BXBlocklistSet(void) {
-    NSMutableSet *out = [NSMutableSet set];
-    const char *ck = kBXBlocklistKey.UTF8String;
-    const char *cd = kBXDomain.UTF8String;
-    CFStringRef cfKey = CFStringCreateWithCString(NULL, ck, kCFStringEncodingUTF8);
-    CFStringRef cfDom = CFStringCreateWithCString(NULL, cd, kCFStringEncodingUTF8);
-    if (cfKey && cfDom) {
-        id v = (__bridge_transfer id)CFPreferencesCopyAppValue(cfKey, cfDom);
-        BXCollectIDs(v, out);
-        CFRelease(cfKey);
-        CFRelease(cfDom);
-    }
-    /* Sandboxed apps cannot see the Preferences domain: mirror file. */
-    for (NSString *path in @[
-        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
-    ]) {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
-        if (d) BXCollectIDs([d objectForKey:kBXBlocklistKey], out);
-    }
-    return out;
-}
-
-static BOOL BXIsBlacklisted(NSString *bid) {
-    if (bid.length == 0) return NO;
-    NSSet *set = BXBlocklistSet();
-    if ([set containsObject:bid]) return YES;
-    NSString *canon = BXCanonicalBid(bid);
-    for (NSString *s in set) {
-        if ([BXCanonicalBid(s) isEqualToString:canon]) return YES;
-    }
-    return NO;
 }
 
 /* ---------------- helpers ---------------- */
@@ -638,24 +579,34 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
-/* v66 - Sileo (package manager). Field log BXEdgeSwipeBack-24.log proved the
- * 3rd-level "source" page carries a plain UIPanGestureRecognizer on
- * Sileo.PackageCollectionViewCell. That pan is NOT a back gesture (a rightward
- * drag on a package cell) but BXAppNativeBackPanActive mistook it for an app
- * native back and we yielded, so neither Sileo nor our tweak popped -> the
- * swipe died there. Levels 2 and 4 have no such cell pan, which is why only
- * level 3 failed. Exact bundle-id scope: Sileo never yields; every other app
- * keeps the v19/Xiaohongshu anti-double-pop behaviour byte-for-byte. */
+/* v67 - Sileo (bundle id com.golden.back, field-confirmed in
+ * BXEdgeSwipeBack-24.log: "init v64.0.0 bundle=com.golden.back"). The 3rd-level
+ * "source" page (插件源 -> 软件源 -> 包列表) carries a plain
+ * UIPanGestureRecognizer on Sileo.PackageCollectionViewCell. That pan is a
+ * cell drag, NOT a back gesture. v64 mistook it for an app-native back and
+ * yielded, so neither Sileo nor our tweak popped -> level-3 back died, while
+ * level 2 and level 4 (no such cell pan) worked fine.
+ *
+ * Scope is deliberately NARROW (v66 lesson: an app-wide "never yield" broke
+ * all of Sileo): match the exact bundle id AND the exact cell class, and skip
+ * ONLY that one pan in the yield scan. Every other Sileo page keeps the exact
+ * v64 behaviour; every other app is untouched; thresholds/gesture logic are
+ * byte-for-byte v64. */
 static BOOL BXIsSileoApp(void) {
     static BOOL yes = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        yes = [bid isEqualToString:@"com.golden.back"] ||
-              [bid isEqualToString:@"com.sileo"] ||
-              [bid hasSuffix:@".sileo"];
+        yes = [bid isEqualToString:@"com.golden.back"];
     });
     return yes;
+}
+
+static BOOL BXIsSileoPackageCellPan(UIGestureRecognizer *g, UIView *v) {
+    if (!BXIsSileoApp()) return NO;
+    (void)g;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    return [cls hasSuffix:@"PackageCollectionViewCell"];
 }
 
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
@@ -846,13 +797,6 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
         return NO;
     }
 
-    /* v66: Sileo's package-cell rightward pan is not a back gesture. Yielding
-     * to it killed the level-3 "source" page return; never yield in Sileo. */
-    if (BXIsSileoApp()) {
-        BXLog(@"v66: sileo - skip app-native-back yield");
-        return NO;
-    }
-
     UIView *v = view;
     int depth = 0;
     while (v && depth++ < 24) {
@@ -861,6 +805,14 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             if (g == ours) continue;
             if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
+            /* v67: Sileo package-cell pan is a cell drag, not a back. Skip
+             * ONLY this cell's pan so level-3 "source" page returns again.
+             * Scoped to com.golden.back + PackageCollectionViewCell; every
+             * other pan (incl. Sileo's real nav back) keeps v64 behaviour. */
+            if (BXIsSileoPackageCellPan(g, v)) {
+                BXLog(@"v67: sileo package-cell pan - not a back, skip yield");
+                continue;
+            }
             /* v39: skip ONLY the real stock interactivePopGestureRecognizer.
              * Previously BXIsSystemBackGesture() also skipped an app's own
              * UIScreenEdgePanGestureRecognizer (Bilibili player). Now that
@@ -1652,15 +1604,6 @@ __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
-
-        /* v65: load-time opt-out. If this app is in the blacklist we install
-         * NO hooks, NO gestures, NO observers - the tweak is inert here.
-         * Must stay BEFORE any BXAddActionMethod / swizzle / notification. */
-        if (BXIsBlacklisted(bid)) {
-            BXLog(@"v65: LOAD OPT-OUT bid=%@ - blacklisted, no hooks installed", bid ?: @"?");
-            NSLog(@"[BXEdgeSwipeBack] v65: LOAD OPT-OUT bid=%@", bid ?: @"?");
-            return;
-        }
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
