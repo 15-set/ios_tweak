@@ -1,123 +1,27 @@
-Package: com.dangkhoa.hotspotpro
+Package: com.king.globalback
 Architecture: iphoneos-arm64e
-Version: 0.7.0-cn4
-Maintainer: King <be-huge@local>
-Installed-Size: 1064
-Pre-Depends: rootless-compat(>= 0.9)
-Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
-Conflicts: com.be-huge.hotspotprocn
-Replaces: com.be-huge.hotspotprocn
-Filename: debs/HotspotPro_0.7.0-cn4_iphoneos-arm64e.deb
-Size: 103504
-MD5sum: 1f465269721710da44c81c0d3cb44bee
-SHA1: 2d006a2a63e5545a402e1bd5b979387c5e99972f
-SHA256: 20740b5051109cff1412a2eefd438a5ea7f3de18ced3eb663b6e3a08e3f8ae0e
-SHA512: 7cf4e05305f4e554db205c520af8927a70c0cbeb5ea9317632ce72ea0c2ed6d0c68742cef58020c693e0a0ea09102252bf0852a3f2ae58aacff337fca9f54527
+Version: 0.4.16
+Maintainer: King
+Installed-Size: 3252
+Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 14.0)
+Filename: debs/全局返回-0.4.16-v64.deb
+Size: 342940
+MD5sum: 743662f923d133afe0e98a3b03246e26
+SHA1: 08bd0e48c137d4550dafe258c910921f71db15cb
+SHA256: 6279ab90c828d0ed1ab6e0d58c8bd4b3ab55d1fe4419ae6c6416a96d3717afd9
+SHA512: 8f9d49787d78f5c528f06f7fc46e67383da3ad5d705b41387ba5553d3a7d6495ae9f5f90eafa0d00f99a5a6a5e666bf6a6c270f152ff930f5eaf8dcf451912ee
 Section: King
-Description: 统计个人热点共享流量、查看接入设备并限制单设备流量。设置界面已完整汉化，其余功能与原版一致。
-Tag: purpose::extension, role::enduser
-Name: HotspotPro (简体中文)
-Author: DangKhoa (汉化: King)
-icon: https://huayuarc.github.io/icon/HotspotPro.jpg
-
-Package: byg.iosios.net.smartbatteryios15
-Architecture: iphoneos-arm64
-Version: 1.6
-Maintainer: 搬运工
-Depends: ws.hbang.common
-Conflicts: com.idevicelover.smartbattery2
-Filename: debs/SmartBattery_1.6-zh_iphoneos-arm64.deb
-Size: 885448
-MD5sum: 9cd779ac13bcc8a7ffccd9767b210380
-SHA1: 403cf37dabcc0c476b834f3fd4d0fd1e4971cbdc
-SHA256: 412f1229a9664784d6d9363b4c65732419da269404322e6ec6f1d94a15c41bce
-SHA512: 29faeb6cf2d7af4bfc9fb3d947defcd6597321041af90c52516bca4b1db312c06f0c203b2a38e440575e749c55f58bf448fd293869ab76d067acb953ea624902
-Section: King
-Description: An awesome MobileSubstrate tweak!省电插件，现破解使用，各项省电优化，锁屏低电量，WiFi功耗等等，喜欢省电的小伙伴们有福气啦，搬运工源搬你所想！
-Name: SmartBattery省电插件-Rootless
-Author: EliasSfeir, King
-Sponsor: 搬运工
-Icon: https://chinesebuilding.club/pic/cydia.png
-
-Package: com.netskao.batterycycletime
-Architecture: iphoneos-arm64e
-Version: 0.2.4
-Maintainer: Huayuarc, King
-Installed-Size: 436
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
-Filename: debs/com.netskao.batterycycletime_0.2.4_iphoneos-arm64e_1.deb
-Size: 49316
-MD5sum: 13c5efe210720a59075a2a39d730a618
-SHA1: 080815bfe4bcbbde917d3842b6716fd69edd50cf
-SHA256: 8b2e486712376bde9ee680261b83cc4aace138fbd9bafa5e9808e6b6c8bd3268
-SHA512: 857e573838682088bbb7919b8698258e113947fabe0e440eeee7545e76a49a998274ccbba42e37b02495316430318b4b1b882de1b3f462f0ad2f0f64b75eed69
-Section: King
-Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
- 插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
- 亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
- 插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
- 状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
-Name: 电池周期
-Author: Ntonia, King
-Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
-
-Package: org.coolstar.sileo
-Architecture: iphoneos-arm64e
-Version: 2.5.1-18
-Maintainer: wwg151 <wwg151@users.noreply.github.com>
-Depends: firmware (>= 11.0), firmware(>=12.2) | org.swift.libswift (>=5.0), coreutils (>= 8.30-1), dpkg (>= 1.19.4-1), apt (>= 1.8.2), libzstd1
-Filename: debs/sileo_roothide_2.5.1-18.deb
-Size: 3519176
-MD5sum: f76616cd15f74bf93eb8435ddc1733b4
-SHA1: a2fe46cff7983675aaaeccdb91fc29f2cf4cc58c
-SHA256: d8e46837cebdc8a22416d2a8adb80c104ee1dc1e7b5cf13d5081f082a09a3f17
-SHA512: 55d2c66845f7052dd25619d666254a0cb7db13891650ab4b9c3ff913f7fe6c7b16c5496da0157b7eba622dbc53246a0ba849178cbbcf48052e960ab6f55e365e
-Section: King
-Description: A modern APT package manager frontend
-Name: Sileo roothide
-Author: wwg151 <wwg151@users.noreply.github.com>
-Icon: https://getsileo.app/img/icon.png
-SileoDepiction: https://featuredpage.getsileo.app/depiction.json
-
-Package: com.netskao.batterycycleembedded
-Architecture: iphoneos-arm64e
-Version: 0.6.0
-Maintainer: Huayuarc, King
-Installed-Size: 240
-Pre-Depends: rootless-compat (>= 0.9)
-Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v29.deb
-Size: 30590
-MD5sum: 3c295349decc7d96ccac38520dedcb63
-SHA1: ff0a8fe387608636c83b29a4b8d545139dbdfd6e
-SHA256: dcaf6fc9b5231ec106cf5cb7195835b33ef9567173c259827ac184888d944b2d
-SHA512: 18af48beaf9739538ab83779fbb3d9c234395a19a087fd6d50719dc71f07bd4ab88038c914817acac0296e44e60c27cc7d046b065641e0807dede8d09cb03048
-Section: King
-Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
- 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
- SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
-Name: 手机亮屏
-Author: Ntonia, King
-
-Package: com.sharehotspotvpn.tweak
-Architecture: iphoneos-arm64e
-Version: 1.3.1
-Maintainer: zhuifeng
-Installed-Size: 556
-Depends: preferenceloader, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/热点分享_1.3.1_arm64e.deb
-Size: 81076
-MD5sum: 39f57c237e955c8be2c8f25175b5aab1
-SHA1: 5e4eb418a31c2a3d6e764f89d5ec3205b1430ed4
-SHA256: 4db63ebf05a5eda179c3f1455eeaa7d82c3a3212fa5d7f91ce3927e59bb23277
-SHA512: 2038753292d59c87ba529746389fd87999532e769d0f45d76e918790ef327f8ca7e30252aa40160ac9896be24034a8d3af60d79faac99810915b974883345535
-Section: King
-Description: 一键通过个人热点共享本机 Wi-Fi、移动数据或 Shadowrocket/VPN（支持无卡/关蜂窝/飞行模式共享 Wi-Fi 与 Wi-Fi+VPN 叠加、状态栏保留 Wi-Fi 图标），连入设备零配置，控制中心支持轻点开关与长按 5 模式菜单切换，事件驱动超省电，兼容 iOS 15–17 Rootless/RootHide。
-Name: VPN热点共享
-Author: zhuifeng
-Icon: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn/icon.png
-SileoDepiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.json
-Depiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.html
+Description: 基于 Color Black 的 Bottom-x 增强修改，作者 King。
+ * 右侧边缘左滑，或在屏幕任意位置从左往右滑动，逐级返回上一级
+ * 一次手势只返回一级，按手指落点定位导航栈，不跳级、不误触按钮
+ * 列表滚动不误触发返回；默认全局生效，无需设置
+ * 到最顶层时再滑：边缘手势回桌面，全局手势停止
+ * 兼容微信输入法删除键上滑全删、短信页左滑只返回不置顶
+ * 保留系统原生侧滑；视频全屏页全局手势不再被 App 手势吞掉
+ * 返回过渡用轻量淡出，不挡连续返回；日志写入 swipeback.log
+Name: 全局返回
+Author: King
+Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
 
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
@@ -158,6 +62,28 @@ Section: Tweaks
 Description: 充电上限/下限、电池温控、定时满充。全部在「设置」里配置，由后台守护进程执行，无桌面图标。作者 bswbw
 Name: ChargeLimiter
 Author: bswbw, King
+
+Package: com.dangkhoa.hotspotpro
+Architecture: iphoneos-arm64e
+Version: 0.7.0-cn4
+Maintainer: King <be-huge@local>
+Installed-Size: 1064
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)
+Conflicts: com.be-huge.hotspotprocn
+Replaces: com.be-huge.hotspotprocn
+Filename: debs/HotspotPro_0.7.0-cn4_iphoneos-arm64e.deb
+Size: 103504
+MD5sum: 1f465269721710da44c81c0d3cb44bee
+SHA1: 2d006a2a63e5545a402e1bd5b979387c5e99972f
+SHA256: 20740b5051109cff1412a2eefd438a5ea7f3de18ced3eb663b6e3a08e3f8ae0e
+SHA512: 7cf4e05305f4e554db205c520af8927a70c0cbeb5ea9317632ce72ea0c2ed6d0c68742cef58020c693e0a0ea09102252bf0852a3f2ae58aacff337fca9f54527
+Section: Tweaks
+Description: 统计个人热点共享流量、查看接入设备并限制单设备流量。设置界面已完整汉化，其余功能与原版一致。
+Tag: purpose::extension, role::enduser
+Name: HotspotPro (简体中文)
+Author: DangKhoa (汉化: King)
+icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
 Package: cn.llld.biaoji
 Architecture: iphoneos-arm64e
@@ -374,6 +300,28 @@ Name: Hammer It
 Author: lclrc(SquidForce)
 Icon: file:///var/jb/Library/PreferenceBundles/HammerItPrefs.bundle/HammerIt@3x.png
 
+Package: com.netskao.batterycycletime
+Architecture: iphoneos-arm64e
+Version: 0.2.4
+Maintainer: Huayuarc, King
+Installed-Size: 436
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Filename: debs/com.netskao.batterycycletime_0.2.4_iphoneos-arm64e_1.deb
+Size: 49316
+MD5sum: 13c5efe210720a59075a2a39d730a618
+SHA1: 080815bfe4bcbbde917d3842b6716fd69edd50cf
+SHA256: 8b2e486712376bde9ee680261b83cc4aace138fbd9bafa5e9808e6b6c8bd3268
+SHA512: 857e573838682088bbb7919b8698258e113947fabe0e440eeee7545e76a49a998274ccbba42e37b02495316430318b4b1b882de1b3f462f0ad2f0f64b75eed69
+Section: Tweaks
+Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
+ 插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
+ 亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
+ 插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
+ 状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
+Name: 电池周期
+Author: Ntonia, King
+Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
+
 Package: com.opa334.ccsupport
 Architecture: iphoneos-arm64e
 Version: 1.3.13-2-15+debug
@@ -553,6 +501,65 @@ Section: Tweaks
 Description: 屏蔽快捷指令自动化通知!
 Name: 屏蔽快捷指令自动化通知
 Author: zqbb
+
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.6.0
+Maintainer: Huayuarc, King
+Installed-Size: 240
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-v29.deb
+Size: 30590
+MD5sum: 3c295349decc7d96ccac38520dedcb63
+SHA1: ff0a8fe387608636c83b29a4b8d545139dbdfd6e
+SHA256: dcaf6fc9b5231ec106cf5cb7195835b33ef9567173c259827ac184888d944b2d
+SHA512: 18af48beaf9739538ab83779fbb3d9c234395a19a087fd6d50719dc71f07bd4ab88038c914817acac0296e44e60c27cc7d046b065641e0807dede8d09cb03048
+Section: Tweaks
+Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
+ 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
+ SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
+Name: 手机亮屏
+Author: Ntonia, King
+
+Package: com.sharehotspotvpn.tweak
+Architecture: iphoneos-arm64e
+Version: 1.3.1
+Maintainer: zhuifeng
+Installed-Size: 556
+Depends: preferenceloader, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/热点分享_1.3.1_arm64e.deb
+Size: 81076
+MD5sum: 39f57c237e955c8be2c8f25175b5aab1
+SHA1: 5e4eb418a31c2a3d6e764f89d5ec3205b1430ed4
+SHA256: 4db63ebf05a5eda179c3f1455eeaa7d82c3a3212fa5d7f91ce3927e59bb23277
+SHA512: 2038753292d59c87ba529746389fd87999532e769d0f45d76e918790ef327f8ca7e30252aa40160ac9896be24034a8d3af60d79faac99810915b974883345535
+Section: Tweaks
+Description: 一键通过个人热点共享本机 Wi-Fi、移动数据或 Shadowrocket/VPN（支持无卡/关蜂窝/飞行模式共享 Wi-Fi 与 Wi-Fi+VPN 叠加、状态栏保留 Wi-Fi 图标），连入设备零配置，控制中心支持轻点开关与长按 5 模式菜单切换，事件驱动超省电，兼容 iOS 15–17 Rootless/RootHide。
+Name: VPN热点共享
+Author: zhuifeng
+Icon: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn/icon.png
+SileoDepiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.json
+Depiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.html
+
+Package: byg.iosios.net.smartbatteryios15
+Architecture: iphoneos-arm64
+Version: 1.6
+Maintainer: 搬运工
+Depends: ws.hbang.common
+Conflicts: com.idevicelover.smartbattery2
+Filename: debs/SmartBattery_1.6-zh_iphoneos-arm64.deb
+Size: 885448
+MD5sum: 9cd779ac13bcc8a7ffccd9767b210380
+SHA1: 403cf37dabcc0c476b834f3fd4d0fd1e4971cbdc
+SHA256: 412f1229a9664784d6d9363b4c65732419da269404322e6ec6f1d94a15c41bce
+SHA512: 29faeb6cf2d7af4bfc9fb3d947defcd6597321041af90c52516bca4b1db312c06f0c203b2a38e440575e749c55f58bf448fd293869ab76d067acb953ea624902
+Section: 插件
+Description: An awesome MobileSubstrate tweak!省电插件，现破解使用，各项省电优化，锁屏低电量，WiFi功耗等等，喜欢省电的小伙伴们有福气啦，搬运工源搬你所想！
+Name: SmartBattery省电插件-Rootless
+Author: EliasSfeir, King
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
 
 Package: byg.iosios.net.events
 Architecture: iphoneos-arm64
@@ -966,6 +973,24 @@ Description: roothide core package
 Name: roothide core
 Author: roothide
 
+Package: org.coolstar.sileo
+Architecture: iphoneos-arm64e
+Version: 2.5.1-18
+Maintainer: wwg151 <wwg151@users.noreply.github.com>
+Depends: firmware (>= 11.0), firmware(>=12.2) | org.swift.libswift (>=5.0), coreutils (>= 8.30-1), dpkg (>= 1.19.4-1), apt (>= 1.8.2), libzstd1
+Filename: debs/sileo_roothide_2.5.1-18.deb
+Size: 3519176
+MD5sum: f76616cd15f74bf93eb8435ddc1733b4
+SHA1: a2fe46cff7983675aaaeccdb91fc29f2cf4cc58c
+SHA256: d8e46837cebdc8a22416d2a8adb80c104ee1dc1e7b5cf13d5081f082a09a3f17
+SHA512: 55d2c66845f7052dd25619d666254a0cb7db13891650ab4b9c3ff913f7fe6c7b16c5496da0157b7eba622dbc53246a0ba849178cbbcf48052e960ab6f55e365e
+Section: 插件
+Description: A modern APT package manager frontend
+Name: Sileo roothide
+Author: wwg151 <wwg151@users.noreply.github.com>
+Icon: https://getsileo.app/img/icon.png
+SileoDepiction: https://featuredpage.getsileo.app/depiction.json
+
 Package: ws.hbang.common
 Architecture: iphoneos-arm64e
 Version: 2.0-29
@@ -986,28 +1011,3 @@ Author: HASHBANG Productions <support@hbang.ws>
 Icon: https://img.chariz.cloud/icon/cephei/icon@3x.png
 Depiction: https://chariz.com/get/cephei
 Support: https://hashbang.productions/support/
-
-Package: com.king.globalback
-Architecture: iphoneos-arm64e
-Version: 0.4.16
-Maintainer: King
-Installed-Size: 3252
-Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 14.0)
-Filename: debs/全局返回-0.4.16-v64.deb
-Size: 342940
-MD5sum: 743662f923d133afe0e98a3b03246e26
-SHA1: 08bd0e48c137d4550dafe258c910921f71db15cb
-SHA256: 6279ab90c828d0ed1ab6e0d58c8bd4b3ab55d1fe4419ae6c6416a96d3717afd9
-SHA512: 8f9d49787d78f5c528f06f7fc46e67383da3ad5d705b41387ba5553d3a7d6495ae9f5f90eafa0d00f99a5a6a5e666bf6a6c270f152ff930f5eaf8dcf451912ee
-Section: 插件
-Description: 基于 Color Black 的 Bottom-x 增强修改，作者 King。
- * 右侧边缘左滑，或在屏幕任意位置从左往右滑动，逐级返回上一级
- * 一次手势只返回一级，按手指落点定位导航栈，不跳级、不误触按钮
- * 列表滚动不误触发返回；默认全局生效，无需设置
- * 到最顶层时再滑：边缘手势回桌面，全局手势停止
- * 兼容微信输入法删除键上滑全删、短信页左滑只返回不置顶
- * 保留系统原生侧滑；视频全屏页全局手势不再被 App 手势吞掉
- * 返回过渡用轻量淡出，不挡连续返回；日志写入 swipeback.log
-Name: 全局返回
-Author: King
-Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
