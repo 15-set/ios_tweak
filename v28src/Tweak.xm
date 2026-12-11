@@ -48,6 +48,12 @@ static const char kBXFilesNativePanKey = 'f';  /* v60: PanCake-style native pan 
 static const char kBXFilesNavRefKey    = 'N';  /* v60: nav ref stored on the native pan */
 static const char kBXV88DisabledKey    = '8';  /* v88: pan we disabled in a global-blocked app */
 static const char kBXV93HolderViewKey  = 'W';  /* v93: view a disabled pan was PHYSICALLY removed from (for symmetric restore) */
+/* v95: dedicated marker for pans we PHYSICALLY removed from the view tree.
+ * Kept SEPARATE from kBXV88DisabledKey: v88 tags EVERY pan in a blocked app,
+ * and v93's BXPhysRemovePan used to return NO on that tag, so physical removal
+ * never ran (field log 27: "PHYSICALLY removed" = 0). Only this new marker now
+ * guards double-removal / re-add. */
+static const char kBXV95PhysKey        = 'v';
 
 /* v60: set to YES once the native PanCake-style pan is installed inside the
  * Files app. While it is installed our window pan yields there (the native
@@ -799,10 +805,15 @@ static BOOL BXIsNativeBackPanClass(UIGestureRecognizer *g) {
  * any view tree, so this is the only way to find them again for restore). */
 static NSMutableArray *sBXRmPans = nil;
 
-/* Physically remove a blocked-app back pan from its view. Returns YES if removed. */
+/* Physically remove a blocked-app back pan from its view. Returns YES if removed.
+ * v95 root-cause fix: the old guard checked kBXV88DisabledKey, but v88's sweep
+ * tags EVERY pan in a blocked app first, so this always returned NO and the
+ * physical layer never ran (log 27: "PHYSICALLY removed" = 0, swipe survived).
+ * Use the dedicated kBXV95PhysKey instead - only pans WE actually removed carry
+ * it, so re-scanning is idempotent without colliding with the method layer. */
 static BOOL BXPhysRemovePan(UIGestureRecognizer *g, UIView *holder) {
     if (!g || !holder) return NO;
-    if (objc_getAssociatedObject(g, &kBXV88DisabledKey)) return NO; /* already handled */
+    if (objc_getAssociatedObject(g, &kBXV95PhysKey)) return NO; /* already removed by us */
     @try {
         if ([holder gestureRecognizers] &&
             [[holder gestureRecognizers] containsObject:g]) {
@@ -810,10 +821,13 @@ static BOOL BXPhysRemovePan(UIGestureRecognizer *g, UIView *holder) {
             [sBXRmPans addObject:g];
             objc_setAssociatedObject(g, &kBXV93HolderViewKey, holder,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(g, &kBXV95PhysKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            /* also mark for the v89 setEnabled / v91 setState method locks */
             objc_setAssociatedObject(g, &kBXV88DisabledKey, @YES,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [holder removeGestureRecognizer:g];
-            BXLog(@"v93: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@",
+            BXLog(@"v95: PHYSICALLY removed blocked-app back pan bid=%@ cls=%@ view=%@",
                   [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
                   NSStringFromClass([g class]),
                   NSStringFromClass([holder class]));
@@ -828,23 +842,48 @@ static void BXPhysRestoreAll(void) {
     if (!sBXRmPans || sBXRmPans.count == 0) return;
     for (UIGestureRecognizer *g in [sBXRmPans copy]) {
         UIView *holder = objc_getAssociatedObject(g, &kBXV93HolderViewKey);
+        /* clear BOTH markers before re-adding, otherwise our own addGestureRecognizer
+         * guard would refuse to put the pan back even in the unblocked state. */
+        objc_setAssociatedObject(g, &kBXV95PhysKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(g, &kBXV88DisabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (holder) {
             @try { [holder addGestureRecognizer:g]; } @catch (NSException *e) { /* ignore */ }
-            BXLog(@"v93: restored back pan cls=%@", NSStringFromClass([g class]));
+            BXLog(@"v95: restored back pan cls=%@", NSStringFromClass([g class]));
         }
-        objc_setAssociatedObject(g, &kBXV88DisabledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(g, &kBXV93HolderViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [sBXRmPans removeAllObjects];
 }
 
-/* Physically sweep every window for back pans in a globally-blocked non-system
- * app and remove them. Called from the layout-time gate. */
-static void BXPhysSweep(BOOL globalBlocked, BOOL isSys) {
-    if (!globalBlocked || isSys) {
-        BXPhysRestoreAll();  /* unblocked or system app: give native swipe back */
+/* Physically sweep every window for back pans and remove them.
+ *
+ * v95 SELF-CONTAINED RULES (no external dependency). All three back
+ * dylibs ship inside this package. The user's mapping:
+ *   - 全局手势屏蔽名单 hit / "全局返回" switch OFF / master OFF:
+ *       stop PanCake + our whole-page global back in THIS app (or all apps).
+ *   - 右侧返回屏蔽名单 hit / "右侧边缘左滑返回" switch OFF / master OFF:
+ *       stop leftPan's right-edge swipe in THIS app (or all apps).
+ *   - system apps: NEVER touched (native side-swipe preserved, v72).
+ * Either channel being blocked means this (non-system) app must not swipe back,
+ * so we physically remove every back-capable pan from its view tree. Removal
+ * (not setEnabled) is essential: UIKit writes the enabled/state ivars directly
+ * and bypasses every method-level hook (v89/90/91 proved this).
+ *
+ * Only non-ours, non-scroll, back-capable pans are removed; normal taps, list
+ * scrolling and our own recognizers are untouched. */
+static void BXPhysSweep(BOOL globalBlocked, BOOL edgeBlocked,
+                       BOOL master, BOOL globalOn, BOOL edgeOn, BOOL isSys) {
+    /* global channel: master OFF OR global-switch OFF OR per-app global list */
+    BOOL blockGlobal = !master || !globalOn || globalBlocked;
+    /* edge channel: master OFF OR edge-switch OFF OR per-app edge list */
+    BOOL blockEdge   = !master || !edgeOn   || edgeBlocked;
+    BOOL shouldBlock = !isSys && (blockGlobal || blockEdge);
+
+    if (!shouldBlock) {
+        BXPhysRestoreAll();  /* nothing blocked or system app: give native swipe back */
         return;
     }
+
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     NSMutableSet *seen = [NSMutableSet set];
@@ -865,10 +904,20 @@ static void BXPhysSweep(BOOL globalBlocked, BOOL isSys) {
                         /* never touch a scroll view's own pan (list scrolling) */
                         if ([gv isKindOfClass:[UIScrollView class]] &&
                             g == [(UIScrollView *)gv panGestureRecognizer]) continue;
-                        /* native system pop, or a third-party back pan */
+                        /* native system pop, third-party back pan, OR (momo case)
+                         * a plain UIPanGestureRecognizer on a nav container view.
+                         * v88 log proved momo's back pan is a plain UIPanGesture-
+                         * Recognizer on UILayoutContainerView / UIDropShadowView. */
                         BOOL native = BXIsNativeBackPanClass(g);
-                        BOOL third = BXIsThirdPartyBackRecognizer(g);
-                        if (native || third) BXPhysRemovePan(g, v);
+                        BOOL third  = BXIsThirdPartyBackRecognizer(g);
+                        BOOL navContainerPan = NO;
+                        if (!native && !third && gv) {
+                            NSString *vcName = NSStringFromClass([gv class]);
+                            if ([vcName containsString:@"LayoutContainer"] ||
+                                [vcName containsString:@"DropShadow"])
+                                navContainerPan = YES;
+                        }
+                        if (native || third || navContainerPan) BXPhysRemovePan(g, v);
                     }
                 } @catch (NSException *e) { /* ignore */ }
                 for (UIView *sub in [v subviews]) [stack addObject:sub];
@@ -1152,25 +1201,33 @@ static void BXInstallSetEnabledLock(void) {
     if (am) {
         IMP aOrig = method_getImplementation(am);
         IMP aRepl = imp_implementationWithBlock(^(UIView *me, UIGestureRecognizer *g) {
-            if (g && objc_getAssociatedObject(g, &kBXV88DisabledKey) != nil) {
+            /* v95: only refuse recognizers WE physically removed (kBXV95PhysKey).
+             * Block condition mirrors BXPhysSweep: any of the three channels
+             * blocked in a non-system app. System apps / normal gestures pass. */
+            if (g && objc_getAssociatedObject(g, &kBXV95PhysKey) != nil) {
                 @try {
-                    if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
-                        static CFAbsoluteTime sLastAddLog = 0;
-                        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-                        if (now - sLastAddLog > 2.0) {
-                            sLastAddLog = now;
-                            BXLog(@"v93: blocked re-add cls=%@ bid=%@",
-                                  NSStringFromClass([g class]),
-                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                    if (!BXIsSystemApp()) {
+                        BOOL blk = !BXMasterEnabled() || !BXGlobalSwitchOn() ||
+                                   !BXEdgeSwitchOn() || BXAppInGlobalBlocked() ||
+                                   BXAppInEdgeBlocked();
+                        if (blk) {
+                            static CFAbsoluteTime sLastAddLog = 0;
+                            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                            if (now - sLastAddLog > 2.0) {
+                                sLastAddLog = now;
+                                BXLog(@"v95: blocked re-add cls=%@ bid=%@",
+                                      NSStringFromClass([g class]),
+                                      [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                            }
+                            return; /* refuse: never add it back while blocked */
                         }
-                        return; /* refuse: never add it back while blocked */
                     }
                 } @catch (NSException *e) { /* fall through */ }
             }
             if (aOrig) ((void (*)(id, SEL, id))aOrig)(me, sel_registerName("addGestureRecognizer:"), g);
         });
         method_setImplementation(am, aRepl);
-        BXLog(@"v93: addGestureRecognizer guard installed");
+        BXLog(@"v95: addGestureRecognizer guard installed");
     }
     sBXSetEnabledHooked = YES;
     BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
@@ -1255,10 +1312,11 @@ static void BXGateThirdPartyGesturesNow(void) {
     UIWindow *key = BXKeyWindow();
     if (key) BXGateOneView(key, master, isSys, globalOn, edgeOn,
                            globalBlocked, edgeBlocked, seen);
-    /* v93: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
+    /* v95: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
      * bypassed by UIKit writing the enabled/state ivars directly, so remove
-     * the back gestures from the view hierarchy itself. */
-    BXPhysSweep(globalBlocked, isSys);
+     * the back gestures from the view hierarchy itself. Block decision covers
+     * both per-app lists and all three master switches, system apps excluded. */
+    BXPhysSweep(globalBlocked, edgeBlocked, master, globalOn, edgeOn, isSys);
     /* v69: this hook runs on EVERY page layout. Only log when the state
      * actually changed (or once a minute) - not on every pass - so idle
      * navigation does not burn disk IO / battery writing duplicate lines. */
@@ -2695,7 +2753,7 @@ static void BXInstallOnWindow(UIWindow *window) {
         [pan setDelegate:delegate];
         /* Cancel the underlying view's touches as soon as this pan recognizes.
          * With NO, a swipe that starts on a button/cell let the button also
-         * receive touchesEnded -> it fired (e.g. opening the choicy plugin page)
+         * receive touchesEnded -> it fired (e.g. opening a settings page)
          * at the same time our back gesture popped a level. YES means the
          * button gets touchesCancelled instead, so a swipe only goes back.
          * A plain tap has no movement -> the pan never leaves Possible and the
@@ -2858,96 +2916,6 @@ static void BXSyncMasterToProviders(void) {
           master, globalOn, edgeOn);
 }
 
-/* ==========================================================================
- * v94: GLOBAL master switches -> Choicy top-level "globalDeniedTweaks".
- *
- * Field log 全局返回(26) + the user's Choicy experiment proved the back
- * gesture comes from INJECTED tweaks, and that only the dlopen/process-launch
- * layer (where Choicy works) can reliably stop them. Per-app lists are
- * mirrored into Choicy appSettings by BXAppListHook.xm; the three GLOBAL
- * switches belong here as Choicy's global deny list (applies to every app).
- *
- * Exact mapping (per the user):
- *   MasterEnabled OFF ("启用全部返回手势") -> deny BX + PanCake + leftPan
- *   GlobalSwipeBackEnabled OFF ("全局返回") -> deny BX + PanCake
- *   EdgeSwipeBackEnabled OFF ("右侧边缘左滑返回") -> deny leftPan
- * The effective global deny is the UNION. We own only these three names in
- * globalDeniedTweaks; any other tweaks the user denied there are preserved.
- * ========================================================================== */
-static NSString *const kBXChoicyPlist = @"com.opa334.choicyprefs.plist";
-static NSString *const kBXChoicyDenyBX   = @"BXEdgeSwipeBack";
-static NSString *const kBXChoicyDenyPan  = @"PanCake";
-static NSString *const kBXChoicyDenyEdge = @"leftPan";
-
-static NSMutableDictionary *BXReadChoicyPrefs(void) {
-    NSArray *dirs = @[
-        @"/var/jb/var/mobile/Library/Preferences",
-        @"/var/mobile/Library/Preferences",
-        @"/private/var/jb/var/mobile/Library/Preferences",
-        @"/private/var/mobile/Library/Preferences",
-    ];
-    for (NSString *dir in dirs) {
-        NSString *path = [dir stringByAppendingPathComponent:kBXChoicyPlist];
-        @try {
-            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
-            if ([d isKindOfClass:[NSDictionary class]]) return [d mutableCopy];
-        } @catch (NSException *e) { /* next path */ }
-    }
-    return [NSMutableDictionary dictionary];
-}
-
-static void BXWriteChoicyPrefs(NSDictionary *prefs) {
-    NSArray *dirs = @[
-        @"/var/jb/var/mobile/Library/Preferences",
-        @"/var/mobile/Library/Preferences",
-        @"/private/var/jb/var/mobile/Library/Preferences",
-        @"/private/var/mobile/Library/Preferences",
-    ];
-    for (NSString *dir in dirs) {
-        NSString *path = [dir stringByAppendingPathComponent:kBXChoicyPlist];
-        @try {
-            if ([prefs writeToFile:path atomically:YES])
-                BXLog(@"v94: wrote Choicy plist %@", path);
-        } @catch (NSException *e) { /* next path */ }
-    }
-}
-
-static void BXSyncChoicyGlobal(void) {
-    /* live reads - these are the RAW switch values, not master-composite. */
-    BOOL master = BXPrefBool(@"MasterEnabled", NO);
-    BOOL global = BXPrefBool(@"GlobalSwipeBackEnabled", YES);
-    BOOL edge   = BXPrefBool(@"EdgeSwipeBackEnabled", YES);
-
-    NSMutableArray *want = [NSMutableArray array];
-    if (!master) {
-        [want addObject:kBXChoicyDenyBX];
-        [want addObject:kBXChoicyDenyPan];
-        [want addObject:kBXChoicyDenyEdge];
-    } else {
-        if (!global) {
-            [want addObject:kBXChoicyDenyBX];
-            [want addObject:kBXChoicyDenyPan];
-        }
-        if (!edge) [want addObject:kBXChoicyDenyEdge];
-    }
-    NSArray *ourNames = @[kBXChoicyDenyBX, kBXChoicyDenyPan, kBXChoicyDenyEdge];
-
-    NSMutableDictionary *prefs = BXReadChoicyPrefs();
-    NSMutableArray *merged = [[prefs objectForKey:@"globalDeniedTweaks"] isKindOfClass:[NSArray class]]
-                             ? [[prefs objectForKey:@"globalDeniedTweaks"] mutableCopy]
-                             : [NSMutableArray array];
-    /* remove only OUR names, keep any other tweaks the user denied globally */
-    for (NSString *name in ourNames) [merged removeObject:name];
-    [merged addObjectsFromArray:want];
-    [prefs setObject:[merged copy] forKey:@"globalDeniedTweaks"];
-    BXWriteChoicyPrefs(prefs);
-
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.opa334.choicyprefs/ReloadPrefs"), NULL, NULL, TRUE);
-    BXLog(@"v94: global switches master=%d global=%d edge=%d -> Choicy globalDeniedTweaks=%@, posted ReloadPrefs",
-          master, global, edge, [merged componentsJoinedByString:@","]);
-}
-
 /* v79: mirror the authoritative per-app blocklists to the closed-source
  * providers. When AltList is installed the settings lists are rendered by the
  * NATIVE ATLApplicationListMultiSelectionController, which writes its own
@@ -3026,10 +2994,6 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         BXRefreshPrefsCache();
         BXMirrorBlocklistsToProviders();   /* v79: native AltList path mirror */
         BXSyncMasterToProviders();
-        /* v94: mirror the three GLOBAL switches into Choicy's globalDeniedTweaks
-         * so the injected back tweaks are refused at process launch. */
-        @try { BXSyncChoicyGlobal(); }
-        @catch (NSException *e) { BXLog(@"v94: global sync error %@", [e reason] ?: @"?"); }
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
         BXSuppressPanCakeRecognizers();
@@ -3251,7 +3215,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v94: BUILD banner bundle=%@ sys=%d blocked=%d - Choicy source-level block live",
+        BXLog(@"v95: BUILD banner bundle=%@ sys=%d blocked=%d - self-contained physical block live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
@@ -3295,10 +3259,6 @@ __attribute__((constructor)) static void BXInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             BXSyncMasterToProviders();
-            /* v94: re-apply global-switch deny on every cold launch so a switch
-             * flipped before a respring stays reflected in Choicy. */
-            @try { BXSyncChoicyGlobal(); }
-            @catch (NSException *e) { /* ignore */ }
         });
 
         /* v65.8: "全局手势屏蔽 App" / "右侧返回屏蔽 App" are PSLinkListCells
