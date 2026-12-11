@@ -58,36 +58,10 @@ static NSMutableDictionary *BXALPrefs(void) {
     return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
 }
 
-static void BXALWriteSharedPlist(NSDictionary *d) {
-    /* v65: mirror the whole domain into a world-readable plist so sandboxed
-     * apps (陌陌/微博/...) can read the blacklist at cold start. */
-    NSArray *dirs = @[
-        @"/var/mobile/Library/Preferences",
-        @"/private/var/mobile/Library/Preferences",
-        @"/var/jb/var/mobile/Library/Preferences",
-        @"/var/jb/private/var/mobile/Library/Preferences"
-    ];
-    for (NSString *dir in dirs) {
-        NSString *p = [dir stringByAppendingPathComponent:@"com.colorblack.bottomx.plist"];
-        @try { [d writeToFile:p atomically:YES]; }
-        @catch (NSException *e) { /* try next path */ }
-    }
-}
-
 static void BXALSavePrefs(NSMutableDictionary *d) {
-    /* v65: per-key writes (setPersistentDomain used to clobber sibling keys),
-     * NSArray values only (NSSet is not a valid plist type). */
-    for (NSString *key in d) {
-        CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
-        CFStringRef cfDom = CFStringCreateWithCString(NULL, kBXALDomain.UTF8String, kCFStringEncodingUTF8);
-        if (cfKey && cfDom) {
-            CFPreferencesSetAppValue(cfKey, (__bridge CFPropertyListRef)[d objectForKey:key], cfDom);
-            CFPreferencesAppSynchronize(cfDom);
-        }
-        if (cfKey) CFRelease(cfKey);
-        if (cfDom) CFRelease(cfDom);
-    }
-    BXALWriteSharedPlist(d);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setPersistentDomain:d forName:kBXALDomain];
+    [ud synchronize];
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
@@ -107,11 +81,7 @@ static NSString *BXALKeyForController(id ctrl) {
     }
     NSString *low = [[mode isKindOfClass:[NSString class]] ? (NSString *)mode : @""
                      lowercaseString];
-    /* v65: the settings page passes mode="blocklist", which does NOT contain
-     * "black" - the old test silently wrote blacklist ticks into UserWhitelist. */
-    BOOL black = [low containsString:@"black"] || [low containsString:@"block"] ||
-                 [low containsString:@"\u9ed1"] ||
-                 [low containsString:@"\u9ed2\u540d\u5355"];   /* 黑名单 */
+    BOOL black = [low containsString:@"black"] || [low containsString:@"\u9ed1"];
     BXALLog([NSString stringWithFormat:@"app-list mode=%@ -> %@", mode ?: @"(nil)",
              black ? @"UserBlocklist" : @"UserWhitelist"]);
     return black ? @"UserBlocklist" : @"UserWhitelist";
@@ -122,30 +92,8 @@ static NSArray *BXALReadIDs(NSString *key) {
     NSMutableArray *out = [NSMutableArray array];
     if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
     else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
-    /* v65: also read the shared plist mirror (cross-process source of truth). */
-    for (NSString *p in @[
-        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
-    ]) {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
-        id f = d[key];
-        if ([f isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)f];
-        else if ([f isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)f allObjects]];
-    }
-    NSMutableArray *uniq = [NSMutableArray array];
-    for (id x in out) if (![uniq containsObject:x]) [uniq addObject:x];
-    [uniq sortUsingSelector:@selector(compare:)];
-    return uniq;
-}
-
-/* v65: 陌陌 two-generation ids - ticking one blocks both. */
-static NSArray *BXALAliasesForBid(NSString *bid) {
-    if ([bid isEqualToString:@"com.wemomo.momoappdemo1"] ||
-        [bid isEqualToString:@"com.cloud.timber"])
-        return @[@"com.wemomo.momoappdemo1", @"com.cloud.timber"];
-    return @[bid];
+    [out sortUsingSelector:@selector(compare:)];
+    return out;
 }
 
 static void BXALToggleBundle(id ctrl, NSString *bid) {
@@ -153,17 +101,15 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
     if (bid.length == 0) return;
     NSString *key = BXALKeyForController(ctrl);
     NSMutableArray *ids = [BXALReadIDs(key) mutableCopy];
-    BOOL on = NO;
-    for (NSString *a in BXALAliasesForBid(bid)) if ([ids containsObject:a]) { on = YES; break; }
-    if (on) {
-        for (NSString *a in BXALAliasesForBid(bid)) [ids removeObject:a];
+    if ([ids containsObject:bid]) {
+        [ids removeObject:bid];
         BXALLog([NSString stringWithFormat:@"remove %@ from %@", bid, key]);
     } else {
-        for (NSString *a in BXALAliasesForBid(bid)) if (![ids containsObject:a]) [ids addObject:a];
+        [ids addObject:bid];
         BXALLog([NSString stringWithFormat:@"add %@ to %@", bid, key]);
     }
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [ids copy];                 /* v65: NSArray, never NSSet */
+    d[key] = [NSSet setWithArray:ids];
     BXALSavePrefs(d);
     [ctrl performSelector:@selector(reloadSpecifiers)];
 }
