@@ -602,11 +602,33 @@ static BOOL BXIsSileoApp(void) {
     return yes;
 }
 
+/* v68 - a finger on a cell's TEXT hits a subview (UILabel/contentView), not the
+ * cell itself. Those subviews carry the same cell drag pan; v67's exact-class
+ * check missed them, so the pan was still mistaken for an app-native back and
+ * we yielded -> third-level back died on text but worked on empty background.
+ * Walk up from the touched view: if ANY ancestor within 8 levels is a cell,
+ * the pan belongs to a cell drag, not a back. Scoped to com.golden.back only,
+ * and only skips pans INSIDE cells - Sileo's real nav interactivePop pan lives
+ * on the nav view (not in a cell) and keeps its v64 yield behaviour (no v66
+ * app-wide "never yield" over-reach). */
+static BOOL BXViewInsideSileoCell(UIView *v) {
+    UIView *cur = v;
+    int d = 0;
+    while (cur && d++ < 8) {
+        NSString *cls = NSStringFromClass([cur class]) ?: @"";
+        if ([cls hasSuffix:@"PackageCollectionViewCell"] ||
+            [cls hasSuffix:@"PackageTableViewCell"] ||
+            [cur isKindOfClass:[UICollectionViewCell class]] ||
+            [cur isKindOfClass:[UITableViewCell class]]) return YES;
+        cur = [cur superview];
+    }
+    return NO;
+}
+
 static BOOL BXIsSileoPackageCellPan(UIGestureRecognizer *g, UIView *v) {
     if (!BXIsSileoApp()) return NO;
     (void)g;
-    NSString *cls = NSStringFromClass([v class]) ?: @"";
-    return [cls hasSuffix:@"PackageCollectionViewCell"];
+    return BXViewInsideSileoCell(v);
 }
 
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
@@ -805,12 +827,13 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             if (g == ours) continue;
             if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            /* v67: Sileo package-cell pan is a cell drag, not a back. Skip
-             * ONLY this cell's pan so level-3 "source" page returns again.
-             * Scoped to com.golden.back + PackageCollectionViewCell; every
-             * other pan (incl. Sileo's real nav back) keeps v64 behaviour. */
+            /* v68: any pan inside a Sileo cell (cell itself or a subview such
+             * as a text label) is a cell drag, not a back. Skip it so level-3
+             * returns whether the finger lands on text or on empty space.
+             * Scoped to com.golden.back; Sileo's real nav back pan is not
+             * inside a cell and keeps v64 behaviour. */
             if (BXIsSileoPackageCellPan(g, v)) {
-                BXLog(@"v67: sileo package-cell pan - not a back, skip yield");
+                BXLog(@"v68: sileo cell-inner pan - not a back, skip yield");
                 continue;
             }
             /* v39: skip ONLY the real stock interactivePopGestureRecognizer.
