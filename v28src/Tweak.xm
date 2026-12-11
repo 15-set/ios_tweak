@@ -2858,6 +2858,96 @@ static void BXSyncMasterToProviders(void) {
           master, globalOn, edgeOn);
 }
 
+/* ==========================================================================
+ * v94: GLOBAL master switches -> Choicy top-level "globalDeniedTweaks".
+ *
+ * Field log 全局返回(26) + the user's Choicy experiment proved the back
+ * gesture comes from INJECTED tweaks, and that only the dlopen/process-launch
+ * layer (where Choicy works) can reliably stop them. Per-app lists are
+ * mirrored into Choicy appSettings by BXAppListHook.xm; the three GLOBAL
+ * switches belong here as Choicy's global deny list (applies to every app).
+ *
+ * Exact mapping (per the user):
+ *   MasterEnabled OFF ("启用全部返回手势") -> deny BX + PanCake + leftPan
+ *   GlobalSwipeBackEnabled OFF ("全局返回") -> deny BX + PanCake
+ *   EdgeSwipeBackEnabled OFF ("右侧边缘左滑返回") -> deny leftPan
+ * The effective global deny is the UNION. We own only these three names in
+ * globalDeniedTweaks; any other tweaks the user denied there are preserved.
+ * ========================================================================== */
+static NSString *const kBXChoicyPlist = @"com.opa334.choicyprefs.plist";
+static NSString *const kBXChoicyDenyBX   = @"BXEdgeSwipeBack";
+static NSString *const kBXChoicyDenyPan  = @"PanCake";
+static NSString *const kBXChoicyDenyEdge = @"leftPan";
+
+static NSMutableDictionary *BXReadChoicyPrefs(void) {
+    NSArray *dirs = @[
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+    ];
+    for (NSString *dir in dirs) {
+        NSString *path = [dir stringByAppendingPathComponent:kBXChoicyPlist];
+        @try {
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([d isKindOfClass:[NSDictionary class]]) return [d mutableCopy];
+        } @catch (NSException *e) { /* next path */ }
+    }
+    return [NSMutableDictionary dictionary];
+}
+
+static void BXWriteChoicyPrefs(NSDictionary *prefs) {
+    NSArray *dirs = @[
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+    ];
+    for (NSString *dir in dirs) {
+        NSString *path = [dir stringByAppendingPathComponent:kBXChoicyPlist];
+        @try {
+            if ([prefs writeToFile:path atomically:YES])
+                BXLog(@"v94: wrote Choicy plist %@", path);
+        } @catch (NSException *e) { /* next path */ }
+    }
+}
+
+static void BXSyncChoicyGlobal(void) {
+    /* live reads - these are the RAW switch values, not master-composite. */
+    BOOL master = BXPrefBool(@"MasterEnabled", NO);
+    BOOL global = BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    BOOL edge   = BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+
+    NSMutableArray *want = [NSMutableArray array];
+    if (!master) {
+        [want addObject:kBXChoicyDenyBX];
+        [want addObject:kBXChoicyDenyPan];
+        [want addObject:kBXChoicyDenyEdge];
+    } else {
+        if (!global) {
+            [want addObject:kBXChoicyDenyBX];
+            [want addObject:kBXChoicyDenyPan];
+        }
+        if (!edge) [want addObject:kBXChoicyDenyEdge];
+    }
+    NSArray *ourNames = @[kBXChoicyDenyBX, kBXChoicyDenyPan, kBXChoicyDenyEdge];
+
+    NSMutableDictionary *prefs = BXReadChoicyPrefs();
+    NSMutableArray *merged = [[prefs objectForKey:@"globalDeniedTweaks"] isKindOfClass:[NSArray class]]
+                             ? [[prefs objectForKey:@"globalDeniedTweaks"] mutableCopy]
+                             : [NSMutableArray array];
+    /* remove only OUR names, keep any other tweaks the user denied globally */
+    for (NSString *name in ourNames) [merged removeObject:name];
+    [merged addObjectsFromArray:want];
+    [prefs setObject:[merged copy] forKey:@"globalDeniedTweaks"];
+    BXWriteChoicyPrefs(prefs);
+
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.opa334.choicyprefs/ReloadPrefs"), NULL, NULL, TRUE);
+    BXLog(@"v94: global switches master=%d global=%d edge=%d -> Choicy globalDeniedTweaks=%@, posted ReloadPrefs",
+          master, global, edge, [merged componentsJoinedByString:@","]);
+}
+
 /* v79: mirror the authoritative per-app blocklists to the closed-source
  * providers. When AltList is installed the settings lists are rendered by the
  * NATIVE ATLApplicationListMultiSelectionController, which writes its own
@@ -2936,6 +3026,10 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         BXRefreshPrefsCache();
         BXMirrorBlocklistsToProviders();   /* v79: native AltList path mirror */
         BXSyncMasterToProviders();
+        /* v94: mirror the three GLOBAL switches into Choicy's globalDeniedTweaks
+         * so the injected back tweaks are refused at process launch. */
+        @try { BXSyncChoicyGlobal(); }
+        @catch (NSException *e) { BXLog(@"v94: global sync error %@", [e reason] ?: @"?"); }
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
         BXSuppressPanCakeRecognizers();
@@ -3157,7 +3251,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v93: BUILD banner bundle=%@ sys=%d blocked=%d - physical pan removal live",
+        BXLog(@"v94: BUILD banner bundle=%@ sys=%d blocked=%d - Choicy source-level block live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
@@ -3201,6 +3295,10 @@ __attribute__((constructor)) static void BXInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             BXSyncMasterToProviders();
+            /* v94: re-apply global-switch deny on every cold launch so a switch
+             * flipped before a respring stays reflected in Choicy. */
+            @try { BXSyncChoicyGlobal(); }
+            @catch (NSException *e) { /* ignore */ }
         });
 
         /* v65.8: "全局手势屏蔽 App" / "右侧返回屏蔽 App" are PSLinkListCells

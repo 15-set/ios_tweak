@@ -600,6 +600,10 @@ static NSMutableDictionary *BXALPrefs(void) {
     return BXALLiveDomain(kBXALDomain);
 }
 
+/* v94: forward decl - defined near BXALFallbackWriteIDs below. Mirrors both
+ * block lists into Choicy so the tweaks never load for a blocked app. */
+static void BXALSyncChoicy(NSDictionary *d);
+
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setPersistentDomain:d forName:kBXALDomain];
@@ -607,6 +611,14 @@ static void BXALSavePrefs(NSMutableDictionary *d) {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
+    /* v94: every block-list edit funnels through here. Mirror the two lists
+     * into Choicy's DENY config so PanCake/our global-back/leftPan are refused
+     * at process launch - the only layer that actually stops an injected
+     * gesture. Global list -> BX+PanCake, edge list -> leftPan. */
+    @try { BXALSyncChoicy(d); }
+    @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v94: Choicy sync error %@", [e reason] ?: @"?"]);
+    }
 }
 
 static NSString *BXALKeyForController(id ctrl) {
@@ -1397,6 +1409,214 @@ static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict) {
                 BXALLog([NSString stringWithFormat:@"v67: wrote plist %@", path]);
         } @catch (NSException *e) { /* try next path */ }
     }
+}
+
+/* ==========================================================================
+ * v94: SOURCE-LEVEL blocking through Choicy.
+ *
+ * Root cause proved by field log 全局返回(26) + the user's Choicy experiment:
+ *  - 陌陌 (com.cloud.timber) was STILL running v92 (its last ctor banner was
+ *    v92 at 03:18:51; v93 only ever loaded into Preferences/Spotlight). So all
+ *    the in-app gesture hooks (v85..v93) never even executed in 陌陌.
+ *  - With Choicy disabling tweak injection for 陌陌, it can NOT swipe back.
+ *    => the back gesture comes from an INJECTED TWEAK (PanCake's whole-page
+ *       pan), not from UIKit's native _UIParallaxTransitionPanGestureRecognizer.
+ *       v85..v93 were aiming at the wrong target.
+ *
+ * Choicy is a tweak-manager: it hooks dlopen/dyld and, at process launch,
+ * refuses to load any tweak whose dylib basename is on the app's deny list.
+ * That is the ONLY layer that reliably stops a tweak-provided gesture. We
+ * borrow it instead of reimplementing dyld interpose.
+ *
+ * Choicy prefs (from opa334/Choicy master, Shared.h + Tweak.c):
+ *   /var/mobile/Library/Preferences/com.opa334.choicyprefs.plist
+ *   {
+ *     appSettings = {
+ *       "<bundle-id>" = {
+ *         tweakInjectionDisabled = 0;              // MUST be 0: we only deny
+ *                                                  // specific back tweaks
+ *         customTweakConfigurationEnabled = 1;
+ *         allowDenyMode = 2;                       // 2 = DENY
+ *         deniedTweaks = (...);                     // see mapping below
+ *       };
+ *     };
+ *   }
+ *
+ * Exact mapping (per the user's rule):
+ *   - 全局手势屏蔽 App (GlobalBlockedApps)  -> deny BX + PanCake
+ *       (our whole-page global-back dylib + PanCake's whole-page back)
+ *   - 右侧返回屏蔽 App (EdgeBlockedApps)     -> deny leftPan only
+ *       (the left-swipe-from-right-edge provider)
+ *   - an app ticked in BOTH lists            -> deny BX + PanCake + leftPan
+ * Nothing else is disabled; other tweaks in that app keep working.
+ *
+ * Choicy matches deniedTweaks by EXACT dylib basename without ".dylib".
+ * It reloads on Darwin notify "com.opa334.choicyprefs/ReloadPrefs" and kills
+ * any app whose settings changed (BKSTerminateApplication...), so the next
+ * cold launch loads no back tweaks for that app at all.
+ *
+ * Graceful degradation: if Choicy is not installed, the plist simply does not
+ * exist and none of this has any effect on our own behaviour.
+ * ========================================================================== */
+
+static NSString *const kBXALChoicyDylib_BX     = @"BXEdgeSwipeBack";
+static NSString *const kBXALChoicyDylib_Pan    = @"PanCake";
+static NSString *const kBXALChoicyDylib_Edge   = @"leftPan";
+
+/* forward decl: defined just below BXALFallbackWriteIDs (陌陌 alias normaliser) */
+static NSArray *BXALAliasesForBid(NSString *bid);
+
+/* Read Choicy's plist from the first candidate path that exists. */
+static NSMutableDictionary *BXALReadChoicyPrefs(void) {
+    NSArray *dirs = @[
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+    ];
+    NSString *name = @"com.opa334.choicyprefs.plist";
+    for (NSString *dir in dirs) {
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        @try {
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([d isKindOfClass:[NSDictionary class]]) return [d mutableCopy];
+        } @catch (NSException *e) { /* try next */ }
+    }
+    return [NSMutableDictionary dictionary];
+}
+
+/* Write to every candidate path (RootHide/mao/Rootful all covered). */
+static void BXALWriteChoicyPrefs(NSDictionary *prefs) {
+    NSArray *dirs = @[
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+    ];
+    NSString *name = @"com.opa334.choicyprefs.plist";
+    for (NSString *dir in dirs) {
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        @try {
+            if ([prefs writeToFile:path atomically:YES])
+                BXALLog([NSString stringWithFormat:@"v94: wrote Choicy plist %@", path]);
+        } @catch (NSException *e) { /* try next */ }
+    }
+}
+
+/* Normalise a list value (NSArray or NSSet) to an NSArray. */
+static NSArray *BXALIdsAsArray(id raw) {
+    if ([raw isKindOfClass:[NSArray class]]) return (NSArray *)raw;
+    if ([raw isKindOfClass:[NSSet class]]) return [(NSSet *)raw allObjects];
+    return nil;
+}
+
+/* v94: build the deny dylib set for one app given the two block lists.
+ *   全局屏蔽 -> BX + PanCake ; 右侧屏蔽 -> leftPan ; both -> all three. */
+static NSArray *BXALChoicyDenyForApp(NSString *bid,
+                                     NSSet *globalSet, NSSet *edgeSet) {
+    NSMutableArray *deny = [NSMutableArray array];
+    if ([globalSet containsObject:bid]) {
+        [deny addObject:kBXALChoicyDylib_BX];
+        [deny addObject:kBXALChoicyDylib_Pan];
+    }
+    if ([edgeSet containsObject:bid]) {
+        [deny addObject:kBXALChoicyDylib_Edge];
+    }
+    return deny;
+}
+
+/* v94: SYNC both block lists into Choicy's appSettings DENY config.
+ * `d` is the FULL com.colorblack.bottomx domain being written, so it carries
+ * both kBXALGlobalBlockKey and kBXALEdgeBlockKey.
+ * We only ever ADD/REMOVE our own three dylib names from each app's deny list;
+ * any other tweaks the user denied in Choicy itself are left untouched. An app
+ * whose tweakInjectionDisabled=1 (full disable set in Choicy) is never touched. */
+static void BXALSyncChoicy(NSDictionary *d) {
+    if (![d isKindOfClass:[NSDictionary class]]) return;
+
+    /* Apply the same two-generation 陌陌 aliasing used for our own lists. */
+    NSMutableSet *globalSet = [NSMutableSet set];
+    for (id bid in (BXALIdsAsArray([d objectForKey:kBXALGlobalBlockKey]) ?: @[])) {
+        if (![bid isKindOfClass:[NSString class]]) continue;
+        for (NSString *alias in BXALAliasesForBid((NSString *)bid)) [globalSet addObject:alias];
+    }
+    NSMutableSet *edgeSet = [NSMutableSet set];
+    for (id bid in (BXALIdsAsArray([d objectForKey:kBXALEdgeBlockKey]) ?: @[])) {
+        if (![bid isKindOfClass:[NSString class]]) continue;
+        for (NSString *alias in BXALAliasesForBid((NSString *)bid)) [edgeSet addObject:alias];
+    }
+    NSMutableSet *allOurBids = [NSMutableSet setWithSet:globalSet];
+    [allOurBids unionSet:edgeSet];
+
+    NSArray *allOurDylibs = @[kBXALChoicyDylib_BX, kBXALChoicyDylib_Pan, kBXALChoicyDylib_Edge];
+
+    NSMutableDictionary *prefs = BXALReadChoicyPrefs();
+    NSMutableDictionary *apps = [[prefs objectForKey:@"appSettings"] mutableCopy] ?:
+                                [NSMutableDictionary dictionary];
+
+    /* 1) add/update config for every app in either of our lists */
+    NSInteger updated = 0;
+    for (NSString *bid in allOurBids) {
+        NSDictionary *existing = [apps objectForKey:bid];
+        /* never override an intentional full-disable made in Choicy itself */
+        if ([existing isKindOfClass:[NSDictionary class]] &&
+            [[existing objectForKey:@"tweakInjectionDisabled"] boolValue]) continue;
+
+        NSArray *wantDeny = BXALChoicyDenyForApp(bid, globalSet, edgeSet);
+        NSMutableArray *merged = [[existing objectForKey:@"deniedTweaks"] isKindOfClass:[NSArray class]]
+                                  ? [[existing objectForKey:@"deniedTweaks"] mutableCopy]
+                                  : [NSMutableArray array];
+        /* remove only OUR names, then re-add the ones wanted now */
+        for (NSString *name in allOurDylibs) [merged removeObject:name];
+        [merged addObjectsFromArray:wantDeny];
+
+        NSMutableDictionary *cfg = [existing mutableCopy] ?: [NSMutableDictionary dictionary];
+        [cfg setObject:merged forKey:@"deniedTweaks"];
+        [cfg setObject:@0 forKey:@"tweakInjectionDisabled"];   // partial deny, not global off
+        [cfg setObject:@1 forKey:@"customTweakConfigurationEnabled"];
+        [cfg setObject:@2 forKey:@"allowDenyMode"];            // DENY
+        [apps setObject:[cfg copy] forKey:bid];
+        updated++;
+    }
+
+    /* 2) remove OUR deny names from apps dropped from both lists. Only remove
+     *    the whole config if nothing but our names were in it; otherwise keep
+     *    the user's own entries intact. */
+    NSMutableArray *toRemove = [NSMutableArray array];
+    for (NSString *bid in [apps allKeys]) {
+        if ([allOurBids containsObject:bid]) continue;
+        NSDictionary *cfg = [apps objectForKey:bid];
+        if (![cfg isKindOfClass:[NSDictionary class]]) continue;
+        if ([[cfg objectForKey:@"tweakInjectionDisabled"] boolValue]) continue;
+        NSArray *denied = [cfg objectForKey:@"deniedTweaks"];
+        if (![denied isKindOfClass:[NSArray class]]) continue;
+        NSMutableArray *kept = [denied mutableCopy];
+        BOOL hadOurs = NO;
+        for (NSString *name in allOurDylibs) {
+            if ([kept containsObject:name]) { hadOurs = YES; [kept removeObject:name]; }
+        }
+        if (!hadOurs) continue;
+        if (kept.count == 0 &&
+            ![(id)[cfg objectForKey:@"allowedTweaks"] isKindOfClass:[NSArray class]]) {
+            [toRemove addObject:bid];   // config was purely ours
+        } else {
+            NSMutableDictionary *c2 = [cfg mutableCopy];
+            [c2 setObject:kept forKey:@"deniedTweaks"];
+            [apps setObject:[c2 copy] forKey:bid];
+        }
+    }
+    for (NSString *bid in toRemove) [apps removeObjectForKey:bid];
+
+    [prefs setObject:[apps copy] forKey:@"appSettings"];
+    BXALWriteChoicyPrefs(prefs);
+
+    /* Reload: ChoicySB re-reads the plist, logs "prefs changed, killed", and
+     * BKSTerminate's each changed app so the next open is a cold launch with no
+     * back tweaks injected at all. */
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.opa334.choicyprefs/ReloadPrefs"), NULL, NULL, TRUE);
+    BXALLog([NSString stringWithFormat:@"v94: synced to Choicy global=%lu edge=%lu touched=%ld (global->BX+PanCake, edge->leftPan), posted ReloadPrefs",
+             (unsigned long)globalSet.count, (unsigned long)edgeSet.count, (long)updated]);
 }
 
 static void BXALFallbackWriteIDs(id me, NSArray *ids) {
