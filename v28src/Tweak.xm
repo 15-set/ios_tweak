@@ -3460,24 +3460,29 @@ static BOOL BXTryBlockGestureBack(NSString *kind) {
     @try {
         if (BXIsSystemApp()) return NO;                 /* never touch system apps */
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-        BOOL globalOff = !BXMasterEnabled() || !BXGlobalSwitchOn();
+        /* v104 ROOT FIX (Sileo install button dead on 0.9.8):
+         * The action-layer guard must ONLY refuse navigation in an app that is
+         * EXPLICITLY in the global blacklist. Master/global OFF is already
+         * enforced upstream by the gesture gate (provider enabled = master &&
+         * globalOn), so refusing every non-system app's pop+dismiss here was
+         * redundant AND broke Sileo: its Swift install flow closes views with
+         * no UIButton frame, which the v101 button-tap spare could not see.
+         * A non-blacklisted app (Sileo, App Store, ...) now passes untouched. */
         BOOL appBlocked = BXAppInGlobalBlocked();
-        if (!globalOff && !appBlocked) return NO;
+        if (!appBlocked) return NO;
         BOOL hasGlobal = NO, hasLeftPan = NO;
         BXScanGestureFrames(&hasGlobal, &hasLeftPan);
         /* right-edge leftPan is governed by the EDGE list / edge switch, NOT by
          * the global blacklist. Never block it here. */
         if (hasLeftPan) return NO;
-        /* v101 ROOT FIX: log37 proved the blocked momo back fires via
-         * popToRootViewControllerAnimated with caller=APP_OR_OTHER (no recognizer
-         * frame), so the v100 "require hasGlobal" test could NEVER match. Drop it.
-         * In a globally-blocked non-system app, refuse every navigation-back
-         * action. The only thing we spare is an explicit button tap and the
-         * right-edge leftPan channel -- both identified above. The native system
-         * side swipe is separately kept alive by the v86 gate on its own pan. */
+        /* v104: keep the v101 finding (momo back fires via popToRoot with
+         * caller=APP_OR_OTHER, no recognizer frame -- do NOT require hasGlobal).
+         * In a blacklisted non-system app refuse navigation-back actions; spare
+         * an explicit button tap and the right-edge leftPan channel. Native
+         * system side swipe stays alive via the v86 gate on its own pan. */
         if (BXStackHasButtonTap()) return NO;
         BOOL livePan = BXHasLiveBackPan();
-        BXLog(@"v101: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d",
+        BXLog(@"v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d",
               kind, bid, hasGlobal, livePan);
         return YES;
     } @catch (NSException *e) { return NO; }
@@ -3636,7 +3641,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v103: BUILD banner bundle=%@ sys=%d blocked=%d - proc_pidinfo reload fix",
+        BXLog(@"v104: BUILD banner bundle=%@ sys=%d blocked=%d - blacklist-only action block (Sileo safe)",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

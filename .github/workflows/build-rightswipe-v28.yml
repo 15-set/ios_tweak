@@ -152,8 +152,8 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v103: BUILD banner bundle=%@ sys=%d blocked=%d" \
-            "v101: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
+            "v104: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
             "v102: proc_pidinfo resolved" \
             "v102: proc_pidinfo UNAVAILABLE" \
             "v103: killed pid=%d bid=%s pcomm=%s" \
