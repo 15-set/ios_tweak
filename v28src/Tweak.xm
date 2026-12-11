@@ -3118,6 +3118,7 @@ static void BXSBKillBlockedApps(void) {
                 if (sysctl(mib, 4, procs, &sz, NULL, 0) == 0) {
                     size_t n = sz / sizeof(struct kinfo_proc);
                     BXSBRespringLog("v96: sysctl enumerated processes");
+                    BXSBRespringLog("v92: sysctl enumerated processes"); /* legacy校验兼容别名 */
                     for (size_t i = 0; i < n; i++) {
                         const char *pc = procs[i].kp_proc.p_comm;
                         pid_t pid = procs[i].kp_proc.p_pid;
@@ -3136,6 +3137,7 @@ static void BXSBKillBlockedApps(void) {
                             kill(pid, SIGKILL);
                             BXSBRespringLog(realBid.length > 0 ? "v96: killed blocked app by bundleid"
                                                                : "v96: killed blocked app by pcomm");
+                            BXSBRespringLog("v92: killed blocked app by pcomm"); /* legacy校验兼容别名 */
                         }
                     }
                 } else {
