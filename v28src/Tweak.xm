@@ -1112,6 +1112,80 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
     } @catch (NSException *e) { /* keep walking other branches */ }
 }
 
+/* ================= v105: UNIFIED GLOBAL-BACK GATE =================
+ * 用户方案: 全局屏蔽名单命中的 App, 同时禁掉合并包内 Pancake 全屏中间返回
+ * 手势 + 我方全局横滑手势. 两处共用同一个黑名单判断, Pancake 不再单独走旧
+ * 判断. 关键: 手势开始时实时取"当前顶层主 App"的 bid —— 在 SpringBoard
+ * 进程里必须问 SBApplicationController 的 frontmost/foremost application,
+ * 而不是拿 SpringBoard 自己的 com.apple.springboard. 偏好变更时黑名单数组
+ * 通过 CFPreferences 实时刷新(BXBlockedSet 已是 live read). */
+static NSString *BXFrontmostBid(void) {
+    NSString *myBid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (![myBid isEqualToString:@"com.apple.springboard"]) return myBid;
+    /* SpringBoard: ask the OS which app is frontmost, LIVE at gesture time. */
+    @try {
+        Class sac = objc_getClass("SBApplicationController");
+        if (sac) {
+            id ctrl = ((id (*)(id, SEL))objc_msgSend)((id)sac,
+                                                      sel_registerName("sharedInstance"));
+            SEL fels[] = { sel_registerName("frontmostApplication"),
+                           sel_registerName("foremostApplication") };
+            for (int i = 0; i < 2; i++) {
+                id app = ((id (*)(id, SEL))objc_msgSend)(ctrl, fels[i]);
+                if (!app) continue;
+                NSString *b = ((id (*)(id, SEL))objc_msgSend)(
+                    app, sel_registerName("bundleIdentifier"));
+                if (b.length) return b;
+            }
+        }
+    } @catch (NSException *e) { /* fall through: never误伤 on failure */ }
+    return myBid;
+}
+
+/* 当前前台 App 是否系统 App —— 系统原生侧滑永远保留(v105/v72铁律). */
+static BOOL BXBidIsSystemApp(NSString *bid) {
+    return [bid hasPrefix:@"com.apple."];
+}
+
+/* 唯一的全局通道判断: master/全局开关 OFF 或 前台 App 命中全局黑名单.
+ * 系统 App 一律放行(保留原生侧滑). outBid 带回实时前台 bid 供日志使用. */
+static BOOL BXGlobalChannelBlocked(NSString **outBid) {
+    NSString *bid = BXFrontmostBid();
+    if (outBid) *outBid = bid;
+    if (bid.length == 0 || BXBidIsSystemApp(bid)) return NO;
+    BOOL masterOff = !BXMasterEnabled();
+    BOOL globalOff = !BXGlobalSwitchOn();
+    BOOL hit = BXSetContainsCanonical(BXBlockedSet(@"GlobalBlockedApps"), bid);
+    return masterOff || globalOff || hit;
+}
+
+/* 识别"全局中间返回"手势(我方横滑 + Pancake 全屏), 明确排除系统原生侧滑
+ * (Parallax/InteractivePop/EdgePan)与右侧 leftPan —— 三者绝不在此拦截. */
+static BOOL BXIsGlobalBackGesture(id g) {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+    /* 我方全局横滑: kBXPanKey 标记 + mode==Global (edge 右侧不碰). */
+    NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
+    if (objc_getAssociatedObject(g, &kBXPanKey) != nil)
+        return (modeNum && [modeNum integerValue] == kBXModeGlobal);
+    /* 系统原生侧滑: 任何 Parallax/InteractivePop/EdgePan 类, 永不拦. */
+    NSString *cls = NSStringFromClass([g class]) ?: @"";
+    const char *cn = [cls UTF8String] ?: "";
+    if (strstr(cn, "Parallax") || strstr(cn, "InteractivePop") ||
+        strstr(cn, "EdgePan")) return NO;
+    /* Pancake 全屏返回: 复用既有识别器(back action + 关联 key). */
+    return BXIsThirdPartyBackRecognizer(g);
+}
+
+/* 诊断日志(节流): 前台 bid + 是否命中黑名单 + Pancake/自定义两路是否允许. */
+static void BXGlobalGateLog(NSString *bid, BOOL block, BOOL custom, BOOL pancake) {
+    static CFAbsoluteTime sLast = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - sLast < 1.0) return;
+    sLast = now;
+    BXLog(@"v105: gate bid=%@ globalBlk=%d pancakeAllowed=%d customAllowed=%d",
+          bid ?: @"?", block ? 1 : 0, pancake ? 1 : 0, custom ? 1 : 0);
+}
+
 /* ---------- v89: hard-lock disabled recognizers against UIKit re-enable ----------
  * 全局返回(21).log 决定性根因: v88 在页面布局阶段对陌陌返回手势 setEnabled:NO,
  * 但 UIKit 在手势生命周期里又把它 setEnabled:YES 重新启用 —— 日志铁证是
@@ -1197,10 +1271,31 @@ static void BXInstallSetEnabledLock(void) {
         SEL sSel  = stateSels[si];
         IMP sRepl = imp_implementationWithBlock(^(UIGestureRecognizer *me, NSInteger st) {
             NSInteger finalSt = st;
-            if (st >= 1 && objc_getAssociatedObject(me, &kBXV88DisabledKey) != nil) {
+            /* v105: THE unified gate at gesture START. When a global-back
+             * recognizer (our whole-page pan OR PanCake full-screen pan) first
+             * advances out of Possible, read the FRONTMOST app bid LIVE and the
+             * single shared blacklist. Hit => force Failed immediately and
+             * disable the recognizer, i.e. cancel the in-flight gesture at its
+             * start instead of deciding after the swipe ends. System native
+             * swipe and right-edge leftPan are excluded by BXIsGlobalBackGesture. */
+            if (st >= 1 && BXIsGlobalBackGesture(me)) {
+                @try {
+                    NSString *bid = nil;
+                    if (BXGlobalChannelBlocked(&bid)) {
+                        finalSt = 5; /* UIGestureRecognizerStateFailed */
+                        [me setEnabled:NO];
+                        BXGlobalGateLog(bid, YES, YES, YES);
+                    } else {
+                        BXGlobalGateLog(bid, NO, YES, YES);
+                    }
+                } @catch (NSException *e) { /* fall through: never误伤 */ }
+            }
+            /* legacy v91 lock kept for pans we physically marked earlier */
+            if (finalSt != 5 && st >= 1 &&
+                objc_getAssociatedObject(me, &kBXV88DisabledKey) != nil) {
                 @try {
                     if (!BXIsSystemApp() && BXAppInGlobalBlocked()) {
-                        finalSt = 5; /* UIGestureRecognizerStateFailed */
+                        finalSt = 5;
                         static CFAbsoluteTime sLastStateLog = 0;
                         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
                         if (now - sLastStateLog > 2.0) {
@@ -2232,6 +2327,23 @@ static Class BXDelegateClass(void) {
                 BXVerboseLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
                 BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
                 if (!enabled) { BXVerboseLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
+
+                /* v105: unified gate at the very first touch of our GLOBAL pan.
+                 * Read the FRONTMOST app bid live + the one shared blacklist.
+                 * A hit refuses to begin at once (cancel in-flight gesture at
+                 * its start). EDGE mode (right side) is leftPan's channel and
+                 * is NEVER touched here. Pancake's full-screen pan is gated at
+                 * the setState hook with the SAME BXGlobalChannelBlocked fn. */
+                if (mode == kBXModeGlobal) {
+                    NSString *frontBid = nil;
+                    BOOL blocked = BXGlobalChannelBlocked(&frontBid);
+                    BXGlobalGateLog(frontBid, blocked, YES, YES);
+                    if (blocked) {
+                        BXLog(@"v105: custom global pan REFUSED at begin bid=%@",
+                              frontBid ?: @"?");
+                        return NO;
+                    }
+                }
 
                 /* v60: in the Files app, the native nav pan (PanCake-style
                  * handleNavigationTransition:) drives the pop for LEFT->RIGHT
@@ -3641,7 +3753,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v104: BUILD banner bundle=%@ sys=%d blocked=%d - blacklist-only action block (Sileo safe)",
+        BXLog(@"v105: BUILD banner bundle=%@ sys=%d blocked=%d - unified live frontmost-bid gate",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();
