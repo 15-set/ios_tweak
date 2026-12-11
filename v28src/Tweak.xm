@@ -459,6 +459,7 @@ static NSSet *BXBlockedSet(NSString *key) {
         @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
         @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
         @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
         @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
     ]) {
         NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:path];
@@ -3763,6 +3764,27 @@ __attribute__((constructor)) static void BXInit(void) {
          * later gesture-path reads use the in-memory copy. */
         BXRefreshPrefsCache();
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+
+        /* v112 LOAD-TIME OPT-OUT — the user's exact definition of 屏蔽:
+         * "让这个插件别注入".  The loader cannot be taught a blacklist
+         * (ElleKit reads only Bundles/Classes/Executables, NOT
+         * ExcludedBundles), and a runtime gate still leaves our recognizers
+         * attached. So the closest achievable equivalent: if this process is
+         * a third-party App in GlobalBlockedApps, bail out of the constructor
+         * BEFORE installing ANY hook, recognizer, observer or probe. No pan is
+         * ever created, no gesture source is touched -> this tweak contributes
+         * exactly zero back-swipe in that App. 名单走 BXBlockedSet(偏好域 ∪
+         * 共享 plist) + 陌陌双id归一, 沙盒 App 也能读到, 冷启动必生效.
+         * SpringBoard is exempt (respring/kill logic must stay alive). */
+        if (bid.length > 0 && ![bid isEqualToString:@"com.apple.springboard"]) {
+            NSSet *optOut = BXBlockedSet(@"GlobalBlockedApps");
+            if (BXSetContainsCanonical(optOut, bid)) {
+                BXLog(@"v112: LOAD OPT-OUT bid=%@ globalBlk=%lu - no hooks installed in this process",
+                      bid, (unsigned long)optOut.count);
+                return;
+            }
+        }
+
         if ([bid isEqualToString:@"com.apple.springboard"]) {
             /* v84: install the unsandboxed true-respring receiver here. SpringBoard
              * is our injection target and has no Preferences sandbox. */
@@ -3826,6 +3848,8 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsSystemApp(),
               (unsigned long)[BXBlockedSet(@"GlobalBlockedApps") count],
               (unsigned long)[BXBlockedSet(@"PanCakeBlockedApps") count]);
+        BXLog(@"v112: BUILD banner bundle=%@ sys=%d - load-time opt-out active",
+              bid ?: @"?", BXIsSystemApp());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",

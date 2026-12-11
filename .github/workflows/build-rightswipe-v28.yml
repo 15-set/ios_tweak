@@ -175,6 +175,8 @@ jobs:
             "filter plist not writable" \
             "filter plist not found" \
             "ExcludedBundles" \
+            "v112: LOAD OPT-OUT bid=%@ globalBlk=%lu - no hooks installed in this process" \
+            "v112: BUILD banner bundle=%@ sys=%d - load-time opt-out active" \
             "v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
             "v105: gate bid=%@ globalBlk=%d pancakeAllowed=%d customAllowed=%d" \
             "v105: custom global pan REFUSED at begin bid=%@" \
