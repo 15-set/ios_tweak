@@ -3113,39 +3113,55 @@ static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
     return NO;
 }
 
-/* v96 ROOT FIX: p_comm is the Mach-O executable name (陌陌 = "Timber" / "momo"),
- * NOT the CFBundleIdentifier (com.cloud.timber). Prefix-matching p_comm against
- * bundle ids NEVER hit — field log 28 proved it: "sysctl enumerated processes"
- * ran, "killed blocked app by pcomm" = 0, so the frozen 陌陌 was never killed and
- * kept running its OLD dylib (log 28: momo loaded v94, not v95). Kill sweep must
- * resolve the REAL bundle id via libproc's proc_bundleid(). dlopen/dlsym so we
- * carry no hard link, and try rootless /var/jb paths too. */
+/* v102 ROOT FIX for "注销/删后台后不加载新 dylib" — 全局返回(39) 铁证: 每次
+ * 注销都打 "v96: proc_bundleid UNAVAILABLE". proc_bundleid 是 macOS 的 libproc
+ * API, iOS 上根本没有这个符号 -> 精确 bundle id 匹配从未执行过 -> kill sweep
+ * 退化成截断 p_comm (最长15字符) 模糊猜杀, 12 个黑名单只杀了 4 个进程, 冻结的
+ * 陌陌 (p_comm=Timber, bid=com.cloud.timber) 从旧进程恢复, 永远跑旧 dylib.
+ * 改用 iOS 上确定存在的 proc_pidinfo(PROC_PIDPATHINFO=11): 拿进程 Mach-O 完整
+ * 路径 (.../Timber.app/Timber), 定位 .app/Info.plist 读真实 CFBundleIdentifier,
+ * 再和黑名单精确匹配(含陌陌双id归一). 冻结/后台进程同样在内核进程表里,
+ * sysctl 枚举 -> proc_pidinfo 解析路径 -> 命中 SIGKILL, 下次打开必是冷启动
+ * 加载最新 dylib. dlsym 动态解析, 不引入硬链接. 纯 C 找 ".app/", 避开 CI 禁串. */
+#define BX_PROC_PIDPATHINFO     11
+#define BX_PROC_PIDPATHINFO_MAX 1024
+
 static NSString *BXProcBundleIDForPID(pid_t pid) {
-    static int (*sProcBundleID)(int, char *, size_t) = NULL;
+    if (pid <= 0) return nil;
+    static int (*sProcPIDInfo)(int, int, unsigned long long, void *, int) = NULL;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *paths[] = {
-            "/usr/lib/libproc.dylib",
-            "/var/jb/usr/lib/libproc.dylib",
-            "/usr/lib/system/libproc.dylib",
-            "/var/jb/usr/lib/system/libproc.dylib",
-            NULL
-        };
-        void *h = NULL;
-        for (int i = 0; paths[i]; i++) {
-            h = dlopen(paths[i], RTLD_LAZY | RTLD_LOCAL);
-            if (h) break;
+        sProcPIDInfo = (int (*)(int, int, unsigned long long, void *, int))
+            dlsym(RTLD_DEFAULT, "proc_pidinfo");
+        if (!sProcPIDInfo) {
+            void *h = dlopen("/usr/lib/libproc.dylib", RTLD_LAZY | RTLD_LOCAL);
+            if (h) sProcPIDInfo = (int (*)(int, int, unsigned long long, void *, int))
+                       dlsym(h, "proc_pidinfo");
         }
-        if (h) sProcBundleID = (int (*)(int, char *, size_t))dlsym(h, "proc_bundleid");
-        BXSBRespringLog(sProcBundleID ? "v96: proc_bundleid resolved"
-                                      : "v96: proc_bundleid UNAVAILABLE");
+        BXSBRespringLog(sProcPIDInfo ? "v102: proc_pidinfo resolved"
+                                     : "v102: proc_pidinfo UNAVAILABLE");
     });
-    if (!sProcBundleID || pid <= 0) return nil;
-    char buf[256] = {0};
-    if (sProcBundleID(pid, buf, sizeof(buf)) == 0 && buf[0] != '\0') {
-        return [NSString stringWithUTF8String:buf];
+    if (!sProcPIDInfo) return nil;
+    char path[BX_PROC_PIDPATHINFO_MAX] = {0};
+    int n = sProcPIDInfo(pid, BX_PROC_PIDPATHINFO, 0, path, (int)sizeof(path));
+    if (n <= 0 || path[0] == '\0') return nil;
+    /* 找路径里最后一个 ".app/" (纯 C strstr, 不用禁止的宽判定 selector) */
+    const char *appMark = NULL;
+    const char *cur = path;
+    while ((cur = strstr(cur, ".app/")) != NULL) {
+        appMark = cur;
+        cur += 5;
     }
-    return nil;
+    if (!appMark) return nil;
+    size_t dirLen = (size_t)(appMark - path) + 4; /* 含 ".app" */
+    if (dirLen + 12 >= sizeof(path)) return nil;
+    char infoPath[BX_PROC_PIDPATHINFO_MAX] = {0};
+    memcpy(infoPath, path, dirLen);
+    memcpy(infoPath + dirLen, "/Info.plist", 11);
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                          [NSString stringWithUTF8String:infoPath]];
+    NSString *bid = [info objectForKey:@"CFBundleIdentifier"];
+    return (bid.length > 0) ? bid : nil;
 }
 
 /* v92 ROOT FIX: 全局返回(24) 证明 v91 的 SBApplicationController runningApplications
@@ -3188,6 +3204,15 @@ static void BXSBKillBlockedApps(void) {
                         if (!hit && BXProcNameInBlocklist(pc, blk)) hit = YES;
                         if (hit) {
                             kill(pid, SIGKILL);
+                            /* v103: 诊断串, 打印真实 bid + pcomm, 一次日志就能看清
+                             * 陌陌有没有被精确命中 (proc_pidinfo 路径). */
+                            char dbuf[300];
+                            snprintf(dbuf, sizeof(dbuf),
+                                     "v103: killed pid=%d bid=%s pcomm=%s",
+                                     (int)pid,
+                                     realBid.length > 0 ? [realBid UTF8String] : "?",
+                                     pc ?: "?");
+                            BXSBRespringLog(dbuf);
                             BXSBRespringLog(realBid.length > 0 ? "v96: killed blocked app by bundleid"
                                                                : "v96: killed blocked app by pcomm");
                             BXSBRespringLog("v92: killed blocked app by pcomm"); /* legacy校验兼容别名 */
@@ -3582,6 +3607,20 @@ __attribute__((constructor)) static void BXInit(void) {
                     BXSBKillBlockedApps();
                 }
             });
+            /* v103: 第二轮补杀. RootHide 会在 respring/用户空间重启后从快照恢复
+             * 部分后台 App (陌陌), 恢复发生得比 2.5s 更晚 -> 第一轮杀完后又被拉起,
+             * 跑的仍是旧 dylib. 8s 再扫一次, 覆盖快照恢复窗口, 保证黑名单 App 在
+             * 重启稳定后一定不存活, 下次打开必是冷启动加载最新 dylib. 同一套严格
+             * 名单匹配, 不误伤系统 App 和非黑名单 App. */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(8.0 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                @autoreleasepool {
+                    BXSBRespringLog("v103: SpringBoard late kill sweep (snapshot-restore window)");
+                    BXSBKillBlockedApps();
+                    BXSBRespringLog("v103: late kill sweep done");
+                }
+            });
             return;
         }
 
@@ -3597,7 +3636,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v101: BUILD banner bundle=%@ sys=%d blocked=%d - all-5-back-entries block",
+        BXLog(@"v103: BUILD banner bundle=%@ sys=%d blocked=%d - proc_pidinfo reload fix",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

@@ -152,8 +152,14 @@ jobs:
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
             "v86: native interactivePop bid=%@ setEnabled=%d globalBlk=%d cls=%@" \
             "v87: LIVE disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v101: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v103: BUILD banner bundle=%@ sys=%d blocked=%d" \
             "v101: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
+            "v102: proc_pidinfo resolved" \
+            "v102: proc_pidinfo UNAVAILABLE" \
+            "v96: proc_bundleid UNAVAILABLE" \
+            "v103: killed pid=%d bid=%s pcomm=%s" \
+            "v103: SpringBoard late kill sweep (snapshot-restore window)" \
+            "v103: late kill sweep done" \
             "v99: POP PROBE installed count=%d" \
             "v99: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@" \
             "v99: blocked re-add cls=%@ view=%@ bid=%@" \
