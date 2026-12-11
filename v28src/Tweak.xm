@@ -789,7 +789,8 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g);
  */
 static BOOL BXIsNativeBackPanClass(UIGestureRecognizer *g) {
     if (!g) return NO;
-    BOOL par = [g isKindOfClass:NSClassFromString(@"_UIParallaxTransitionPanGestureRecognizer")];
+    Class parCls = objc_getClass("_UIParallaxTransitionPanGestureRecognizer");
+    BOOL par = parCls && [g isKindOfClass:parCls];
     BOOL edge = [g isKindOfClass:[UIScreenEdgePanGestureRecognizer class]];
     return par || edge;
 }
