@@ -969,6 +969,26 @@ static void BXInstallSetEnabledLock(void) {
         if (orig) ((void (*)(id, SEL, BOOL))orig)(me, sel_registerName("setEnabled:"), finalWant);
     });
     method_setImplementation(m, replacement);
+    /* v90: 双保险 - hook isEnabled getter. UIKit 手势管线判断能否识别时读的是
+     * isEnabled; 有的内部路径直接改 ivar _enabled 而不走 setEnabled:, 那时上面的
+     * setter hook 抓不到。这里对带我方标记 + 黑名单命中 + 非系统App 的手势,
+     * 让 isEnabled 永远返回 NO, UIKit 就不会识别它 -> 返回被彻底掐断。 */
+    Method gm = class_getInstanceMethod([UIGestureRecognizer class],
+                                        sel_registerName("isEnabled"));
+    if (gm) {
+        IMP gorig = method_getImplementation(gm);
+        IMP grepl = imp_implementationWithBlock(^BOOL(UIGestureRecognizer *me) {
+            if (objc_getAssociatedObject(me, &kBXV88DisabledKey) != nil) {
+                @try {
+                    if (!BXIsSystemApp() && BXAppInGlobalBlocked()) return NO;
+                } @catch (NSException *e) { /* fall through */ }
+            }
+            if (gorig) return ((BOOL (*)(id, SEL))gorig)(me, sel_registerName("isEnabled"));
+            return YES;
+        });
+        method_setImplementation(gm, grepl);
+        BXLog(@"v90: isEnabled getter lock installed");
+    }
     sBXSetEnabledHooked = YES;
     BXLog(@"v89: setEnabled lock installed (blocks re-enable of marked pans)");
 }
@@ -2759,10 +2779,63 @@ static void BXSBRespringLog(const char *tag) {
     }
 }
 
+/* v90: 注销时主动杀掉黑名单里的第三方 App 进程。
+ * 全局返回(22).log 铁证: 用户装了 v89+注销后, Spotlight/Preferences 重启
+ * 加载了 v89, 但陌陌没有新的 ctor/banner - RootHide 下 FBSystemService
+ * 的 relaunch 不保证杀掉"后台冻结"的第三方进程, 陌陌一直是 10:04 启动的
+ * 旧 v88 进程, 所以用户测的永远是旧代码. SpringBoard 无沙盒, 这里在真正
+ * relaunch 之前枚举 runningApplications, 命中全局黑名单的 App 直接 SIGKILL,
+ * 下次打开必是冷启动 -> 加载当前已安装的最新 dylib. */
+static void BXSBKillBlockedApps(void) {
+    @try {
+        NSSet *blk = BXBlockedSet(@"GlobalBlockedApps");
+        if (!blk || blk.count == 0) {
+            BXSBRespringLog("v90: no blocked apps to kill");
+            return;
+        }
+        /* 确保私有框架已加载 (FBSystemService 路径也会 dlopen, 这里前置) */
+        const char *fw[] = {
+            "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
+            "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard",
+            NULL
+        };
+        for (int i = 0; fw[i]; i++) (void)dlopen(fw[i], RTLD_LAZY);
+        Class sac = objc_getClass("SBApplicationController");
+        id ctl = sac ? ((id (*)(id, SEL))objc_msgSend)((id)sac,
+                       sel_registerName("sharedInstance")) : nil;
+        SEL runSel = sel_registerName("runningApplications");
+        SEL bidSel = sel_registerName("bundleIdentifier");
+        SEL pidSel = sel_registerName("pid");
+        if (!ctl || ![ctl respondsToSelector:runSel]) {
+            BXSBRespringLog("v90: SBApplicationController unavailable");
+            return;
+        }
+        NSArray *apps = ((NSArray *(*)(id, SEL))objc_msgSend)(ctl, runSel) ?: @[];
+        for (id app in apps) {
+            @try {
+                NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(app, bidSel);
+                if (!bid || !BXSetContainsCanonical(blk, bid)) continue;
+                int pid = ((int (*)(id, SEL))objc_msgSend)(app, pidSel);
+                if (pid > 0) {
+                    kill((pid_t)pid, SIGKILL);
+                    BXSBRespringLog("v90: killed blocked app process");
+                }
+            } @catch (NSException *e) { /* keep going */ }
+        }
+        BXSBRespringLog("v90: blocked-app kill sweep done");
+    } @catch (NSException *e) {
+        BXSBRespringLog("v90: kill sweep threw");
+    }
+}
+
 static void BXOnTrueRespringRequest(CFNotificationCenterRef center, void *observer,
                                     CFStringRef name, const void *object,
                                     CFDictionaryRef userInfo) {
     BXSBRespringLog("v84: SpringBoard got do-respring (unsandboxed)");
+    /* v90: kill blacklisted app processes FIRST, before the SpringBoard relaunch.
+     * Without this the frozen 3rd-party app (陌陌) survives the respring and keeps
+     * running its OLD dylib - 全局返回(22) proved that. */
+    BXSBKillBlockedApps();
     /* FBSystemService exitAndRelaunch:YES is the real "logout" equivalent:
      * SpringBoard tears down and relaunches, all app processes are killed. */
     @try {

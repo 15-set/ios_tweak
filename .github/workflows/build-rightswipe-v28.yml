@@ -157,6 +157,9 @@ jobs:
             "v88: sweep restored unblocked pan bid=%@ cls=%@" \
             "v89: setEnabled lock installed" \
             "v89: blocked UIKit re-enable cls=%@ bid=%@" \
+            "v90: isEnabled getter lock installed" \
+            "v90: killed blocked app process" \
+            "v90: blocked-app kill sweep done" \
             "bxShowRespringMenu:" \
             "v76: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
