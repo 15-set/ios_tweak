@@ -1,4 +1,4 @@
-/*
+﻿/*
  BXEdgeSwipeBack v3.0.0
 
  Two plain UIPanGestureRecognizers installed on every UIWindow:
@@ -101,6 +101,7 @@ static double sBXCacheRange = 1.0;
 static NSSet *sBXCacheGlobalBlocked = nil;
 static NSSet *sBXCacheEdgeBlocked = nil;
 static NSSet *sBXCacheLeftPanSelected = nil;
+static NSSet *sBXCacheLegacyBlocked = nil;   /* v73: legacy UserBlocklist */
 static void BXRefreshPrefsCache(void);
 
 /* ---------------- logging ---------------- */
@@ -239,8 +240,9 @@ static BOOL BXDebugLog(void) {
 }
 
 static BOOL BXMasterEnabled(void) {
-    if (sBXCacheReady) return sBXCacheMaster;
-    return BXPrefBool(@"MasterEnabled", NO);
+    /* v73: 插件恒启用。顶部「启用全局」总开关已移除，设置页只剩手势开关 +
+     * 黑名单；旧的 MasterEnabled 键即使存在也不再有任何作用。 */
+    return YES;
 }
 
 /* v71: refresh every cached value. Called at launch and from the Darwin
@@ -264,6 +266,8 @@ static void BXRefreshPrefsCache(void) {
 
     sBXCacheGlobalBlocked = BXBlockedSet(@"GlobalBlockedApps");
     sBXCacheEdgeBlocked   = BXBlockedSet(@"EdgeBlockedApps");
+    /* v73: the shipped blacklist page (mode=blocklist) writes UserBlocklist. */
+    sBXCacheLegacyBlocked = BXBlockedSet(@"UserBlocklist");
     /* leftPan's real blacklist domain - read once per settings change, not
      * on every gate pass (which runs at every navigation layout). */
     NSDictionary *lp = [[NSUserDefaults standardUserDefaults]
@@ -336,11 +340,24 @@ static BOOL BXIsSystemApp(void) {
  * (see build script: shared prefs are seeded at install/respring time); OUR
  * dylib enforces its half here in-process. */
 static NSSet *BXBlockedSet(NSString *key) {
+    NSMutableSet *out = [NSMutableSet set];
     NSDictionary *d = [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXDomain];
     id raw = d[key];
-    NSMutableSet *out = [NSMutableSet set];
     if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
     else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    /* v73: cfprefsd 在部分沙盒 App 里会屏蔽外来域，直接读磁盘上的偏好文件兜底。
+     * 设置页（Preferences）每次开关都会把同一份内容写进这些文件。 */
+    for (NSString *path in @[
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *f = [NSDictionary dictionaryWithContentsOfFile:path];
+        id v = [key isKindOfClass:[NSString class]] ? f[key] : nil;
+        if ([v isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)v];
+        else if ([v isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)v allObjects]];
+    }
     return out;
 }
 
@@ -364,11 +381,9 @@ static BOOL BXAppInGlobalBlocked(void) {
 static NSMutableSet *sBXPanCakeSwizzledSetters = nil;
 
 static BOOL BXPanCakeMustStandDown(void) {
-    /* v66: a master OFF means immediately stand down everywhere, including
-     * system apps. The old scope check alone left PanCake alive after the
-     * user turned the top switch off. */
-    if (!BXMasterEnabled()) return YES;
-    return !BXIsSystemApp() || BXAppInGlobalBlocked();
+    /* v73: 本插件同时接管「全局左→右返回」和「右侧边缘左滑返回」，
+     * PanCake 的返回手势一律让位，避免同一次滑动退两级。 */
+    return YES;
 }
 
 static void BXSuppressPanCakeRecognizers(void) {
@@ -431,7 +446,8 @@ static void BXSuppressPanCakeRecognizers(void) {
 static NSMutableSet *sBXLeftPanSwizzledSetters = nil;
 
 static BOOL BXLeftPanMustStandDown(void) {
-    return !BXMasterEnabled();
+    /* v73: 右侧边缘由本插件自己处理，leftPan 让位。 */
+    return YES;
 }
 
 static void BXSuppressLeftPanRecognizers(void) {
@@ -509,11 +525,11 @@ static void BXSuppressThirdPartyAssociatedOnView(UIView *view) {
 }
 
 static void BXSuppressThirdPartyAssociatedInWindows(void) {
-    if (BXMasterEnabled()) return;   /* never touch providers when master ON */
-    static BOOL sLoggedMasterOff = NO;
-    if (!sLoggedMasterOff) {
-        sLoggedMasterOff = YES;
-        BXLog(@"v66: master OFF - runtime gate active");
+    /* v73: 第三方返回插件恒定让位（本插件自带走两种返回手势）。 */
+    static BOOL sLogged = NO;
+    if (!sLogged) {
+        sLogged = YES;
+        BXLog(@"v66: master OFF - runtime gate active (v73: thirds always stand down)");
     }
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
@@ -633,11 +649,7 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
                     isPanCake = YES;
             } @catch (NSException *e) { /* ignore */ }
 
-            BOOL disable = NO;
-            if (!master) disable = YES;                       /* total switch wins */
-            else if (isLeftPan) disable = edgeBlocked;
-            else if (isPanCake) disable = globalBlocked;
-            else disable = globalBlocked || edgeBlocked;      /* unknown owner */
+            BOOL disable = YES;   /* v73: 第三方返回手势恒定让位 */
 
             [g setEnabled:!disable];
             /* v69: log only when we actually disable a third-party gesture;
@@ -747,7 +759,8 @@ static void BXPatchedHandleNavigationTransition(id self, SEL _cmd, id gesture) {
             allow = YES;
             why = stock ? @"system-native" : @"ours";
         } else if (g) {
-            BOOL master = BXMasterEnabled();
+            /* v73: 第三方返回插件恒定让位，避免和本插件双触发。 */
+            BOOL master = NO;
             BOOL globalBlocked = BXAppInGlobalBlocked();
             BOOL edgeBlocked = BXAppInEdgeBlocked();
             BOOL isLeftPan = NO, isPanCake = NO;
@@ -823,11 +836,12 @@ static void BXInstallHandleNavHook(void) {
  * read the legacy EdgeSwipeBackEnabled key (v42 semantics preserved) but the
  * integrated build always yields the right edge to leftPan. */
 static BOOL BXEdgeEnabled(void) {
+    /* v73: 右侧边缘手势由本插件自己提供（不再让位给 leftPan）。 */
     BOOL edgeOn = sBXCacheReady ? sBXCacheEdgeSwipe
                                 : BXPrefBool(@"EdgeSwipeBackEnabled", YES);
-    BOOL legacy = BXMasterEnabled() && edgeOn;
-    (void)legacy;
-    return NO;
+    if (!edgeOn) return NO;
+    if (BXAppInEdgeBlocked()) return NO;
+    return YES;
 }
 
 /* The Files app (com.apple.*) is now a SYSTEM app: PanCake owns its left->right
@@ -839,13 +853,10 @@ static BOOL BXShouldInstallFilesNativePan(void) {
 }
 
 static BOOL BXGlobalEnabled(void) {
-    if (!BXMasterEnabled()) return NO;
+    /* v73: 全局手势在所有 App（含系统 App）都生效；不再依赖 PanCake。 */
     BOOL globalOn = sBXCacheReady ? sBXCacheGlobalSwipe
                                   : BXPrefBool(@"GlobalSwipeBackEnabled", YES);
     if (!globalOn) return NO;
-    /* System apps: PanCake is the global-back provider there. */
-    if (BXIsSystemApp()) return NO;
-    /* Per-app global switch (covers PanCake's half too via seeded prefs). */
     if (BXAppInGlobalBlocked()) return NO;
     return YES;
 }
@@ -1235,6 +1246,23 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
+/* v73 - Sileo (含第三方重打包的 com.golden.back) 三级页（包详情页）里的
+ * PackageCollectionViewCell 自带一个普通右滑 pan；它并不是 App 原生返回，
+ * 旧逻辑会把它误判成 App 原生返回并让位，导致三级页返回失效。按 bundle id
+ * 精确跳过让位判断：二/四级页和其他 App 的让位逻辑完全不变。 */
+static BOOL BXIsSileoApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        NSString *low = [bid lowercaseString];
+        yes = [bid isEqualToString:@"com.golden.back"] ||
+              [low containsString:@"sileo"] ||
+              [low containsString:@"coolstar"];
+    });
+    return yes;
+}
+
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
  * sheet. Never walk the parent chain: the video page STPlayerController has
  * STListVC as an ancestor, so parent matching would kill video-page back
@@ -1429,6 +1457,12 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
      * (field-confirmed in BXEdgeSwipeBack.log). Scoped to Bilibili only. */
     if (BXIsBilibiliApp()) {
         BXVerboseLog(@"v42: bilibili - skip app-native-back yield");
+        return NO;
+    }
+
+    /* v73: Sileo 三级页的 cell 右滑 pan 不是返回，跳过让位以免返回失效。 */
+    if (BXIsSileoApp()) {
+        BXVerboseLog(@"v73: sileo - skip app-native-back yield");
         return NO;
     }
 
@@ -2251,67 +2285,11 @@ extern void BXALInstallExportAction(void);
  * their ReloadPrefs notifications. Wired to the switch's PostNotification
  * (com.colorblack.bottomx.settings.changed), so it fires the instant the user
  * toggles. System native edge swipe is UIKit's and is never touched. */
-static void BXWriteProviderPref(NSString *domain, NSString *key, BOOL value) {
-    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
-    CFStringRef cfDom = CFStringCreateWithCString(NULL, domain.UTF8String, kCFStringEncodingUTF8);
-    if (cfKey && cfDom) {
-        CFPreferencesSetAppValue(cfKey, value ? kCFBooleanTrue : kCFBooleanFalse, cfDom);
-        CFPreferencesAppSynchronize(cfDom);
-        CFRelease(cfKey);
-        CFRelease(cfDom);
-    }
-    /* v67: third-party dylibs read a REAL plist file directly:
-     *   leftPan  -> dictionaryWithContentsOfFile:/var/mobile/Library/Preferences/
-     *              com.25mao.leftPanPrefs.plist
-     *   PanCake  -> its PrefsBridge reads com.anthopak.pancake.plist
-     * NSUserDefaults/CFPreferences alone is not enough on rootless (different
-     * path). Merge into the file at every candidate path so a respring keeps
-     * the master decision. */
-    @autoreleasepool {
-        NSString *file = [domain stringByAppendingPathExtension:@"plist"];
-        NSArray *dirs = @[
-            @"/var/mobile/Library/Preferences",
-            @"/var/jb/var/mobile/Library/Preferences",
-            @"/private/var/mobile/Library/Preferences",
-            @"/private/var/jb/var/mobile/Library/Preferences",
-        ];
-        for (NSString *dir in dirs) {
-            NSString *path = [dir stringByAppendingPathComponent:file];
-            @try {
-                NSMutableDictionary *d = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy]
-                                          ?: [NSMutableDictionary dictionary];
-                d[key] = @(value);
-                [d writeToFile:path atomically:YES];
-            } @catch (NSException *e) { /* next path */ }
-        }
-    }
-}
-
 static void BXSyncMasterToProviders(void) {
-    BOOL master = BXMasterEnabled();
-    BXWriteProviderPref(@"com.anthopak.pancake", @"enabled", master);
-    BXWriteProviderPref(@"com.25mao.leftPanPrefs", @"enabled", master);
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.anthopak.pancake/ReloadPrefs"), NULL, NULL, TRUE);
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.25mao.leftPanPrefs/ReloadPrefs"), NULL, NULL, TRUE);
-    /* v67: PanCake loads settings through PrefsBridge over the DISTRIBUTED
-     * center (name: com.anthopak.pancake.registerPrefs), which the Darwin
-     * notify above never reaches. Poke both so a running PanCake re-reads. */
-    /* Runtime lookup: the Theos SDK does not expose the private
-     * NSDistributedNotificationCenter class declaration. */
-    @try {
-        Class dnc = objc_getClass("NSDistributedNotificationCenter");
-        if (dnc) {
-            id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
-            if (center)
-                ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
-                    center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
-                    @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
-        }
-    } @catch (NSException *e) { /* ignore */ }
-    BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced", master);
-    BXLog(@"v67: master=%d -> PanCake+leftPan synced (domain+plist+distributed)", master);
+    /* v73: 插件恒启用，不再改写 PanCake / leftPan 的偏好，也不再让它们参与
+     * 返回手势（运行时统一让位，见 BXGateThirdPartyGesturesNow）。 */
+    BXLog(@"v65.8: master=%d -> PanCake+leftPan enabled synced (v73: providers stand down)",
+          (int)BXMasterEnabled());
 }
 
 static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
@@ -2343,6 +2321,20 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
     }
 }
 
+/* v73: 黑名单判定。命中后冷启动直接退出，不装任何 hook / 手势 / 通知监听，
+ * 等同未注入。名单来自：GlobalBlockedApps（设置页开关）+ 兼容旧版
+ * UserBlocklist + 磁盘上的偏好文件（沙盒 App 也能读）。
+ * SpringBoard / 设置 App 永久豁免，避免用户把自己锁在外面。 */
+static BOOL BXBlockedAtLaunch(NSString *bid) {
+    if (!bid.length) return NO;
+    if ([bid isEqualToString:@"com.apple.springboard"] ||
+        [bid isEqualToString:@"com.apple.Preferences"]) return NO;
+    if (!sBXCacheReady) BXRefreshPrefsCache();
+    if ([sBXCacheGlobalBlocked containsObject:bid]) return YES;
+    if ([sBXCacheLegacyBlocked containsObject:bid]) return YES;
+    return NO;
+}
+
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         /* v71: load the whole preference snapshot ONCE at process start. All
@@ -2350,6 +2342,13 @@ __attribute__((constructor)) static void BXInit(void) {
         BXRefreshPrefsCache();
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
         if ([bid isEqualToString:@"com.apple.springboard"]) return;
+
+        /* v73: 黑名单 App 冷启动直接退出（在所有 hook 之前）。 */
+        if (BXBlockedAtLaunch(bid)) {
+            BXLog(@"v73: LOAD OPT-OUT bid=%@ - blacklisted, no hooks installed", bid ?: @"?");
+            NSLog(@"[BXEdgeSwipeBack] v73: LOAD OPT-OUT bid=%@", bid ?: @"?");
+            return;
+        }
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
@@ -2366,6 +2365,7 @@ __attribute__((constructor)) static void BXInit(void) {
         BXLog(@"v69: battery-safe logging + throttled gate loaded");
         BXLog(@"v71: cached prefs + verbose-only hot logs loaded");
         BXLog(@"v72: TEST BUILD trigger-time handleNavigationTransition hook armed");
+        BXLog(@"v73: standalone gestures (edge+global in every app) + launch opt-out + full app list");
 
         /* v65.1: PanCake is bundled verbatim but injects everywhere. Gate its
          * recognizers at runtime whenever this process must not use PanCake.
