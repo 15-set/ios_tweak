@@ -3274,6 +3274,136 @@ static void BXOnTrueRespringRequest(CFNotificationCenterRef center, void *observ
     });
 }
 
+/* ============================================================
+ * v98 GESTURE SOURCE PROBE
+ * 日志 29/30/31 证明: 陌陌被全局屏蔽时, 我方 BX 的 shouldBegin 全 NO,
+ * perform one-step back / back: nav pop 全 0 条, PanCake gate=0,
+ * 但用户仍然观察到滑动返回 -> 真正的返回绕过了所有手势层 hook.
+ * 这里在最底层 hook 所有会真正改变导航栈/模态栈的调用, 并打印调用栈,
+ * 一次定位到底是谁触发的返回: 我方 BX / PanCake / leftPan / 系统原生 / App 自身.
+ * 只加日志, 不改变任何返回行为, 不受 gate / 黑名单影响, 全 App 生效.
+ * ============================================================ */
+static CFAbsoluteTime sBXProbeLastLog = 0;
+
+static NSString *BXProbeCallerTag(void) {
+    /* 从调用栈里挑出能表明"谁调用"的关键帧. 用 callStackSymbols (公开 API,
+     * 不引入任何被 CI 禁止的字符串). */
+    NSString *tag = @"?";
+    @try {
+        NSArray *syms = [NSThread callStackSymbols];
+        for (NSString *s in syms) {
+            const char *cs = [s UTF8String] ?: "";
+            /* 二进制镜像名会出现在栈帧里. 逐个识别注入的三方 dylib 与 App. */
+            if (strstr(cs, "BXEdgeSwipeBack") || strstr(cs, "bx_handlePan")) {
+                tag = @"OUR_BX"; break;
+            }
+            if (strstr(cs, "PanCake") || strstr(cs, "pancake")) {
+                tag = @"PANCAKE"; break;
+            }
+            if (strstr(cs, "leftPan") || strstr(cs, "LeftPan")) {
+                tag = @"LEFTPAN"; break;
+            }
+        }
+        if ([tag isEqualToString:@"?"]) {
+            /* 没命中三方镜像: 取第一个非 UIKit/非我们自身的业务帧, 通常是 App 自己. */
+            for (NSString *s in syms) {
+                const char *cs = [s UTF8String] ?: "";
+                if (strstr(cs, "UIKit") || strstr(cs, "BXEdgeSwipeBack") ||
+                    strstr(cs, "Foundation") || strstr(cs, "libsystem")) continue;
+                tag = [NSString stringWithFormat:@"APP_OR_OTHER: %@", s];
+                break;
+            }
+        }
+    } @catch (NSException *e) { tag = @"stack-error"; }
+    return tag;
+}
+
+static void BXProbeLogPop(NSString *kind, id target) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    /* 节流: 同类 pop 每秒最多一条, 避免刷屏; 返回动作本身不频繁. */
+    if (now - sBXProbeLastLog < 0.5) return;
+    sBXProbeLastLog = now;
+    NSString *caller = BXProbeCallerTag();
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+    double ourAge = (sOurPopAt > 0) ? (now - sOurPopAt) : 999.0;
+    BXLog(@"v98: POP PROBE kind=%@ bid=%@ caller=%@ ourAge=%.2f target=%@",
+          kind, bid, caller, ourAge, NSStringFromClass([target class]));
+}
+
+static void BXInstallGestureSourceProbe(void) {
+    /* 每个 pop 入口签名不同, 必须精确匹配参数类型再透传, 绝不 variadic. */
+    Class navCls = [UINavigationController class];
+    int installed = 0;
+
+    /* - (UIViewController *)popViewControllerAnimated:(BOOL)animated */
+    do {
+        SEL sel = @selector(popViewControllerAnimated:);
+        Method m = class_getInstanceMethod(navCls, sel);
+        if (!m) break;
+        IMP orig = method_getImplementation(m);
+        IMP n = imp_implementationWithBlock(^id(id me, BOOL animated) {
+            BXProbeLogPop(@"popViewControllerAnimated:", me);
+            return ((id (*)(id, SEL, BOOL))orig)(me, sel, animated);
+        });
+        method_setImplementation(m, n); installed++;
+    } while (0);
+
+    /* - (NSArray *)popToViewController:(UIViewController *)vc animated:(BOOL)a */
+    do {
+        SEL sel = @selector(popToViewController:animated:);
+        Method m = class_getInstanceMethod(navCls, sel);
+        if (!m) break;
+        IMP orig = method_getImplementation(m);
+        IMP n = imp_implementationWithBlock(^id(id me, id vc, BOOL animated) {
+            BXProbeLogPop(@"popToViewController:animated:", me);
+            return ((id (*)(id, SEL, id, BOOL))orig)(me, sel, vc, animated);
+        });
+        method_setImplementation(m, n); installed++;
+    } while (0);
+
+    /* - (NSArray *)popToRootViewControllerAnimated:(BOOL)animated */
+    do {
+        SEL sel = @selector(popToRootViewControllerAnimated:);
+        Method m = class_getInstanceMethod(navCls, sel);
+        if (!m) break;
+        IMP orig = method_getImplementation(m);
+        IMP n = imp_implementationWithBlock(^id(id me, BOOL animated) {
+            BXProbeLogPop(@"popToRootViewControllerAnimated:", me);
+            return ((id (*)(id, SEL, BOOL))orig)(me, sel, animated);
+        });
+        method_setImplementation(m, n); installed++;
+    } while (0);
+
+    /* - (void)setViewControllers:(NSArray *)vcs animated:(BOOL)animated */
+    do {
+        SEL sel = @selector(setViewControllers:animated:);
+        Method m = class_getInstanceMethod(navCls, sel);
+        if (!m) break;
+        IMP orig = method_getImplementation(m);
+        IMP n = imp_implementationWithBlock(^void(id me, id vcs, BOOL animated) {
+            BXProbeLogPop(@"setViewControllers:animated:", me);
+            ((void (*)(id, SEL, id, BOOL))orig)(me, sel, vcs, animated);
+        });
+        method_setImplementation(m, n); installed++;
+    } while (0);
+
+    /* - (void)dismissViewControllerAnimated:(BOOL)a completion:(void(^)(void))c */
+    do {
+        Class vcCls = [UIViewController class];
+        SEL sel = @selector(dismissViewControllerAnimated:completion:);
+        Method m = class_getInstanceMethod(vcCls, sel);
+        if (!m) break;
+        IMP orig = method_getImplementation(m);
+        IMP n = imp_implementationWithBlock(^void(id me, BOOL animated, id completion) {
+            BXProbeLogPop(@"dismissViewControllerAnimated:completion:", me);
+            ((void (*)(id, SEL, BOOL, id))orig)(me, sel, animated, completion);
+        });
+        method_setImplementation(m, n); installed++;
+    } while (0);
+
+    BXLog(@"v98: POP PROBE installed count=%d", installed);
+}
+
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         /* v71: load the whole preference snapshot ONCE at process start. All
@@ -3319,8 +3449,10 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v97: BUILD banner bundle=%@ sys=%d blocked=%d - window pan physical block live",
+        BXLog(@"v98: BUILD banner bundle=%@ sys=%d blocked=%d - gesture source probe live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
+        /* v98: 最底层返回探针, 定位绕过手势层 hook 的返回真凶. 只加日志不改行为. */
+        BXInstallGestureSourceProbe();
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
         BXLog(@"log file: %@", BXLogPath());
