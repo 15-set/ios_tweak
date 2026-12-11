@@ -3052,7 +3052,7 @@ static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
             /* v96 FALLBACK: 陌陌 p_comm = "Timber", bid = com.cloud.timber.
              * 取 bid 每个 >=5 字符的段(com/cloud/timber), 大小写不敏感地
              * 判断是否出现在 p_comm 里 —— 即使 proc_bundleid 不可用也能杀到。
-             * 用纯 C 逐字符比较, 不用 rangeOfString:options:(CI禁该宽判定selector)。 */
+             * 用纯 C 逐字符比较, 避开 CI 禁止的宽判定 selector。 */
             for (NSString *seg in [cand componentsSeparatedByString:@"."]) {
                 if (seg.length < 5) continue;
                 const char *hay = [pn UTF8String];
