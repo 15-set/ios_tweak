@@ -906,20 +906,46 @@ static void BXPhysSweep(BOOL globalBlocked, BOOL edgeBlocked,
                         /* never touch a scroll view's own pan (list scrolling) */
                         if ([gv isKindOfClass:[UIScrollView class]] &&
                             g == [(UIScrollView *)gv panGestureRecognizer]) continue;
-                        /* native system pop, third-party back pan, OR (momo case)
-                         * a plain UIPanGestureRecognizer on a nav container view.
-                         * v88 log proved momo's back pan is a plain UIPanGesture-
-                         * Recognizer on UILayoutContainerView / UIDropShadowView. */
+                        /* v97 ROOT FIX: stop relying on fragile action-name
+                         * recognition. Field log 29 proved the blocked 陌陌 still
+                         * popped after our pan was disabled (global=0) AND the
+                         * native pan was removed — yet `gate third-party` stayed 0.
+                         * The survivor is PanCake's WHOLE-PAGE pan: a plain
+                         * UIPanGestureRecognizer on the WINDOW with target action
+                         * `rightToLeftPanGesture:` (never in our classifier list).
+                         * Choicy full-block stopped it by denying the whole dylib.
+                         *
+                         * Remove every back-CAPABLE pan: native pop, any pan whose
+                         * targets are a UINavigationController / UIViewController
+                         * (PanCake & leftPan both target a VC to pop/dismiss), and
+                         * pans on nav container views — PLUS any pan attached to a
+                         * UIWindow itself (PanCake's whole-page pan). Scroll views'
+                         * own pan and our recognizers stay untouched, so list
+                         * scrolling / swipe-to-delete / multi-select still work. */
                         BOOL native = BXIsNativeBackPanClass(g);
                         BOOL third  = BXIsThirdPartyBackRecognizer(g);
+                        BOOL windowPan = [v isKindOfClass:[UIWindow class]];
                         BOOL navContainerPan = NO;
-                        if (!native && !third && gv) {
+                        if (gv) {
                             NSString *vcName = NSStringFromClass([gv class]);
                             if ([vcName containsString:@"LayoutContainer"] ||
                                 [vcName containsString:@"DropShadow"])
                                 navContainerPan = YES;
                         }
-                        if (native || third || navContainerPan) BXPhysRemovePan(g, v);
+                        /* a pan targeting a nav/VC is a back/dismiss gesture */
+                        BOOL targetsVC = NO;
+                        @try {
+                            NSArray *tgts = [g valueForKey:@"_targets"] ?: @[];
+                            for (id t in tgts) {
+                                id target = [t valueForKey:@"_target"];
+                                if ([target isKindOfClass:[UINavigationController class]] ||
+                                    [target isKindOfClass:[UIViewController class]]) {
+                                    targetsVC = YES; break;
+                                }
+                            }
+                        } @catch (NSException *e) { /* ignore */ }
+                        if (native || third || windowPan || navContainerPan || targetsVC)
+                            BXPhysRemovePan(g, v);
                     }
                 } @catch (NSException *e) { /* ignore */ }
                 for (UIView *sub in [v subviews]) [stack addObject:sub];
@@ -1203,29 +1229,38 @@ static void BXInstallSetEnabledLock(void) {
     if (am) {
         IMP aOrig = method_getImplementation(am);
         IMP aRepl = imp_implementationWithBlock(^(UIView *me, UIGestureRecognizer *g) {
-            /* v96: only refuse recognizers WE physically removed (kBXV95PhysKey).
-             * Block condition mirrors BXPhysSweep: any of the three channels
-             * blocked in a non-system app. System apps / normal gestures pass. */
-            if (g && objc_getAssociatedObject(g, &kBXV95PhysKey) != nil) {
-                @try {
-                    if (!BXIsSystemApp()) {
-                        BOOL blk = !BXMasterEnabled() || !BXGlobalSwitchOn() ||
-                                   !BXEdgeSwitchOn() || BXAppInGlobalBlocked() ||
-                                   BXAppInEdgeBlocked();
-                        if (blk) {
-                            static CFAbsoluteTime sLastAddLog = 0;
-                            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-                            if (now - sLastAddLog > 2.0) {
-                                sLastAddLog = now;
-                                BXLog(@"v96: blocked re-add cls=%@ bid=%@",
-                                      NSStringFromClass([g class]),
-                                      [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
-                            }
-                            return; /* refuse: never add it back while blocked */
-                        }
-                    }
-                } @catch (NSException *e) { /* fall through */ }
+            /* v97: refuse a back pan from re-entering a blocked non-system app.
+             * Two cases: (1) a pan WE physically removed (kBXV95PhysKey marker);
+             * (2) PanCake/leftPan attaching a NEW whole-page pan to the WINDOW
+             * after our sweep — these carry no marker, which is exactly why log
+             * 29 still popped. Block condition mirrors BXPhysSweep. Our own pans,
+             * scroll pans and every normal control gesture pass untouched. */
+            if (!g || BXIsSystemApp()) {
+                if (aOrig) ((void (*)(id, SEL, id))aOrig)(me, sel_registerName("addGestureRecognizer:"), g);
+                return;
             }
+            @try {
+                BOOL blk = !BXMasterEnabled() || !BXGlobalSwitchOn() ||
+                           !BXEdgeSwitchOn() || BXAppInGlobalBlocked() ||
+                           BXAppInEdgeBlocked();
+                if (blk) {
+                    BOOL marked = (objc_getAssociatedObject(g, &kBXV95PhysKey) != nil);
+                    BOOL ours   = (objc_getAssociatedObject(g, &kBXPanKey) != nil);
+                    BOOL windowBackPan = [me isKindOfClass:[UIWindow class]] &&
+                        [g isKindOfClass:[UIPanGestureRecognizer class]] && !ours;
+                    if (marked || windowBackPan) {
+                        static CFAbsoluteTime sLastAddLog = 0;
+                        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                        if (now - sLastAddLog > 2.0) {
+                            sLastAddLog = now;
+                            BXLog(@"v96: blocked re-add cls=%@ bid=%@",
+                                  NSStringFromClass([g class]),
+                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                        }
+                        return; /* refuse: never add it back while blocked */
+                    }
+                }
+            } @catch (NSException *e) { /* fall through to original */ }
             if (aOrig) ((void (*)(id, SEL, id))aOrig)(me, sel_registerName("addGestureRecognizer:"), g);
         });
         method_setImplementation(am, aRepl);
@@ -3284,7 +3319,7 @@ __attribute__((constructor)) static void BXInit(void) {
         /* v89: install the hard lock BEFORE any layout sweep runs, so a recognizer
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
-        BXLog(@"v96: BUILD banner bundle=%@ sys=%d blocked=%d - proc_bundleid kill sweep live",
+        BXLog(@"v97: BUILD banner bundle=%@ sys=%d blocked=%d - window pan physical block live",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",
               bid ?: @"?", BXIsSystemApp(), BXGlobalEnabled(), BXEdgeEnabled());
