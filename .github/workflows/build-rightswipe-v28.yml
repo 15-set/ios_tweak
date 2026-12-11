@@ -107,7 +107,8 @@ jobs:
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
             "diag41: simQUERY" "diag41: simRESULT EXCLUSIVE" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
-            "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
+            "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
+            "v66: sileo - skip app-native-back yield" "com.golden.back" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
             "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" \
             "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" \
