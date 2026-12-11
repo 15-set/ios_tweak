@@ -26,8 +26,8 @@ jobs:
 
       - name: 安装依赖
         run: |
-          set -e
-          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          # 用预编译 bottle，绝不 brew upgrade（源码重编 openssl/xz 曾白耗 26 分钟）
+          brew install ldid dpkg >/dev/null 2>&1 || brew install --force-bottle ldid dpkg >/dev/null 2>&1 || true
           command -v ldid; command -v dpkg-deb
 
       - name: 安装 theos
