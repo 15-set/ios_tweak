@@ -1,9 +1,14 @@
-Package: com.colorblack.bottomxs.rightswipefix
-Name: BXEdgeSwipeBack Fix Build
-Version: 2.0.0
+Package: com.king.globalback
+Name: 全局返回
+Version: 0.4.18
 Architecture: iphoneos-arm64e
-Maintainer: WorkBuddy
-Author: WorkBuddy
-Section: Tweaks
+Maintainer: King
+Author: King
+Section: 插件
 Depends: mobilesubstrate | ellekit, firmware (>= 14.0)
-Description: Right-edge swipe back replacement dylib for Bottom-x build only.
+Description: 全局返回（独立手势版）
+ * 右侧边缘左滑 + 屏幕任意位置左→右滑，逐级返回一级
+ * 全局手势在所有 App 生效（含系统 App），不再依赖其他返回插件
+ * 黑名单 App 冷启动不加载插件；设置页开关实时生效
+ * 黑名单列表列出手机全部 App（含巨魔 TrollStore 安装的 ipa）
+ * Sileo 三级页（包详情页）返回正常，不影响其他页面
