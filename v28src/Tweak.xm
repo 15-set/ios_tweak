@@ -3185,40 +3185,47 @@ static void BXSBRespringLog(const char *tag) {
  * 旧 v88 进程, 所以用户测的永远是旧代码. SpringBoard 无沙盒, 这里在真正
  * relaunch 之前枚举 runningApplications, 命中全局黑名单的 App 直接 SIGKILL,
  * 下次打开必是冷启动 -> 加载当前已安装的最新 dylib. */
-/* v92: 判断一个内核进程名 p_comm (最长 15 字符, 会被截断) 是否属于全局黑名单
- * 里的某个 App。双向前缀匹配: p_comm 是 bid 的前缀(bid 被截断) 或 bid 是
- * p_comm 的前缀。陌陌 com.cloud.timber 正好 15 字符能全匹配; 旧 id
- * com.wemomo.momoappdemo1 会截断成 com.wemomo.momoapp, 用前缀匹配覆盖。 */
+/* v107: pcomm 兜底改成"精确/截断前缀"匹配。
+ * 全局返回(42) 铁证: 旧 v96 把 bid 拆段后做子串匹配, 黑名单里的
+ * com.apple.mobileslideshow 拆出 "apple", com.cloud.timber 拆出 "cloud",
+ * 于是 QuickLook/Video/WebKit/cloudd/CloudKeychain 等一堆系统进程被误杀。
+ * 新规则只允许三种命中: ①pcomm 与完整 bid 相同 ②pcomm 是完整 bid 的
+ * 截断前缀(MAXCOMLEN, >=8 字符) ③pcomm 与 bid 最后一段(可执行名)相同或
+ * 是其截断前缀。com.apple.* 一律不走 pcomm 兜底, 系统 App 由 respring 处理。 */
+static BOOL BXCIEqN(const char *a, const char *b, size_t n) {
+    if (!a || !b) return NO;
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return NO;
+    }
+    return YES;
+}
+
 static BOOL BXProcNameInBlocklist(const char *pcomm, NSSet *blk) {
     if (!pcomm || pcomm[0] == '\0' || !blk) return NO;
-    NSString *pn = [NSString stringWithUTF8String:pcomm] ?: @"";
+    const char *pn = pcomm;
+    size_t pl = strlen(pn);
+    if (pl == 0) return NO;
     for (NSString *bid in blk) {
         if (bid.length == 0) continue;
+        const char *raw = [bid UTF8String];
+        if (!raw) continue;
+        /* never fuzzy-kill a system process just because a system app is in the list */
+        if (strncmp(raw, "com.apple.", 10) == 0) continue;
         NSString *canon = BXCanonicalBid(bid);
         for (NSString *cand in @[ bid, canon ]) {
-            if (cand.length == 0) continue;
-            /* p_comm 截断到 MAXCOMLEN: 任一方向前缀匹配即命中 */
-            NSUInteger n = MIN(pn.length, cand.length);
-            if (n >= 4 && [[pn substringToIndex:n] isEqualToString:[cand substringToIndex:n]])
-                return YES;
-            /* v96 FALLBACK: 陌陌 p_comm = "Timber", bid = com.cloud.timber.
-             * 取 bid 每个 >=5 字符的段(com/cloud/timber), 大小写不敏感地
-             * 判断是否出现在 p_comm 里 —— 即使 proc_bundleid 不可用也能杀到。
-             * 用纯 C 逐字符比较, 避开 CI 禁止的宽判定 selector。 */
-            for (NSString *seg in [cand componentsSeparatedByString:@"."]) {
-                if (seg.length < 5) continue;
-                const char *hay = [pn UTF8String];
-                const char *nee = [seg UTF8String];
-                if (!hay || !nee) continue;
-                size_t hl = strlen(hay), nl = strlen(nee);
-                BOOL found = NO;
-                for (size_t k = 0; k + nl <= hl; k++) {
-                    size_t m = 0;
-                    while (m < nl && tolower((unsigned char)hay[k+m]) ==
-                                       tolower((unsigned char)nee[m])) m++;
-                    if (m == nl) { found = YES; break; }
-                }
-                if (found) return YES;
+            const char *cn = [cand UTF8String];
+            if (!cn) continue;
+            size_t cl = strlen(cn);
+            if (cl == 0) continue;
+            if (pl == cl && BXCIEqN(pn, cn, cl)) return YES;
+            size_t n = pl < cl ? pl : cl;
+            if (n >= 8 && BXCIEqN(pn, cn, n)) return YES;
+            const char *dot = strrchr(cn, '.');
+            const char *last = dot ? dot + 1 : cn;
+            size_t ll = strlen(last);
+            if (ll >= 5) {
+                if (pl == ll && BXCIEqN(pn, last, ll)) return YES;
+                if (pl >= 5 && pl <= ll && BXCIEqN(pn, last, pl)) return YES;
             }
         }
     }
@@ -3285,6 +3292,7 @@ static NSString *BXProcBundleIDForPID(pid_t pid) {
 static void BXSBKillBlockedApps(void) {
     @try {
         NSSet *blk = BXBlockedSet(@"GlobalBlockedApps");
+        BXSBRespringLog("v107: exact-only kill fallback loaded");
         if (!blk || blk.count == 0) {
             BXSBRespringLog("v90: no blocked apps to kill");
             return;
@@ -3754,6 +3762,8 @@ __attribute__((constructor)) static void BXInit(void) {
          * that sweep disables can never be re-enabled by UIKit afterwards. */
         BXInstallSetEnabledLock();
         BXLog(@"v106: BUILD banner bundle=%@ sys=%d blocked=%d - respring kills blocked apps in-process",
+              bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
+        BXLog(@"v107: BUILD banner bundle=%@ sys=%d blocked=%d - exact-only kill fallback",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();

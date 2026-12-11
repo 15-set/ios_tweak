@@ -173,22 +173,42 @@ static NSString *BXALBundleIDForPID106(pid_t pid) {
     return (bid.length > 0) ? bid : nil;
 }
 
-/* pcomm 兜底: 陌陌 pcomm="Timber", bid=com.cloud.timber -> 段 "timber" 命中.
- * 纯 C 大小写不敏感子串, 避开 CI 禁止的宽判定 selector. */
+/* v107: pcomm 兜底只做精确/截断前缀匹配。
+ * 全局返回(42) 铁证: v106 的"任一段子串"把 blacklist 里的 apple/cloud 段
+ * 误判到 QuickLook/WebKit/cloudd/CloudKeychain 等系统进程, 注销时乱杀一通。
+ * 只允许 ①pcomm == 完整 bid ②pcomm 是 bid 截断前缀(>=8) ③pcomm == bid 最后
+ * 一段(可执行名)或是其截断前缀。com.apple.* 不走 pcomm 兜底。 */
+static BOOL BXALCIEqN(const char *a, const char *b, size_t n) {
+    if (!a || !b) return NO;
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return NO;
+    }
+    return YES;
+}
+
 static BOOL BXALPcommInSet106(const char *pcomm, NSSet *blk) {
-    if (!pcomm || pcomm[0] == '\0') return NO;
-    NSString *pn = [NSString stringWithUTF8String:pcomm] ?: @"";
-    const char *hay = [pn UTF8String];
+    if (!pcomm || pcomm[0] == '\0' || !blk) return NO;
+    const char *pn = pcomm;
+    size_t pl = strlen(pn);
+    if (pl == 0) return NO;
     for (NSString *bid in blk) {
-        for (NSString *seg in [bid componentsSeparatedByString:@"."]) {
-            if (seg.length < 5) continue;
-            const char *nee = [seg UTF8String];
-            size_t hl = strlen(hay), nl = strlen(nee);
-            for (size_t k = 0; k + nl <= hl; k++) {
-                size_t m = 0;
-                while (m < nl && tolower((unsigned char)hay[k+m]) ==
-                                   tolower((unsigned char)nee[m])) m++;
-                if (m == nl) return YES;
+        const char *raw = [bid UTF8String];
+        if (!raw || strncmp(raw, "com.apple.", 10) == 0) continue;
+        NSString *canon = BXALCanonicalBid106(bid);
+        for (NSString *cand in @[ bid ?: @"", canon ?: @"" ]) {
+            const char *cn = [cand UTF8String];
+            if (!cn) continue;
+            size_t cl = strlen(cn);
+            if (cl == 0) continue;
+            if (pl == cl && BXALCIEqN(pn, cn, cl)) return YES;
+            size_t n = pl < cl ? pl : cl;
+            if (n >= 8 && BXALCIEqN(pn, cn, n)) return YES;
+            const char *dot = strrchr(cn, '.');
+            const char *last = dot ? dot + 1 : cn;
+            size_t ll = strlen(last);
+            if (ll >= 5) {
+                if (pl == ll && BXALCIEqN(pn, last, ll)) return YES;
+                if (pl >= 5 && pl <= ll && BXALCIEqN(pn, last, pl)) return YES;
             }
         }
     }
@@ -198,6 +218,7 @@ static BOOL BXALPcommInSet106(const char *pcomm, NSSet *blk) {
 static void BXALKillBlockedApps106(void) {
     @try {
         NSSet *blk = [NSSet setWithArray:BXALReadIDs(kBXALGlobalBlockKey)];
+        BXALRespringLog("v107: exact-only kill fallback loaded");
         if (blk.count == 0) {
             BXALRespringLog("v106: no blocked apps to kill at respring");
             return;

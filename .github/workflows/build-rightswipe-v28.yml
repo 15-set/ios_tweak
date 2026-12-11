@@ -156,6 +156,8 @@ jobs:
             "v106: killed pid=%d bid=%s pcomm=%s" \
             "v106: blocked-app kill sweep done at respring" \
             "v106: enumerated processes, killing blocked" \
+            "v107: BUILD banner bundle=%@ sys=%d blocked=%d" \
+            "v107: exact-only kill fallback loaded" \
             "v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
             "v105: gate bid=%@ globalBlk=%d pancakeAllowed=%d customAllowed=%d" \
             "v105: custom global pan REFUSED at begin bid=%@" \
