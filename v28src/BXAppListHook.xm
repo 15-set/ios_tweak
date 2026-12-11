@@ -49,11 +49,13 @@ static const char kBXALUpdaterKey  = 'u';
 static const char kBXALReadyKey    = 'r';
 static const char kBXALPatchedKey  = 't';
 
-/* v65: per-app switches. GlobalBlockedApps disables BOTH global-back providers
- * (PanCake in system apps + our tweak in other apps); EdgeBlockedApps disables
- * the right-edge provider (leftPan). Both live in com.colorblack.bottomx. */
-static NSString *const kBXALGlobalBlockKey = @"GlobalBlockedApps";
-static NSString *const kBXALEdgeBlockKey   = @"EdgeBlockedApps";
+/* v65: per-app switches. GlobalBlockedApps disables OUR global-back dylib
+ * (BXEdgeSwipeBack); v110 splits Pancake into its OWN list PanCakeBlockedApps
+ * so the user can block one provider while keeping the other. EdgeBlockedApps
+ * disables the right-edge provider (leftPan). All live in com.colorblack.bottomx. */
+static NSString *const kBXALGlobalBlockKey   = @"GlobalBlockedApps";
+static NSString *const kBXALPanCakeBlockKey  = @"PanCakeBlockedApps";
+static NSString *const kBXALEdgeBlockKey     = @"EdgeBlockedApps";
 
 /* v75: forward declarations - the PSListController.specifiers fallback needs
  * to install/re-attach the respring button even when the delayed timers in
@@ -756,8 +758,8 @@ static NSMutableDictionary *BXALPrefs(void) {
 
 /* v108: forward decl (BXALWritePlistEverywhere is defined near line 1540). */
 static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict);
-/* v109: forward decl (Choicy inject-guard sync defined near BXALWritePlistEverywhere). */
-static void BXALSyncChoicyInjectGuard(NSArray *ids);
+/* v109/v110: forward decl (Choicy inject-guard sync defined near BXALWritePlistEverywhere). */
+static void BXALSyncChoicyInjectGuard(void);
 
 static void BXALSavePrefs(NSMutableDictionary *d) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -794,16 +796,12 @@ static void BXALSavePrefs(NSMutableDictionary *d) {
                                          CFSTR("com.colorblack.bottomx.settings.changed"),
                                          NULL, NULL, YES);
     BXALLog(@"v108: savePrefs per-key + shared plist mirror");
-    /* v109 INJECTION-LEVEL BLOCK: mirror the global blocklist into Choicy's
-     * per-App deniedTweaks so the two global-back dylibs (PanCake + our own
-     * BXEdgeSwipeBack) are NEVER dlopen'd inside a blocked App. Choicy's
-     * dlopen hook already proved effective on 陌陌 in field log (26).
+    /* v110 INJECTION-LEVEL BLOCK: mirror BOTH blocklists into Choicy's per-App
+     * deniedTweaks — GlobalBlockedApps -> deny BXEdgeSwipeBack, PanCakeBlockedApps
+     * -> deny PanCake. Choicy's dlopen hook proved effective on 陌陌 (field log 26).
      * Non-fatal: if Choicy is absent this is a no-op. */
-    @try {
-        NSArray *gids = [d objectForKey:kBXALGlobalBlockKey];
-        if ([gids isKindOfClass:[NSArray class]])
-            BXALSyncChoicyInjectGuard(gids);
-    } @catch (NSException *e) { /* Choicy absent / write failed: ignore */ }
+    @try { BXALSyncChoicyInjectGuard(); }
+    @catch (NSException *e) { /* Choicy absent / write failed: ignore */ }
 }
 
 static NSString *BXALKeyForController(id ctrl) {
@@ -891,7 +889,7 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
         BXALLog([NSString stringWithFormat:@"add %@ to %@", bid, key]);
     }
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
+    d[key] = [ids copy];  /* v110: NSArray is a real plist type (NSSet is not) */
     BXALSavePrefs(d);
     [ctrl performSelector:@selector(reloadSpecifiers)];
 }
@@ -908,7 +906,7 @@ static void BXALSetBlock(id ctrl, NSString *bid, NSString *key, BOOL on) {
      * edge key so a stale leftPan blacklist entry is always cleaned up. */
     if (had == on && ![key isEqualToString:kBXALEdgeBlockKey]) return;
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
+    d[key] = [ids copy];  /* v110: NSArray is a real plist type (NSSet is not) */
     BXALSavePrefs(d);
     BXALLog([NSString stringWithFormat:@"block %@ %@ in %@ -> %@",
              on ? @"ON" : @"OFF", bid, key, on ? @"YES" : @"NO"]);
@@ -1079,9 +1077,10 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         [row setProperty:bid forKey:@"bxBundleId"];
         [specs addObject:row];
 
-        /* v65: two switches under each app row.
-         *  - 全局手势屏蔽: GlobalBlockedApps (PanCake + our global back)
-         *  - 右侧返回屏蔽: EdgeBlockedApps (leftPan) */
+        /* v110: three independent switches under each app row.
+         *  - 全局手势屏蔽: GlobalBlockedApps -> deny BXEdgeSwipeBack
+         *  - PanCake 屏蔽:  PanCakeBlockedApps -> deny PanCake
+         *  - 右侧返回屏蔽:  EdgeBlockedApps (leftPan) */
         NSString *indent = @"    ";
         PSSpecifier *gsw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@全局手势屏蔽", indent]
                                                          target:ctrl
@@ -1093,6 +1092,17 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         [gsw setProperty:bid forKey:@"bxBundleId"];
         [gsw setProperty:kBXALGlobalBlockKey forKey:@"bxBlockKey"];
         [specs addObject:gsw];
+
+        PSSpecifier *psw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@PanCake 屏蔽", indent]
+                                                         target:ctrl
+                                                            set:@selector(bxSetBlock:forSpecifier:)
+                                                            get:@selector(bxGetBlock:)
+                                                         detail:nil
+                                                           cell:PSSwitchCell
+                                                           edit:nil];
+        [psw setProperty:bid forKey:@"bxBundleId"];
+        [psw setProperty:kBXALPanCakeBlockKey forKey:@"bxBlockKey"];
+        [specs addObject:psw];
 
         PSSpecifier *esw = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@右侧返回屏蔽", indent]
                                                          target:ctrl
@@ -1398,9 +1408,12 @@ static NSArray *BXALSelfSpecifiers(id me) {
     NSArray *apps = BXALInstalledApps();
     NSMutableArray *specs = [NSMutableArray array];
 
-    NSString *hint = [key isEqualToString:kBXALGlobalBlockKey]
-        ? @"打开=关闭该 App 的全局返回（非系统走本插件，系统走 PanCake）；系统原生侧滑不受影响。"
-        : @"打开=关闭该 App 的右侧边缘左滑返回（直接写入左滑返回插件黑名单）。";
+    NSString *hint =
+        [key isEqualToString:kBXALGlobalBlockKey]
+        ? @"打开=该 App 不再注入本插件（bottom 全局返回）；PanCake 与系统原生侧滑不受影响。"
+        : ([key isEqualToString:kBXALPanCakeBlockKey]
+           ? @"打开=该 App 不再注入 PanCake；本插件全局返回与系统原生侧滑不受影响。"
+           : @"打开=关闭该 App 的右侧边缘左滑返回（直接写入左滑返回插件黑名单）。");
     PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用"];
     [group setProperty:hint forKey:@"footerText"];
     [specs addObject:group];
@@ -1508,6 +1521,13 @@ void BXALRegisterSelfControllers(void) {
         if (globalCls) objc_registerClassPair(globalCls);
     }
     BXALRegisterSelfController(globalCls, kBXALGlobalBlockKey, @"global");
+    /* v110: separate Pancake list controller (own blocklist key). */
+    Class pancakeCls = objc_getClass("BXKingPanCakeAppListController");
+    if (!pancakeCls) {
+        pancakeCls = objc_allocateClassPair(ps, "BXKingPanCakeAppListController", 0);
+        if (pancakeCls) objc_registerClassPair(pancakeCls);
+    }
+    BXALRegisterSelfController(pancakeCls, kBXALPanCakeBlockKey, @"pancake");
     Class edgeCls = objc_getClass("BXKingEdgeAppListController");
     if (!edgeCls) {
         edgeCls = objc_allocateClassPair(ps, "BXKingEdgeAppListController", 0);
@@ -1527,8 +1547,9 @@ void BXALRegisterSelfControllers(void) {
  * lists show apps whether or not AltList is installed. The real AltList class
  * always wins when present (we check objc_getClass first). */
 /* Which preference domain/key does this ATL cell actually point at?
- * Our two list cells are configured exactly like leftPan/PanCake:
+ * Our list cells are configured exactly like leftPan/PanCake:
  *   - 全局手势屏蔽 App  -> com.colorblack.bottomx / GlobalBlockedApps
+ *   - PanCake 屏蔽 App   -> com.colorblack.bottomx / PanCakeBlockedApps (v110)
  *   - 右侧返回屏蔽 App  -> com.25mao.leftPanPrefs / selectedApplications
  * Read/write the declared domain so the fallback is a true drop-in replacement
  * for ATLApplicationListMultiSelectionController (not a second, fake list). */
@@ -1613,15 +1634,49 @@ static void BXALWritePlistEverywhere(NSString *fileName, NSDictionary *dict) {
  * cold start without those two dylibs. No Choicy binary is modified. */
 /* v109: local forward decl (normaliser defined further below). */
 static NSArray *BXALAliasesForBid(NSString *bid);
-static void BXALSyncChoicyInjectGuard(NSArray *ids) {
+
+/* v110: exported entry for the settings.changed receiver in Tweak.xm. Only the
+ * Settings process performs the Choicy mirror, so the native AltList path
+ * (which posts settings.changed but never calls BXALSavePrefs) is covered too. */
+void BXALSyncChoicyIfSettings(void) {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (![bid isEqualToString:@"com.apple.Preferences"]) return;
+    BXALSyncChoicyInjectGuard();
+}
+
+/* v110: read a blocklist from BOTH the live preference domain and the shared
+ * plist mirror (a sandboxed Settings/other process may only see one of them). */
+static NSSet *BXALGuardReadIDs(NSString *key) {
+    NSMutableSet *out = [NSMutableSet set];
+    NSDictionary *live = BXALLiveDomain(kBXALDomain);
+    id raw = [live objectForKey:key];
+    if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
+    else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    for (NSString *dir in @[
+        @"/var/mobile/Library/Preferences",
+        @"/var/jb/var/mobile/Library/Preferences",
+        @"/private/var/mobile/Library/Preferences",
+        @"/private/var/jb/var/mobile/Library/Preferences"]) {
+        NSString *p = [dir stringByAppendingPathComponent:@"com.colorblack.bottomx.plist"];
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+        id f = [d objectForKey:key];
+        if ([f isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)f];
+        else if ([f isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)f allObjects]];
+    }
+    return out;
+}
+
+/* v110: mirror BOTH lists into Choicy per-App deniedTweaks.
+ *   GlobalBlockedApps   -> deny BXEdgeSwipeBack (our global-back dylib)
+ *   PanCakeBlockedApps  -> deny PanCake         (PanCake's dylib)
+ * A bid in both lists denies both dylibs. Choicy then never dlopen's them. */
+static void BXALSyncChoicyInjectGuard(void) {
     static NSString *const kCPAppSettings = @"appSettings";
     static NSString *const kCPCustomEnabled = @"customTweakConfigurationEnabled";
     static NSString *const kCPAllowDenyMode = @"allowDenyMode";
     static NSString *const kCPDeniedTweaks = @"deniedTweaks";
-    /* Basenames Choicy matches (dylib name with ".dylib" stripped). */
-    NSArray *denyDylibs = @[ @"PanCake", @"BXEdgeSwipeBack" ];
-    /* Choicy preference plist lives under the jbroot in RootHide/rootless.
-     * Write every candidate path, mirroring BXALWritePlistEverywhere. */
+    static NSString *const kGlobalDylib = @"BXEdgeSwipeBack";
+    static NSString *const kPancakeDylib = @"PanCake";
     NSArray *dirs = @[
         @"/var/mobile/Library/Preferences",
         @"/var/jb/var/mobile/Library/Preferences",
@@ -1630,8 +1685,15 @@ static void BXALSyncChoicyInjectGuard(NSArray *ids) {
     ];
     NSString *fname = @"com.opa334.choicyprefs.plist";
     @try {
-        /* Read whichever existing plist we can find, so we preserve the user's
-         * OTHER Choicy per-App settings (do not clobber them). */
+        NSSet *globalSet = BXALGuardReadIDs(kBXALGlobalBlockKey);
+        NSSet *pancakeSet = BXALGuardReadIDs(kBXALPanCakeBlockKey);
+        /* Every bid either list mentions (normalised for 陌陌 aliases). */
+        NSMutableSet *touched = [NSMutableSet set];
+        for (NSString *bid in globalSet)
+            for (NSString *a in BXALAliasesForBid(bid)) [touched addObject:a];
+        for (NSString *bid in pancakeSet)
+            for (NSString *a in BXALAliasesForBid(bid)) [touched addObject:a];
+
         NSMutableDictionary *prefs = nil;
         for (NSString *dir in dirs) {
             NSString *p = [dir stringByAppendingPathComponent:fname];
@@ -1639,38 +1701,42 @@ static void BXALSyncChoicyInjectGuard(NSArray *ids) {
             if (existing) { prefs = [existing mutableCopy]; break; }
         }
         if (!prefs) prefs = [NSMutableDictionary dictionary];
-
         NSMutableDictionary *apps = [[prefs objectForKey:kCPAppSettings] mutableCopy];
         if (!apps) apps = [NSMutableDictionary dictionary];
 
-        NSMutableSet *blocked = [NSMutableSet setWithArray:ids];
-        /* Remove stale entries we previously created for apps no longer blocked.
-         * Mark our entries with a private key so we never touch settings the
-         * user configured manually in Choicy. */
+        /* Drop stale entries we previously created for bids no longer in EITHER
+         * list. Entries tagged __bxInjectGuard are ours; user's manual Choicy
+         * settings are left untouched. */
         NSMutableArray *toRemove = [NSMutableArray array];
         for (NSString *bid in [apps allKeys]) {
             NSDictionary *cfg = [apps objectForKey:bid];
             if (![cfg isKindOfClass:[NSDictionary class]]) continue;
             if ([[cfg objectForKey:@"__bxInjectGuard"] boolValue] &&
-                ![blocked containsObject:bid]) {
-                [toRemove addObject:bid];
-            }
+                ![touched containsObject:bid]) [toRemove addObject:bid];
         }
         [apps removeObjectsForKeys:toRemove];
 
-        /* Normalise 陌陌 two-generation ids so both names are denied. */
-        for (NSString *rawBid in blocked) {
+        /* For each touched bid, deny exactly the dylibs whose list contains it. */
+        for (NSString *rawBid in touched) {
             if (![rawBid isKindOfClass:[NSString class]] || rawBid.length == 0) continue;
-            NSArray *aliases = BXALAliasesForBid(rawBid);
-            for (NSString *bid in aliases) {
-                NSMutableDictionary *cfg = [[apps objectForKey:bid] mutableCopy];
-                if (!cfg) cfg = [NSMutableDictionary dictionary];
-                [cfg setObject:@YES forKey:kCPCustomEnabled];
-                [cfg setObject:@2 forKey:kCPAllowDenyMode];   /* 2 = DENY */
-                [cfg setObject:denyDylibs forKey:kCPDeniedTweaks];
-                [cfg setObject:@YES forKey:@"__bxInjectGuard"];
-                [apps setObject:cfg forKey:bid];
-            }
+            NSMutableArray *deny = [NSMutableArray array];
+            NSString *canon = nil;
+            for (NSString *s in globalSet)
+                if ([BXALAliasesForBid(s) containsObject:rawBid]) { canon = s; break; }
+            if (canon || [globalSet containsObject:rawBid]) [deny addObject:kGlobalDylib];
+            BOOL inPancake = NO;
+            for (NSString *s in pancakeSet)
+                if ([BXALAliasesForBid(s) containsObject:rawBid]) { inPancake = YES; break; }
+            if (inPancake || [pancakeSet containsObject:rawBid]) [deny addObject:kPancakeDylib];
+            if (!deny.count) continue;
+
+            NSMutableDictionary *cfg = [[apps objectForKey:rawBid] mutableCopy];
+            if (!cfg) cfg = [NSMutableDictionary dictionary];
+            [cfg setObject:@YES forKey:kCPCustomEnabled];
+            [cfg setObject:@2 forKey:kCPAllowDenyMode];   /* 2 = DENY */
+            [cfg setObject:deny forKey:kCPDeniedTweaks];
+            [cfg setObject:@YES forKey:@"__bxInjectGuard"];
+            [apps setObject:cfg forKey:rawBid];
         }
         [prefs setObject:apps forKey:kCPAppSettings];
 
@@ -1679,15 +1745,14 @@ static void BXALSyncChoicyInjectGuard(NSArray *ids) {
             NSString *p = [dir stringByAppendingPathComponent:fname];
             if ([prefs writeToFile:p atomically:YES]) wroteAny = YES;
         }
-        /* Tell ChoicySB to reload; it kills changed Apps → cold launch. */
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFSTR("com.opa334.choicyprefs/ReloadPrefs"), NULL, NULL, YES);
         BXALLog([NSString stringWithFormat:
-                 @"v109: Choicy inject-guard synced blocked=%lu deny=%@ wrote=%d",
-                 (unsigned long)blocked.count, [denyDylibs componentsJoinedByString:@","], wroteAny]);
+                 @"v110: Choicy inject-guard synced global=%lu pancake=%lu wrote=%d",
+                 (unsigned long)globalSet.count, (unsigned long)pancakeSet.count, wroteAny]);
     } @catch (NSException *e) {
-        BXALLog([NSString stringWithFormat:@"v109: Choicy sync skipped (%@)",
+        BXALLog([NSString stringWithFormat:@"v110: Choicy sync skipped (%@)",
                  [e reason] ?: @"?"]);
     }
 }
@@ -1730,39 +1795,40 @@ static void BXALFallbackWriteIDs(id me, NSArray *ids) {
         return;
     }
 
-    /* v67: GLOBAL BLOCK -> our global back (via settings.changed) AND PanCake's
-     * native blacklist. PanCake reads com.anthopak.pancake/blacklistedApps and
-     * reloads via PrefsBridge (distributed notification), so write BOTH the
-     * plist file and the domain, then poke both reload paths. */
+    /* v110: our own blocklist write. Choicy mirror (BXALSavePrefs -> settings.changed)
+     * handles injection-level deny for BOTH lists; this fallback path just stores
+     * the key in our domain and posts settings.changed. */
     NSMutableDictionary *bx = BXALPrefs();
     bx[key] = ids;
     BXALSavePrefs(bx);
-    @try {
-        NSString *pcDomain = @"com.anthopak.pancake";
-        NSMutableDictionary *pc = BXALLiveDomain(pcDomain);
-        pc[@"blacklistedApps"] = ids;
-        [ud setPersistentDomain:pc forName:pcDomain];
-        [ud synchronize];
-        BXALWritePlistEverywhere(@"com.anthopak.pancake.plist", pc);
-        /* PanCake's PrefsBridge uses the distributed center; look it up at
-         * runtime (private class, no SDK declaration). */
+
+    /* v110: only the PANCAKE list mirrors into PanCake's native blacklist.
+     * The global-back list must leave PanCake alone so the user can keep
+     * PanCake while blocking our global-back dylib (and vice versa). */
+    if ([key isEqualToString:kBXALPanCakeBlockKey]) {
         @try {
-            Class dnc = objc_getClass("NSDistributedNotificationCenter");
-            if (dnc) {
-                id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
-                if (center)
-                    ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
-                        center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
-                        @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
-            }
-        } @catch (NSException *e) { /* ignore */ }
-        /* v82: log the actual ids so a field log can confirm a specific app
-         * (e.g. com.cloud.timber / 陌陌) really made it into the list. */
-        BXALLog([NSString stringWithFormat:@"v82: global block wrote PanCake blacklistedApps (%lu apps): %@",
-                 (unsigned long)ids.count, [ids componentsJoinedByString:@","]]);
-    } @catch (NSException *e) {
-        BXALLog([NSString stringWithFormat:@"v67: PanCake blacklist write error %@",
-                 [e reason] ?: @"?"]);
+            NSString *pcDomain = @"com.anthopak.pancake";
+            NSMutableDictionary *pc = BXALLiveDomain(pcDomain);
+            pc[@"blacklistedApps"] = ids;
+            [ud setPersistentDomain:pc forName:pcDomain];
+            [ud synchronize];
+            BXALWritePlistEverywhere(@"com.anthopak.pancake.plist", pc);
+            @try {
+                Class dnc = objc_getClass("NSDistributedNotificationCenter");
+                if (dnc) {
+                    id center = ((id (*)(id, SEL))objc_msgSend)((id)dnc, sel_registerName("defaultCenter"));
+                    if (center)
+                        ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
+                            center, sel_registerName("postNotificationName:object:userInfo:deliverImmediately:"),
+                            @"com.anthopak.pancake.registerPrefs", nil, nil, YES);
+                }
+            } @catch (NSException *e) { /* ignore */ }
+            BXALLog([NSString stringWithFormat:@"v110: PanCake block wrote blacklistedApps (%lu apps): %@",
+                     (unsigned long)ids.count, [ids componentsJoinedByString:@","]]);
+        } @catch (NSException *e) {
+            BXALLog([NSString stringWithFormat:@"v110: PanCake blacklist write error %@",
+                     [e reason] ?: @"?"]);
+        }
     }
 }
 
@@ -1846,9 +1912,12 @@ void BXALEnsureATLClass(void) {
             NSArray *ids = BXALFallbackReadIDs(me);
             NSArray *apps = BXALInstalledApps();
 
-            NSString *hint = [key isEqualToString:kBXALGlobalBlockKey]
-                ? @"打开=关闭该 App 的全局返回（非系统走本插件，系统走 PanCake）；系统原生侧滑不受影响。"
-                : @"打开=关闭该 App 的右侧边缘左滑返回（写入左滑返回黑名单）。";
+            NSString *hint =
+                [key isEqualToString:kBXALGlobalBlockKey]
+                ? @"打开=该 App 不再注入本插件（bottom 全局返回）；PanCake 与系统原生侧滑不受影响。"
+                : ([key isEqualToString:kBXALPanCakeBlockKey]
+                   ? @"打开=该 App 不再注入 PanCake；本插件全局返回与系统原生侧滑不受影响。"
+                   : @"打开=关闭该 App 的右侧边缘左滑返回（写入左滑返回黑名单）。");
             PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（搜索 / 开关）"];
             [group setProperty:hint forKey:@"footerText"];
             [specs addObject:group];

@@ -411,12 +411,12 @@ static BOOL BXIsSystemApp(void) {
     return yes;
 }
 
-/* Per-app switches written by the black/white-list editor. A bundle id in
- * GlobalBlockedApps disables BOTH global-back providers in that app (ours +
- * PanCake); a bundle id in EdgeBlockedApps disables the right-edge provider
- * (leftPan). PanCake/leftPan read their own prefs for the actual binary gate
- * (see build script: shared prefs are seeded at install/respring time); OUR
- * dylib enforces its half here in-process. */
+/* Per-app switches written by the black/white-list editor (v110 split):
+ * GlobalBlockedApps  -> OUR BXEdgeSwipeBack only
+ * PanCakeBlockedApps -> PanCake.dylib only
+ * EdgeBlockedApps    -> leftPan (right edge) only
+ * The primary gate is injection-level (Choicy per-App deniedTweaks, written
+ * by BXAppListHook.xm); these in-process checks are only a fallback. */
 /* v80: LIVE read from cfprefsd. The old code used
  * [[NSUserDefaults standardUserDefaults] persistentDomainForName:kBXDomain],
  * which is this process's cached snapshot fixed at first use. Field log
@@ -540,12 +540,21 @@ static BOOL BXAppInGlobalBlocked(void) {
     return hit;
 }
 
+/* v110: PanCake's OWN per-app block. Choicy injection-level deny is primary;
+ * this LIVE runtime check is the fallback when Choicy is absent. */
+static BOOL BXAppInPanCakeBlocked(void) {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (bid.length == 0) return NO;
+    NSSet *live = BXBlockedSet(@"PanCakeBlockedApps");
+    return BXSetContainsCanonical(live, bid);
+}
+
 /* v65.1: PanCake ships byte-for-byte and its filter (com.apple.UIKit) injects
  * into EVERY UIKit process. Its own `enabled` preference is global, so it
  * cannot express "system apps only". To honour the contract without changing
  * a single byte of PanCake.dylib, hook the setters of its two recognizers at
  * runtime in processes where PanCake must stand down (non-system apps, or an
- * app in GlobalBlockedApps) and force the recognizers disabled. The original
+ * app in PanCakeBlockedApps) and force the recognizers disabled. The original
  * setter still runs - we only flip `enabled` afterwards. */
 static NSMutableSet *sBXPanCakeSwizzledSetters = nil;
 
@@ -558,7 +567,9 @@ static BOOL BXPanCakeMustStandDown(void) {
      * ours in non-system apps and PanCake in system apps. Without this,
      * toggling it off did nothing in system apps (field log 全局返回(6)). */
     if (!BXGlobalSwitchOn()) return YES;
-    return !BXIsSystemApp() || BXAppInGlobalBlocked();
+    /* v110: PanCake stands down for system apps (contract) or when the app is
+     * in PanCake's OWN blocklist — not the global-back list. */
+    return !BXIsSystemApp() || BXAppInPanCakeBlocked();
 }
 
 static void BXSuppressPanCakeRecognizers(void) {
@@ -679,34 +690,51 @@ static void BXSuppressLeftPanRecognizers(void) {
  * catches the already-attached instances (the setter hook only catches new
  * ones) on view controllers AND on views, at every navigation layout and on
  * every settings-change notification. */
-static void BXDisableAssociatedRecognizersOnObject(id obj) {
+/* v110: the two providers must be disabled INDEPENDENTLY. The old version
+ * disabled all four associated keys in one sweep, so a Pancake-only block also
+ * killed the user's right-edge leftPan (and vice versa). */
+static void BXDisableAssociatedRecognizersOnObjectFor(id obj, BOOL pancake, BOOL leftPan) {
     if (!obj) return;
-    static const char *kGetterNames[] = {
+    static const char *kPancakeGetterNames[] = {
         "pancake_dismissPanGestureRecognizer",
         "pancake_pushBackPoppedVCEdgePanGestureRecognizer",
+    };
+    static const char *kLeftPanGetterNames[] = {
         "screenDismissPanGestureRecognizer",
         "screenEdgePanGestureRecognizer",
     };
-    for (size_t i = 0; i < sizeof(kGetterNames) / sizeof(kGetterNames[0]); i++) {
-        SEL sel = sel_registerName(kGetterNames[i]);
+    for (size_t i = 0; i < sizeof(kPancakeGetterNames) / sizeof(kPancakeGetterNames[0]); i++) {
+        if (!pancake) break;
+        SEL sel = sel_registerName(kPancakeGetterNames[i]);
+        id g = objc_getAssociatedObject(obj, sel);
+        if ([g isKindOfClass:[UIGestureRecognizer class]]) [g setEnabled:NO];
+    }
+    for (size_t i = 0; i < sizeof(kLeftPanGetterNames) / sizeof(kLeftPanGetterNames[0]); i++) {
+        if (!leftPan) break;
+        SEL sel = sel_registerName(kLeftPanGetterNames[i]);
         id g = objc_getAssociatedObject(obj, sel);
         if ([g isKindOfClass:[UIGestureRecognizer class]]) [g setEnabled:NO];
     }
 }
 
-static void BXSuppressThirdPartyAssociatedOnView(UIView *view) {
+static void BXSuppressThirdPartyAssociatedOnView(UIView *view, BOOL pancake, BOOL leftPan) {
     if (!view) return;
-    BXDisableAssociatedRecognizersOnObject(view);
+    BXDisableAssociatedRecognizersOnObjectFor(view, pancake, leftPan);
     for (UIView *sub in [view subviews])
-        BXSuppressThirdPartyAssociatedOnView(sub);
+        BXSuppressThirdPartyAssociatedOnView(sub, pancake, leftPan);
 }
 
 static void BXSuppressThirdPartyAssociatedInWindows(void) {
     BOOL master = BXMasterEnabled();
     BOOL globalOn = BXGlobalSwitchOn();
     BOOL edgeOn = BXEdgeSwitchOn();
-    BOOL globalBlocked = BXAppInGlobalBlocked();
+    /* v110: this sweep only touches third-party recognizers (PanCake / leftPan),
+     * so our own global-back list must NOT be a trigger here — in split mode a
+     * user can block bottom while keeping Pancake. */
+    BOOL panCakeBlocked = BXAppInPanCakeBlocked();
     BOOL edgeBlocked = BXAppInEdgeBlocked();
+    BOOL pancakeOff = !master || !globalOn || panCakeBlocked;
+    BOOL leftPanOff = !master || !edgeOn || edgeBlocked;
     /* v85: THE bug in 全局返回(15).log. The old guard was
      *   if (master && globalOn && edgeOn) return;
      * With all three switches ON (the normal state) this returned BEFORE ever
@@ -715,9 +743,9 @@ static void BXSuppressThirdPartyAssociatedInWindows(void) {
      * That is why `gate third-party disabled` was ZERO and the blocked 陌陌 still
      * popped. Now sweep whenever ANY provider must stand down, including a
      * blocklist hit in this app. */
-    if (master && globalOn && edgeOn && !globalBlocked && !edgeBlocked) return;
+    if (!pancakeOff && !leftPanOff) return;
     int mask = (master ? 1 : 0) | (globalOn ? 2 : 0) | (edgeOn ? 4 : 0) |
-               (globalBlocked ? 8 : 0) | (edgeBlocked ? 16 : 0);
+               (panCakeBlocked ? 8 : 0) | (edgeBlocked ? 16 : 0);
     static int sLastGateMask = -1;
     if (mask != sLastGateMask) {
         sLastGateMask = mask;
@@ -725,14 +753,15 @@ static void BXSuppressThirdPartyAssociatedInWindows(void) {
             BXLog(@"v66: master OFF - runtime gate active");
         BXLog(@"v76: provider gate active master=%d global=%d edge=%d",
               master, globalOn, edgeOn);
-        BXLog(@"v85: associated gate ACTIVE master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d",
-              master, globalOn, edgeOn, globalBlocked, edgeBlocked);
+        BXLog(@"v110: associated gate ACTIVE master=%d global=%d edge=%d pancakeBlk=%d edgeBlk=%d",
+              master, globalOn, edgeOn, panCakeBlocked, edgeBlocked);
     }
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     for (UIWindow *w in [app windows]) {
-        BXSuppressThirdPartyAssociatedOnView(w);
-        BXSuppressThirdPartyAssociatedOnView([w rootViewController].view ?: nil);
+        BXSuppressThirdPartyAssociatedOnView(w, pancakeOff, leftPanOff);
+        BXSuppressThirdPartyAssociatedOnView([w rootViewController].view ?: nil,
+                                             pancakeOff, leftPanOff);
     }
 }
 
@@ -742,8 +771,9 @@ static void BXSuppressPanCakeAssociatedOnVC(UIViewController *vc) {
      * original per-provider scopes untouched. */
     BOOL masterOff = !BXMasterEnabled();
     if (!masterOff && !BXPanCakeMustStandDown()) return;
-    BXDisableAssociatedRecognizersOnObject(vc);
-    BXSuppressThirdPartyAssociatedOnView([vc view]);
+    /* v110: only Pancake is in scope here — never disable leftPan's recognizers. */
+    BXDisableAssociatedRecognizersOnObjectFor(vc, YES, NO);
+    BXSuppressThirdPartyAssociatedOnView([vc view], YES, NO);
 }
 
 /* v67 forward decls (defined later in this file). */
@@ -766,8 +796,9 @@ static UIWindow *BXKeyWindow(void);
  * use it, confirmed by strings in both binaries). We then disable it according
  * to the authoritative runtime state:
  *   - master OFF                -> disable ALL third-party back gestures
- *   - GlobalBlockedApps has bid -> disable PanCake's (left->right) one
- *   - EdgeBlockedApps has bid   -> disable leftPan's (right-edge) one
+ *   - PanCakeBlockedApps has bid -> disable PanCake's (left->right) one
+ *   - GlobalBlockedApps has bid  -> stop OUR whole-page pan only (v110 split)
+ *   - EdgeBlockedApps has bid    -> disable leftPan's (right-edge) one
  * System-native interactivePopGestureRecognizer and our own tagged pans are
  * NEVER touched, so the stock side-swipe and our own gesture stay intact. */
 static BOOL BXAppInEdgeBlocked(void) {
@@ -1036,7 +1067,7 @@ static BOOL BXIsThirdPartyBackRecognizer(UIGestureRecognizer *g) {
 
 static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
                           BOOL globalOn, BOOL edgeOn,
-                          BOOL globalBlocked, BOOL edgeBlocked,
+                          BOOL globalBlocked, BOOL panCakeBlocked, BOOL edgeBlocked,
                           NSMutableSet *seen) {
     if (!v) return;
     @try {
@@ -1045,50 +1076,13 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
             if ([seen containsObject:g]) continue;
             [seen addObject:g];
 
-            /* v88 - 全局返回(18).log 决定性修复. 陌陌(com.cloud.timber)的侧滑返回
-             * 是普通 UIPanGestureRecognizer, BXIsThirdPartyBackRecognizer 认不出它,
-             * 而且黑名单命中时我方 pan 被 shouldBegin NO 禁掉 -> simQUERY 回调
-             * 根本不触发 (陌陌时段日志 0 条 simQUERY), 所以 v87 的现场禁用是死代码.
-             * 改在页面布局阶段(日志证明 gate pass 在陌陌里每次都跑)直接扫禁:
-             * 全局黑名单命中的第三方 App 里, 所有非我方 / 非 scrollView /
-             * 非系统原生 pop 的 pan 都可能是它的自定义返回, 一律禁用. 打标记以便
-             * 取消勾选后对称恢复. 系统 App 一律不碰(保原生侧滑 v72 铁律). */
-            if (!isSys && [g isKindOfClass:[UIPanGestureRecognizer class]]) {
-                BOOL ours = (objc_getAssociatedObject(g, &kBXPanKey) != nil);
-                UIView *gv = [g view];
-                BOOL scrollPan = NO;
-                if ([gv isKindOfClass:[UIScrollView class]])
-                    scrollPan = (g == [(UIScrollView *)gv panGestureRecognizer]);
-                BOOL stockPop = NO;
-                @try {
-                    id top = BXTopViewController();
-                    UINavigationController *nav = BXFindNav(top, 0);
-                    if (nav && g == [nav interactivePopGestureRecognizer]) stockPop = YES;
-                } @catch (NSException *e) { /* ignore */ }
-                if (!ours && !scrollPan) {
-                    if (globalBlocked && !stockPop) {
-                        @try {
-                            if (g.enabled) [g setEnabled:NO];
-                            objc_setAssociatedObject(g, &kBXV88DisabledKey, @YES,
-                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@",
-                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-                                  NSStringFromClass([g class]),
-                                  NSStringFromClass([gv class]));
-                        } @catch (NSException *e) { /* ignore */ }
-                        continue;
-                    } else if (!globalBlocked && objc_getAssociatedObject(g, &kBXV88DisabledKey)) {
-                        @try {
-                            if (!g.enabled) [g setEnabled:YES];
-                            objc_setAssociatedObject(g, &kBXV88DisabledKey, nil,
-                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            BXLog(@"v88: sweep restored unblocked pan bid=%@ cls=%@",
-                                  [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-                                  NSStringFromClass([g class]));
-                        } @catch (NSException *e) { /* ignore */ }
-                    }
-                }
-            }
+            /* v110: the old v88 blanket sweep disabled EVERY non-ours pan in an
+             * app listed in GlobalBlockedApps. That was correct when one list
+             * meant "no global back at all", but it is wrong after the split:
+             * GlobalBlockedApps must only stop OUR dylib, leaving Pancake and
+             * the app's own/native gestures alone. Injection-level deny (Choicy)
+             * is the primary mechanism; the legacy per-channel checks below
+             * stay as a fallback and are now scoped by recognizer owner. */
 
             if (!BXIsThirdPartyBackRecognizer(g)) continue;
 
@@ -1120,25 +1114,26 @@ static void BXGateOneView(UIView *v, BOOL master, BOOL isSys,
             BOOL disable = NO;
             if (!master) disable = YES;                       /* total switch wins */
             else if (isLeftPan) disable = !edgeOn || edgeBlocked;
-            else if (isPanCake) disable = !globalOn || globalBlocked;
-            /* v76: for an UNKNOWN owner only the two blacklists and master
-             * disable it. Never disable a system-native pop on a sub-switch
-             * (that exact mistake killed the abandoned v72 hook). */
-            else disable = globalBlocked || edgeBlocked;
+            else if (isPanCake) disable = !globalOn || panCakeBlocked;  /* v110: own list */
+            /* v110: an UNKNOWN owner is never disabled by GlobalBlockedApps —
+             * that list now belongs to our dylib only. Pancake's own list and
+             * the right-edge list still apply; master OFF still wins. */
+            else disable = panCakeBlocked || edgeBlocked;
 
             [g setEnabled:!disable];
             /* v69: log only when we actually disable a third-party gesture;
              * the "enabled" steady state on every page would otherwise spam
              * the log (and disk) continuously. */
             if (disable)
-                BXLog(@"v76: gate third-party=%@ disabled=%d master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d sys=%d",
+                BXLog(@"v110: gate third-party=%@ disabled=%d master=%d global=%d edge=%d globalBlk=%d pancakeBlk=%d edgeBlk=%d sys=%d",
                       isLeftPan ? @"leftPan" : (isPanCake ? @"PanCake" : @"?"),
                       disable, master, globalOn, edgeOn,
-                      globalBlocked, edgeBlocked, isSys);
+                      globalBlocked, panCakeBlocked, edgeBlocked, isSys);
         }
         for (UIView *sub in [v subviews]) BXGateOneView(sub, master, isSys,
                                                         globalOn, edgeOn,
-                                                        globalBlocked, edgeBlocked, seen);
+                                                        globalBlocked, panCakeBlocked,
+                                                        edgeBlocked, seen);
     } @catch (NSException *e) { /* keep walking other branches */ }
 }
 
@@ -1179,14 +1174,34 @@ static BOOL BXBidIsSystemApp(NSString *bid) {
 
 /* 唯一的全局通道判断: master/全局开关 OFF 或 前台 App 命中全局黑名单.
  * 系统 App 一律放行(保留原生侧滑). outBid 带回实时前台 bid 供日志使用. */
-static BOOL BXGlobalChannelBlocked(NSString **outBid) {
+/* v110: the blocking decision for ONE global-back channel.
+ * isPancake=YES -> consult PanCakeBlockedApps; NO -> GlobalBlockedApps (ours).
+ * master/global master switches still disable BOTH channels regardless. */
+static BOOL BXGlobalChannelBlockedFor(NSString **outBid, BOOL isPancake) {
     NSString *bid = BXFrontmostBid();
     if (outBid) *outBid = bid;
     if (bid.length == 0 || BXBidIsSystemApp(bid)) return NO;
     BOOL masterOff = !BXMasterEnabled();
     BOOL globalOff = !BXGlobalSwitchOn();
-    BOOL hit = BXSetContainsCanonical(BXBlockedSet(@"GlobalBlockedApps"), bid);
+    NSString *key = isPancake ? @"PanCakeBlockedApps" : @"GlobalBlockedApps";
+    BOOL hit = BXSetContainsCanonical(BXBlockedSet(key), bid);
     return masterOff || globalOff || hit;
+}
+
+/* legacy wrapper: our own global-back channel. */
+static BOOL BXGlobalChannelBlocked(NSString **outBid) {
+    return BXGlobalChannelBlockedFor(outBid, NO);
+}
+
+/* v110: is this recognizer Pancake's full-screen pan (vs our own window pan)? */
+static BOOL BXIsPancakeBackGesture(id g) {
+    if (![g isKindOfClass:[UIPanGestureRecognizer class]]) return NO;
+    if (objc_getAssociatedObject(g, &kBXPanKey) != nil) return NO; /* ours */
+    NSString *cls = NSStringFromClass([g class]) ?: @"";
+    const char *cn = [cls UTF8String] ?: "";
+    if (strstr(cn, "Parallax") || strstr(cn, "InteractivePop") ||
+        strstr(cn, "EdgePan")) return NO; /* system native */
+    return BXIsThirdPartyBackRecognizer(g);
 }
 
 /* 识别"全局中间返回"手势(我方横滑 + Pancake 全屏), 明确排除系统原生侧滑
@@ -1311,12 +1326,13 @@ static void BXInstallSetEnabledLock(void) {
             if (st >= 1 && BXIsGlobalBackGesture(me)) {
                 @try {
                     NSString *bid = nil;
-                    if (BXGlobalChannelBlocked(&bid)) {
+                    BOOL isPancake = BXIsPancakeBackGesture(me);
+                    if (BXGlobalChannelBlockedFor(&bid, isPancake)) {
                         finalSt = 5; /* UIGestureRecognizerStateFailed */
                         [me setEnabled:NO];
-                        BXGlobalGateLog(bid, YES, YES, YES);
+                        BXGlobalGateLog(bid, YES, !isPancake, isPancake);
                     } else {
-                        BXGlobalGateLog(bid, NO, YES, YES);
+                        BXGlobalGateLog(bid, NO, !isPancake, isPancake);
                     }
                 } @catch (NSException *e) { /* fall through: never误伤 */ }
             }
@@ -1409,6 +1425,7 @@ static void BXGateThirdPartyGesturesNow(void) {
     BOOL globalOn = BXGlobalSwitchOn();
     BOOL edgeOn = BXEdgeSwitchOn();
     BOOL globalBlocked = BXAppInGlobalBlocked();
+    BOOL panCakeBlocked = BXAppInPanCakeBlocked();
     BOOL edgeBlocked = BXAppInEdgeBlocked();
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
@@ -1472,13 +1489,13 @@ static void BXGateThirdPartyGesturesNow(void) {
     NSMutableSet *seen = [NSMutableSet set];
     for (UIWindow *w in [app windows]) {
         BXGateOneView(w, master, isSys, globalOn, edgeOn,
-                      globalBlocked, edgeBlocked, seen);
+                      globalBlocked, panCakeBlocked, edgeBlocked, seen);
         BXGateOneView([w rootViewController].view, master, isSys,
-                      globalOn, edgeOn, globalBlocked, edgeBlocked, seen);
+                      globalOn, edgeOn, globalBlocked, panCakeBlocked, edgeBlocked, seen);
     }
     UIWindow *key = BXKeyWindow();
     if (key) BXGateOneView(key, master, isSys, globalOn, edgeOn,
-                           globalBlocked, edgeBlocked, seen);
+                           globalBlocked, panCakeBlocked, edgeBlocked, seen);
     /* v96: PHYSICAL removal layer. Method-level hooks (v89/v90/v91) are
      * bypassed by UIKit writing the enabled/state ivars directly, so remove
      * the back gestures from the view hierarchy itself. Block decision covers
@@ -3112,10 +3129,13 @@ static void BXSyncMasterToProviders(void) {
  * We never touch a provider's `enabled` here (that stayed the v76 feedback
  * loop); this is a one-way array mirror of the user's explicit block choices. */
 static void BXMirrorBlocklistsToProviders(void) {
-    /* v80: read the authoritative list LIVE from cfprefsd, not from the
-     * stale NSUserDefaults snapshot (same root cause as BXBlockedSet). */
-    NSArray *ids = [BXBlockedSet(@"GlobalBlockedApps") allObjects];
-    if (!ids.count) return;   /* user never edited the global block list - leave PanCake alone */
+    /* v110: PanCake's native blacklist is now driven by its OWN list
+     * (PanCakeBlockedApps), not GlobalBlockedApps — so blocking our global-back
+     * dylib no longer also kills PanCake. Choicy injection-level deny is the
+     * primary mechanism; this native mirror is the Choicy-absent fallback.
+     * Read LIVE from cfprefsd (v80: not the stale NSUserDefaults snapshot). */
+    NSArray *ids = [BXBlockedSet(@"PanCakeBlockedApps") allObjects];
+    if (!ids.count) return;   /* user never edited the Pancake block list - leave PanCake alone */
     @try {
         CFStringRef cfKey = CFStringCreateWithCString(NULL, "blacklistedApps", kCFStringEncodingUTF8);
         CFStringRef cfDom = CFStringCreateWithCString(NULL, "com.anthopak.pancake", kCFStringEncodingUTF8);
@@ -3177,6 +3197,11 @@ static void BXOnSettingsChanged(CFNotificationCenterRef center, void *observer,
          * and the runtime gate below read the just-changed values. */
         BXRefreshPrefsCache();
         BXMirrorBlocklistsToProviders();   /* v79: native AltList path mirror */
+        /* v110: mirror BOTH blocklists into Choicy so blocked Apps never load
+         * BXEdgeSwipeBack / PanCake dylibs. Defined in BXAppListHook.xm (same
+         * dylib); no-ops outside the Settings process. */
+        extern void BXALSyncChoicyIfSettings(void);
+        BXALSyncChoicyIfSettings();
         BXSyncMasterToProviders();
         /* v66: writing prefs only affects newly launched apps. Disable the
          * recognizers already attached in every running app right now. */
@@ -3797,6 +3822,10 @@ __attribute__((constructor)) static void BXInit(void) {
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
         BXLog(@"v108: BUILD banner bundle=%@ sys=%d blocked=%d - shared plist blocklist",
               bid ?: @"?", BXIsSystemApp(), BXAppInGlobalBlocked());
+        BXLog(@"v110: BUILD banner bundle=%@ sys=%d global=%lu pancake=%lu - split inject guard",
+              bid ?: @"?", BXIsSystemApp(),
+              (unsigned long)[BXBlockedSet(@"GlobalBlockedApps") count],
+              (unsigned long)[BXBlockedSet(@"PanCakeBlockedApps") count]);
         /* v99: 最底层返回探针(caller 已修自指 bug), 只加日志不改行为. */
         BXInstallGestureSourceProbe();
         BXLog(@"init v65.0.0 bundle=%@ sys=%d global=%d edge=%d",

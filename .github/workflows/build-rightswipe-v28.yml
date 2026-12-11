@@ -132,7 +132,7 @@ jobs:
             "v82: killall -9 SpringBoard spawned FIRST" \
             "v82: SBSRelaunchAction RestartRenderServer sent" \
             "v82: killing self (Preferences) for cold start" \
-            "v82: global block wrote PanCake blacklistedApps (%lu apps): %@" \
+            "v110: PanCake block wrote blacklistedApps (%lu apps): %@" \
             "v79: mirrored %lu global-block ids to PanCake blacklistedApps" \
             "v79: respring+export actions rechecked from specifiers" \
             "v79: viewWillAppear recheck installed" \
@@ -146,7 +146,7 @@ jobs:
             "v84: calling FBSystemService exitAndRelaunch:YES" \
             "v84: killed SpringBoard by pid via sysctl+kill" \
             "com.colorblack.bottomx.do-respring" \
-            "v85: associated gate ACTIVE master=%d global=%d edge=%d globalBlk=%d edgeBlk=%d" \
+            "v110: associated gate ACTIVE master=%d global=%d edge=%d pancakeBlk=%d edgeBlk=%d" \
             "dismissCurrentViewController" \
             "v86: native pop gate bid=%@ want=%d globalBlk=%d navs=%ld" \
             "v86: LIVE disabled stock pop in blocked app bid=%@ cls=%@" \
@@ -161,8 +161,13 @@ jobs:
             "v108: BUILD banner bundle=%@ sys=%d blocked=%d" \
             "v108: global block union count=%lu (prefs + shared plist)" \
             "v108: savePrefs per-key + shared plist mirror" \
-            "v109: Choicy inject-guard synced blocked=%lu deny=%@ wrote=%d" \
-            "v109: Choicy sync skipped" \
+            "v110: BUILD banner bundle=%@ sys=%d global=%lu pancake=%lu - split inject guard" \
+            "v110: Choicy inject-guard synced global=%lu pancake=%lu wrote=%d" \
+            "v110: Choicy sync skipped" \
+            "v110: PanCake block wrote blacklistedApps" \
+            "v110: associated gate ACTIVE master=%d global=%d edge=%d pancakeBlk=%d edgeBlk=%d" \
+            "v110: gate third-party=%@ disabled=%d master=%d global=%d edge=%d globalBlk=%d pancakeBlk=%d edgeBlk=%d sys=%d" \
+            "BXKingPanCakeAppListController" \
             "com.opa334.choicyprefs.plist" \
             "com.colorblack.bottomx.plist" \
             "v104: BLOCKED back kind=%@ bid=%@ stack=%d pan=%d" \
@@ -181,8 +186,7 @@ jobs:
             "v96: restored back pan cls=%@" \
             "v96: killed blocked app by bundleid" \
             "v96: sysctl enumerated processes" \
-            "v88: sweep disabled blocked-app pan bid=%@ cls=%@ view=%@" \
-            "v88: sweep restored unblocked pan bid=%@ cls=%@" \
+            "v110: gate third-party=" \
             "v89: setEnabled lock installed" \
             "v89: blocked UIKit re-enable cls=%@ bid=%@" \
             "v90: isEnabled getter lock installed" \
@@ -194,16 +198,16 @@ jobs:
             "v92: sysctl enumerated processes" \
             "v92: killed blocked app by pcomm" \
             "bxShowRespringMenu:" \
-            "v76: gate third-party=" "v76: gate pass master=" \
+            "v110: gate third-party=" "v76: gate pass master=" \
             "v76: provider gate active" \
             "v77: provider prefs synced (one-way) master=" \
             "v67: right-edge block wrote leftPan selectedApplications" \
-            "v82: global block wrote PanCake blacklistedApps (%lu apps): %@" \
+            "v110: PanCake block wrote blacklistedApps (%lu apps): %@" \
             "v67: wrote plist" \
             "com.anthopak.pancake.registerPrefs" \
             "handleNavigationTransition:" \
             "com.anthopak.pancake/ReloadPrefs" "com.25mao.leftPanPrefs/ReloadPrefs" \
-            "GlobalBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
+            "GlobalBlockedApps" "PanCakeBlockedApps" "EdgeBlockedApps" "BackSpeed" "GestureRange" \
             "v65.1: PanCake recognizer disabled" \
             "setPancake_dismissPanGestureRecognizer:" \
             "setPancake_pushBackPoppedVCEdgePanGestureRecognizer:" \
