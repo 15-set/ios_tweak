@@ -392,29 +392,45 @@ static BOOL BXAppBlocked(void) {
     return sBXBlocked;
 }
 
-/* v77: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
+/* v78: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
  * （BXSileoPackageBackFix.dylib），它自己往页面挂手势，不受本文件管。
  * 只挡 Tweak.xm 这条路的话，把 Sileo 加进黑名单它照样会返回，所以在这里给
  * 那个类的 gestureRecognizerShouldBegin: 加一道闸：黑名单命中直接 NO，
- * 取消屏蔽后转调原实现。类不在就什么都不做，非 Sileo 环境零影响。 */
-static IMP sBXSileoShouldBeginOrig = NULL;
-static BOOL sBXSileoFixGated = NO;
+ * 取消屏蔽后转调原实现。类不在就什么都不做，非 Sileo 环境零影响。
+ *
+ * v78 修正两点（现场日志证实「屏蔽了还是能返回」）：
+ *   1. 那份 dylib 里有两个手势代理类，BXEdgePanV3Delegate 之前漏拦了，
+ *      它同样是横向返回的实现者——现在两个类一起加闸。
+ *   2. 本文件先加载、那份 dylib 后加载， ctor 时它的类还不存在，闸等于没装。
+ *      所以未装成功时允许重试（创建自己代理类时、扫窗口时各补一次，
+ *      装成功就永久停止；没有定时器，不额外耗电）。 */
+static BOOL sBXSileoShouldBeginGate(id me, SEL sel, UIGestureRecognizer *g, IMP orig) {
+    if (BXAppBlocked()) return NO;
+    if (orig) return ((BOOL (*)(id, SEL, id))orig)(me, sel, g);
+    return YES;
+}
+
+static int BXGateOneSileoClass(const char *name) {
+    Class cls = objc_getClass(name);
+    if (!cls) return 0;
+    SEL sel = @selector(gestureRecognizerShouldBegin:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return 0;
+    IMP orig = method_getImplementation(m);
+    IMP gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
+        return sBXSileoShouldBeginGate(me, sel, g, orig);
+    });
+    method_setImplementation(m, gate);
+    return 1;
+}
 
 static void BXGateSileoFix(void) {
     if (sBXSileoFixGated) return;
-    Class cls = objc_getClass("BXSileoPackageBackDelegate");
-    if (!cls) return;
-    SEL sel = @selector(gestureRecognizerShouldBegin:);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return;
-    sBXSileoShouldBeginOrig = method_getImplementation(m);
-    IMP gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
-        if (BXAppBlocked()) return NO;
-        return ((BOOL (*)(id, SEL, id))sBXSileoShouldBeginOrig)(me, sel, g);
-    });
-    method_setImplementation(m, gate);
+    int n = BXGateOneSileoClass("BXSileoPackageBackDelegate") +
+            BXGateOneSileoClass("BXEdgePanV3Delegate");
+    if (n == 0) return;
     sBXSileoFixGated = YES;
-    BXLog(@"v78: sileo fix gate installed blocked=%d", sBXBlocked);
+    BXLog(@"v78: sileo fix gate installed gated=%d blocked=%d", n, sBXBlocked);
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
@@ -1819,7 +1835,8 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
-    /* v77: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
+    /* v78: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。
+     * 那份 dylib 比我们后加载，所以这里每次扫窗口都补一次闸（装成即永久停止）。 */
     BXGateSileoFix();
     if (BXAppBlocked()) return;
     UIApplication *app = [UIApplication sharedApplication];
@@ -1882,6 +1899,16 @@ __attribute__((constructor)) static void BXInit(void) {
                     BXALInstallAppListHook();
                 });
             }
+        }
+
+        /* v78: 那份独立 dylib 的类在本 dylib 之后才注册，ctor 这次可能扑空。
+         * 补两次一次性延迟重试（dispatch_after，不留定时器，不影响耗电）。 */
+        for (NSNumber *d in @[@0.6, @2.5]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                           (int64_t)([d doubleValue] * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (!sBXSileoFixGated) BXGateSileoFix();
+            });
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
