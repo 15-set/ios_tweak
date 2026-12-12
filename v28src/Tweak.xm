@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <mach-o/dyld.h>
+#include <notify.h>
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -405,8 +406,23 @@ static NSString *BXSelfBundle(void) {
     return [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
 }
 
+/* iOS 的 SDK 头里不声明 Distributed 通知中心（只在 macOS 上有），但 CoreFoundation
+ * 里这个符号是存在的，所以按指针取，取不到就整条广播通道自动不启用，退回 Darwin
+ * 通知 + 重读偏好那条路。这样既不会编译失败，也不会链接失败。 */
+typedef CFNotificationCenterRef (*BXDistCenterFn)(void);
+
+static CFNotificationCenterRef BXBLDistributedCenter(void) {
+    static BXDistCenterFn fn = NULL;
+    static BOOL searched = NO;
+    if (!searched) {
+        searched = YES;
+        fn = (BXDistCenterFn)dlsym(RTLD_DEFAULT, "CFNotificationCenterGetDistributedCenter");
+    }
+    return fn ? fn() : NULL;
+}
+
 static void BXBLPost(NSString *name, NSDictionary *payload) {
-    CFNotificationCenterRef d = CFNotificationCenterGetDistributedCenter();
+    CFNotificationCenterRef d = BXBLDistributedCenter();
     if (!d) return;
     CFNotificationCenterPostNotification(d, (__bridge CFStringRef)name, NULL,
                                          (__bridge CFDictionaryRef)(payload ?: @{}), true);
@@ -452,26 +468,21 @@ static void BXBLDistRecv(CFNotificationCenterRef center, void *observer, CFStrin
     }
 }
 
-static void BXBLChangedRecv(CFNotificationCenterRef center, void *observer, CFStringRef name,
-                            const void *object, CFDictionaryRef userInfo, CFOptionFlags flags) {
-    if (sBXDistIsSB) BXBLBroadcast();
-}
+static void BXBLNotifyWatch(void);
 
 static void BXBLDistBoot(BOOL isSB) {
     if (sBXDistBooted) return;
     sBXDistBooted = YES;
     sBXDistIsSB = isSB;
-    CFNotificationCenterRef d = CFNotificationCenterGetDistributedCenter();
-    if (!d) return;
-    CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLSet,
-                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLReq,
-                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterRef d = BXBLDistributedCenter();
+    if (d) {
+        CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLSet,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLReq,
+                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+    BXBLNotifyWatch();
     if (isSB) {
-        CFNotificationCenterRef dar = CFNotificationCenterGetDarwinNotifyCenter();
-        CFNotificationCenterAddObserver(dar, NULL, &BXBLChangedRecv,
-                                        (__bridge CFStringRef)kBXBLChanged, NULL,
-                                        CFNotificationSuspensionBehaviorDeliverImmediately);
         BXBLBroadcast();
     } else {
         BXLoadBlockPrefs();
@@ -524,6 +535,32 @@ static BOOL BXAppBlocked(void) {
         sBXBlockReadAt = now;
     }
     return sBXBlocked;
+}
+
+/* v82: 设置里改完黑名单，面板会 post 一条 Darwin 通知（小白条原版也是这么做的）。
+ * 每个进程监听一次：SpringBoard 收到就重读偏好并广播，App 收到就作废缓存重新判定。
+ * 纯事件驱动，不留定时器。 */
+static int sBXBLNotifyToken = 0;
+
+static void BXBLNotifyWatch(void) {
+    if (sBXBLNotifyToken) return;
+    int rc = notify_register_dispatch(kBXBLChanged.UTF8String, &sBXBLNotifyToken,
+                             dispatch_get_main_queue(), ^(int token, void *ctx, void *unused) {
+        sBXBlockReadAt = 0;
+        sBXDistAskAt = 0;
+        if (sBXDistIsSB) {
+            BXBLBroadcast();
+        } else {
+            BXLoadBlockPrefs();
+            if (!sBXBlackN && !sBXWhiteN) BXBLAsk();
+        }
+        BXLog(@"v82: settings changed notify, re-evaluated blocked=%d black=%lu src=%ld",
+              BXAppBlocked(), (unsigned long)sBXBlackN, (long)sBXBlackSrc);
+    });
+    if (rc != NOTIFY_STATUS_OK) {
+        sBXBLNotifyToken = 0;
+        BXLog(@"v82: notify watch failed rc=%d", rc);
+    }
 }
 
 /* v78: Sileo 页面上的横向返回其实来自包里另一份独立 dylib

@@ -494,13 +494,14 @@ static NSArray *BXBLInstalledApps(void) {
 
     [specs addObject:[self group:nil
         footer:[NSString stringWithFormat:
-            @"当前黑名单 %lu 个、白名单 %lu 个，本机共列出 %lu 个 App"
+            @"当前黑名单 %lu 个、白名单 %lu 个，按当前名单实际处于屏蔽状态的 App %lu 个，"
+            @"本机共列出 %lu 个 App"
             @"（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu）。这一行由黑名单页面现场生成，"
             @"看到它说明页面就是新版；改完开关不用重启，1 秒内生效。",
             (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count,
-            (unsigned long)apps.count, (unsigned long)sBXBLCountLS,
-            (unsigned long)sBXBLCountSys, (unsigned long)sBXBLCountURL,
-            (unsigned long)sBXBLCountScan]]];
+            (unsigned long)blockedCount, (unsigned long)apps.count,
+            (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
+            (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan]]];
 
     BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu black=%lu white=%lu expand=%d",
              (unsigned long)third.count, (unsigned long)system.count,
