@@ -371,7 +371,7 @@ static NSArray *BXBLInstalledApps(void) {
         footer:[NSString stringWithFormat:
             @"开关打开＝把这个 App 加入黑名单，它里面本插件的全部功能（边缘返回、全局返回、原生返回、返回动画）"
             @"立刻停用；关掉恢复。不用重启 App，切回去就生效。黑名单存的是 Bundle ID，"
-            @"重签名版和正版 ID 不一样，按你实际装的那一行来关。页面构建 %@。", kBXBLBuild)]];
+            @"重签名版和正版 ID 不一样，按你实际装的那一行来关。页面构建 %@。", kBXBLBuild]]];
 
     PSSpecifier *refresh = [PSSpecifier preferenceSpecifierNamed:@"↻ 刷新列表"
                                                          target:self
