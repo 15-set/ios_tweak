@@ -204,8 +204,8 @@ static BOOL BXDebugLog(void) {
 }
 
 /* v70: 用户可调滑条，默认 1.0 完全复现 v64 手感。
- *   BackSpeed    -> 滑动触发速度门限（220 pt/s × 系数）
- *   GestureRange -> 需要滑动的距离门限（52 / 36 pt × 系数）
+ *   BackSpeed    -> 滑动触发速度：调低=轻扫即触发，调高=必须滑得够快
+ *   GestureRange -> 需要滑动的距离：调低=小幅即触发，调高=要滑得更长
  * 只在有手势时读取，事件驱动：没有定时器、没有轮询、没有常驻线程，
  * App 空闲时零开销；并且最多每秒读一次。 */
 static double BXPrefDouble(NSString *key, double fallback) {
@@ -1422,25 +1422,36 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
     /* v70: 两个滑条各管一件事，默认 1.0 完全复现 v64 的 52 / 36 / 220。
-     * 返回范围只缩放滑动距离门限，返回速度只缩放速度门限。 */
+     * 返回范围只缩放滑动距离门限；返回速度只管速度门限：
+     *   speed < 1 → 速度捷径门槛降到 220×speed，并且 Changed 阶段也认这条捷径（轻扫即返回）
+     *   speed = 1 → 与 v64 逐条一致
+     *   speed > 1 → 任何路径都要求滑动速度 ≥ 220×2×(speed-1)（最大 880 pt/s，必须快速滑动） */
     BXEnsureSliderPrefs();
     CGFloat trigDist = kBXTriggerDistance * sBXRangeScale;
     CGFloat changedDist = kBXChangedTriggerDist * sBXRangeScale;
     CGFloat velGate = kBXVelocityGate * sBXSpeedScale;
+    CGFloat strictGate = kBXVelocityGate * 2.0 * (sBXSpeedScale - 1.0);
+    BOOL speedLoose = (sBXSpeedScale < 0.995);
+    BOOL speedStrict = (sBXSpeedScale > 1.005);
 
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
     BOOL dirOK = isGlobal ? (d.x >= trigDist * 0.55)
                           : (d.x <= -trigDist * 0.55);
+    BOOL fastEnough = isGlobal ? (sv.x >= velGate) : (v.x <= -velGate);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
          * Still requires horizontal dominance (checked below), so scrolling a
          * list cannot fire this. */
-        enough = dirOK && (fabs(d.x) >= changedDist);
+        enough = dirOK && (fabs(d.x) >= changedDist || (speedLoose && fastEnough));
     } else {
-        BOOL fastEnough = isGlobal ? (sv.x >= velGate) : (v.x <= -velGate);
         enough = dirOK && (fabs(d.x) >= trigDist || fastEnough);
+    }
+    /* 调高返回速度后，速度不够就完全不触发（滑得再长也不行）。 */
+    if (enough && speedStrict) {
+        BOOL fastEnoughStrict = isGlobal ? (sv.x >= strictGate) : (v.x <= -strictGate);
+        if (!fastEnoughStrict) enough = NO;
     }
 
     if (!isGlobal && startValue) {
