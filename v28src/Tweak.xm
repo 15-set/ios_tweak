@@ -203,8 +203,43 @@ static BOOL BXDebugLog(void) {
     return BXPrefBool(@"DebugLog", NO);
 }
 
+/* v70: user-tunable sliders. Keep the exact v42/v64 default feel:
+ * speed 1.0 -> 0.08s fade; range 1.0 -> 52px / 36px gates. Read live from
+ * cfprefsd on each gesture (cheap, event driven, no timer/poll/daemon). */
+static double BXPrefDouble(NSString *key, double fallback) {
+    if (!key.length) return fallback;
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    double d = fallback;
+    if (cfKey && cfDomain) {
+        CFPropertyListRef v = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID())
+            CFNumberGetValue((CFNumberRef)v, kCFNumberDoubleType, &d);
+        if (v) CFRelease(v);
+    }
+    if (cfKey) CFRelease(cfKey);
+    if (cfDomain) CFRelease(cfDomain);
+    return d;
+}
+
+static double BXSpeedValue(void) {
+    double s = BXPrefDouble(@"BackSpeed", 1.0);
+    if (s < 0.3) s = 0.3;
+    if (s > 3.0) s = 3.0;
+    return s;
+}
+
+static double BXRangeScale(void) {
+    double s = BXPrefDouble(@"GestureRange", 1.0);
+    if (s < 0.5) s = 0.5;
+    if (s > 2.0) s = 2.0;
+    return s;
+}
+
+/* The master "启用 全局返回" switch was removed from the panel (v70). The
+ * tweak is now always on; the two gesture sub-switches still work as before. */
 static BOOL BXMasterEnabled(void) {
-    return BXPrefBool(@"MasterEnabled", NO);
+    return YES;
 }
 
 static BOOL BXEdgeEnabled(void) {
@@ -309,7 +344,7 @@ static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = kBXPopDuration;
+    tr.duration = kBXPopDuration * BXSpeedValue();
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
@@ -579,50 +614,6 @@ static BOOL BXIsBilibiliApp(void) {
     return yes;
 }
 
-/ * v69 - ROOT CAUSE of v67/v68 never taking effect: the old skip was gated by
- * an exact bundle-id match. Field log 40 proved the running app never hit that
- * branch (v68 log 0 times, yield still firing on the package cell). That bundle
- * id came from a wrong reading of an older log, where an "init ... bundle=" line
- * and the cell yield were TWO DIFFERENT processes in one merged file - so the
- * id gate was simply wrong and locked the fix out.
- *
- * v69 removes the bundle-id gate entirely. A pan whose recognizer sits inside
- * a table/collection cell (the cell itself or any subview within 8 levels) is
- * a cell drag, never a navigation back. Skipping it in the yield scan is safe
- * app-wide: a real nav/interactivePop back pan lives on the nav view, not in a
- * cell, so it keeps its exact v64 yield behaviour. Messages / Bilibili / photo
- * viewer already return before this point, untouched. Thresholds and gesture
- * logic stay byte-for-byte v64. */
-static BOOL BXViewInsideCell(UIView *v) {
-    UIView *cur = v;
-    int d = 0;
-    while (cur && d++ < 8) {
-        NSString *cls = NSStringFromClass([cur class]) ?: @"";
-        if ([cls hasSuffix:@"CollectionViewCell"] ||
-            [cls hasSuffix:@"TableViewCell"] ||
-            [cur isKindOfClass:[UICollectionViewCell class]] ||
-            [cur isKindOfClass:[UITableViewCell class]]) return YES;
-        cur = [cur superview];
-    }
-    return NO;
-}
-
-static BOOL BXIsCellDragPan(UIGestureRecognizer *g, UIView *v) {
-    (void)g;
-    return BXViewInsideCell(v);
-}
-
-/* v69 - one-shot diagnostic: print the real bundle id of whatever process is
- * being scanned, so the next exported log tells us the exact id directly. */
-static BOOL BXLogProbeBidOnce(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        BXLog(@"v69: app-native-back probe bid=%@",
-              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
-    });
-    return YES;
-}
-
 /* v58 - only the LEAF VC decides whether the finger is on the comment/intro
  * sheet. Never walk the parent chain: the video page STPlayerController has
  * STListVC as an ancestor, so parent matching would kill video-page back
@@ -792,8 +783,6 @@ static void BXFilesSwizzleNav(void) {
 static CFAbsoluteTime sAppNativePanAt = 0;
 
 static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view) {
-    BXLogProbeBidOnce();   /* v69: log the real bid once per process */
-
     /* v20/v27: in Messages the cell's rightward swipe is "pin/edit", not a
      * back. Never mistake it for an app-native back or we yield and lose the
      * swipe entirely. Our back wins there instead (see delegate below).
@@ -821,17 +810,6 @@ static BOOL BXAppNativeBackPanActive(UIPanGestureRecognizer *ours, UIView *view)
             if (g == ours) continue;
             if (objc_getAssociatedObject(g, &kBXPanKey)) continue;   /* one of ours on the window */
             if (![g isKindOfClass:[UIPanGestureRecognizer class]]) continue;
-            /* v69: any pan inside a cell (cell itself or a subview such as a
-             * text label) is a cell drag, not a back. Skip it so back returns
-             * whether the finger lands on text or on empty space. No bid gate
-             * (v67/v68's exact bundle-id gate was wrong and locked the fix out).
-             * A real nav/interactivePop back pan is not inside a cell and keeps
-             * its exact v64 yield behaviour. */
-            if (BXIsCellDragPan(g, v)) {
-                BXLog(@"v69: cell-inner pan - not a back, skip yield on %@",
-                      NSStringFromClass([v class]));
-                continue;
-            }
             /* v39: skip ONLY the real stock interactivePopGestureRecognizer.
              * Previously BXIsSystemBackGesture() also skipped an app's own
              * UIScreenEdgePanGestureRecognizer (Bilibili player). Now that
@@ -1414,19 +1392,27 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     /* Direction must be horizontal. On Changed use only the strict distance
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
+    /* v70: gesture-range slider scales every distance gate together, so a
+     * small/large range is immediately felt. Defaults (scale 1.0) reproduce
+     * the exact v64 thresholds: 52 / 36 / 220. */
+    CGFloat rangeScale = BXRangeScale();
+    CGFloat trigDist = kBXTriggerDistance * rangeScale;
+    CGFloat changedDist = kBXChangedTriggerDist * rangeScale;
+    CGFloat velGate = kBXVelocityGate * rangeScale;
+
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
-    BOOL dirOK = isGlobal ? (d.x >= kBXTriggerDistance * 0.55)
-                          : (d.x <= -kBXTriggerDistance * 0.55);
+    BOOL dirOK = isGlobal ? (d.x >= trigDist * 0.55)
+                          : (d.x <= -trigDist * 0.55);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
          * Still requires horizontal dominance (checked below), so scrolling a
          * list cannot fire this. */
-        enough = dirOK && (fabs(d.x) >= kBXChangedTriggerDist);
+        enough = dirOK && (fabs(d.x) >= changedDist);
     } else {
-        BOOL fastEnough = isGlobal ? (sv.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
-        enough = dirOK && (fabs(d.x) >= kBXTriggerDistance || fastEnough);
+        BOOL fastEnough = isGlobal ? (sv.x >= velGate) : (v.x <= -velGate);
+        enough = dirOK && (fabs(d.x) >= trigDist || fastEnough);
     }
 
     if (!isGlobal && startValue) {
