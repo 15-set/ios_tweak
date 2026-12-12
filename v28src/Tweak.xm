@@ -251,7 +251,7 @@ static CFAbsoluteTime sBXSliderReadAt = 0;
 static void BXReloadSliderPrefs(void) {
     double speed = BXPrefDouble(@"BackSpeed", 1.0);
     double range = BXPrefDouble(@"GestureRange", 1.0);
-    if (speed < 0.3) speed = 0.3;
+    if (speed < 0.1) speed = 0.1;
     if (speed > 3.0) speed = 3.0;
     if (range < 0.5) range = 0.5;
     if (range > 4.0) range = 4.0;
@@ -375,6 +375,7 @@ static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype
     tr.type = type;
     tr.subtype = subtype;
     tr.duration = kBXPopDuration / sBXAnimScale;
+    BXLog(@"v72: back anim duration=%.3f animScale=%.2f", tr.duration, sBXAnimScale);
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
