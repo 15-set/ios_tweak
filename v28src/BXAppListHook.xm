@@ -96,27 +96,119 @@ static NSArray *BXALReadIDs(NSString *key) {
     return out;
 }
 
-static void BXALToggleBundle(id ctrl, NSString *bid) {
-    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (bid.length == 0) return;
-    NSString *key = BXALKeyForController(ctrl);
-    NSMutableArray *ids = [BXALReadIDs(key) mutableCopy];
-    if ([ids containsObject:bid]) {
-        [ids removeObject:bid];
-        BXALLog([NSString stringWithFormat:@"remove %@ from %@", bid, key]);
-    } else {
-        [ids addObject:bid];
-        BXALLog([NSString stringWithFormat:@"add %@ to %@", bid, key]);
-    }
+/* v75: 和 Tweak.xm 里 BXBundleLooksSystem / BXComputeBlocked 完全一致的判定，
+ * 页面显示的状态就是手势真正生效的状态：
+ *   UserWhitelist 有 -> 放行；UserBlocklist 有 -> 屏蔽；都没有 -> 系统 App 屏蔽。
+ * 「插件自带默认配置屏蔽所有系统 App」就是这个默认分支，不依赖预置 plist。 */
+static BOOL BXALIsSystemBundle(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
+    return [bid hasPrefix:@"com.apple."];
+}
+
+static BOOL BXALBlocked(NSString *bid, NSArray *black, NSArray *white) {
+    if ([white containsObject:bid]) return NO;
+    if ([black containsObject:bid]) return YES;
+    return BXALIsSystemBundle(bid);
+}
+
+/* 写入显式状态：屏蔽进 UserBlocklist，放行进 UserWhitelist，另一个里同时清掉，
+ * 避免同一条 bundle id 两边都在导致状态说不清。 */
+static void BXALSetBlocked(id ctrl, NSString *bid, BOOL blocked) {
     NSMutableDictionary *d = BXALPrefs();
-    d[key] = [NSSet setWithArray:ids];
+    NSMutableArray *black = [BXALReadIDs(@"UserBlocklist") mutableCopy];
+    NSMutableArray *white = [BXALReadIDs(@"UserWhitelist") mutableCopy];
+    if (blocked) {
+        if (![black containsObject:bid]) [black addObject:bid];
+        [white removeObject:bid];
+    } else {
+        if (![white containsObject:bid]) [white addObject:bid];
+        [black removeObject:bid];
+    }
+    /* 存数组而不是 NSSet：数组是标准 plist 类型，写进偏好域最稳；读取端
+     * （Tweak.xm 的 BXPrefArray 和上面的 BXALReadIDs）数组/集合都认。 */
+    d[@"UserBlocklist"] = [black copy];
+    d[@"UserWhitelist"] = [white copy];
     BXALSavePrefs(d);
     [ctrl performSelector:@selector(reloadSpecifiers)];
 }
 
-/* ---------- installed applications (Path A data source) ---------- */
+static void BXALToggleBundle(id ctrl, NSString *bid) {
+    bid = [bid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (bid.length == 0) return;
+    NSArray *black = BXALReadIDs(@"UserBlocklist");
+    NSArray *white = BXALReadIDs(@"UserWhitelist");
+    BOOL now = BXALBlocked(bid, black, white);
+    BXALLog([NSString stringWithFormat:@"toggle %@ blocked=%d -> %d", bid, now, !now]);
+    BXALSetBlocked(ctrl, bid, !now);
+}
+
+/* ---------- installed applications (Path A data source) ----------
+ * v75: 列出机器上所有「有 bundle」的 App——系统 App、越狱装的、ipa 侧载的
+ * （Sideloadly / AltStore / TrollStore）都要出现，不再过滤 com.apple.*。
+ * 三个来源合并去重：
+ *   1. -allApplications：桌面有图标的用户 App（含侧载）
+ *   2. -systemApplications：系统 App 的 bundle id 列表。这一批里很多在
+ *      allApplications 中不出现（设置、备忘录一类），只有它才能列全
+ *   3. 直接扫 bundle 目录：LaunchServices 没登记、磁盘上却存在的 bundle
+ * 沙箱里读不到目录就跳过，不影响前两个来源。目录扫描按进程缓存一次，避免
+ * 搜索逐字重建列表时反复扫盘。 */
+static void BXALAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
+    if (!byId[bid]) byId[bid] = name;
+}
+
+static void BXALAddFromPaths(NSMutableDictionary *byId, NSFileManager *fm, NSString *root) {
+    NSArray *first = [fm contentsOfDirectoryAtPath:root error:NULL];
+    for (NSString *name in first) {
+        NSString *p = [root stringByAppendingPathComponent:name];
+        NSMutableArray *apps = [NSMutableArray array];
+        if ([[name pathExtension] isEqualToString:@"app"]) {
+            [apps addObject:p];
+        } else {
+            NSArray *second = [fm contentsOfDirectoryAtPath:p error:NULL];
+            for (NSString *n2 in second) {
+                if ([[n2 pathExtension] isEqualToString:@"app"]) {
+                    [apps addObject:[p stringByAppendingPathComponent:n2]];
+                }
+            }
+        }
+        for (NSString *dir in apps) {
+            @try {
+                NSDictionary *info = [NSDictionary
+                    dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:@"Info.plist"]];
+                if (![info isKindOfClass:[NSDictionary class]]) continue;
+                NSString *bid = info[@"CFBundleIdentifier"];
+                NSString *disp = info[@"CFBundleDisplayName"];
+                if (![disp isKindOfClass:[NSString class]] || disp.length == 0)
+                    disp = info[@"CFBundleName"];
+                BXALAddApp(byId, bid, disp);
+            } @catch (NSException *e) { /* 这个 bundle 跳过 */ }
+        }
+    }
+}
+
+static NSDictionary *BXALBundleDirScan(void) {
+    static NSDictionary *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary *found = [NSMutableDictionary dictionary];
+        @try {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            for (NSString *root in @[@"/Applications", @"/var/jb/Applications",
+                                     @"/var/containers/Bundle/Application"]) {
+                BXALAddFromPaths(found, fm, root);
+            }
+        } @catch (NSException *e) { /* 沙箱读不到，正常 */ }
+        cached = found;
+        BXALLog([NSString stringWithFormat:@"bundle dir scan -> %lu", (unsigned long)found.count]);
+    });
+    return cached;
+}
+
 static NSArray *BXALInstalledApps(void) {
     NSMutableArray *out = [NSMutableArray array];
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary];
     @try {
         Class wsClass = objc_getClass("LSApplicationWorkspace");
         id ws = [wsClass performSelector:@selector(defaultWorkspace)];
@@ -125,19 +217,44 @@ static NSArray *BXALInstalledApps(void) {
             @try {
                 NSString *bid = [app performSelector:@selector(bundleIdentifier)];
                 if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-                /* The stock page never listed system apps; keep that behaviour. */
-                if ([bid hasPrefix:@"com.apple."]) continue;
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
                 @catch (NSException *e) { /* ignore */ }
-                if (![name isKindOfClass:[NSString class]] || [(NSString *)name length] == 0)
-                    name = bid;
-                [out addObject:@{ @"id": bid, @"name": name }];
+                BXALAddApp(byId, bid, name);
             } @catch (NSException *e) { /* ignore this app */ }
+        }
+
+        /* 系统 App：workspace 只给 bundle id 字符串，名字再从 proxy 取 */
+        Class proxyClass = objc_getClass("LSApplicationProxy");
+        SEL sysSel = @selector(systemApplications);
+        if ([ws respondsToSelector:sysSel]) {
+            @try {
+                NSArray *sysList = [ws performSelector:sysSel];
+                for (NSString *bid in sysList) {
+                    if (![bid isKindOfClass:[NSString class]]) continue;
+                    NSString *name = nil;
+                    @try {
+                        SEL proxySel = @selector(applicationProxyForIdentifier:);
+                        if ([proxyClass respondsToSelector:proxySel]) {
+                            id proxy = [proxyClass performSelector:proxySel withObject:bid];
+                            name = [proxy performSelector:@selector(localizedName)];
+                        }
+                    } @catch (NSException *e) { /* ignore */ }
+                    BXALAddApp(byId, bid, name);
+                }
+            } @catch (NSException *e) { /* ignore */ }
         }
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"enumerate error %@", [e reason] ?: @"?"]);
     }
+
+    NSDictionary *scanned = BXALBundleDirScan();
+    for (NSString *bid in scanned) {
+        BXALAddApp(byId, bid, scanned[bid]);
+    }
+    BXALLog([NSString stringWithFormat:@"apps total=%lu", (unsigned long)byId.count]);
+
+    for (NSString *bid in byId) [out addObject:@{ @"id": bid, @"name": byId[bid] }];
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
@@ -161,19 +278,37 @@ static NSArray *BXALInstalledApps(void) {
 @end
 
 /* ---------- specifier builder ---------- */
+static PSSpecifier *BXALGroup(NSString *label, NSString *footer) {
+    PSSpecifier *g = [PSSpecifier groupSpecifierWithName:label];
+    if (footer) [g setProperty:footer forKey:@"footerText"];
+    return g;
+}
+
+static PSSpecifier *BXALAppRow(id ctrl, NSString *name, NSString *bid, BOOL blocked) {
+    NSString *label = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",
+                       blocked ? @"\u2713 已屏蔽" : @"启用中", name, bid];
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+                                                     target:ctrl
+                                                        set:NULL
+                                                        get:NULL
+                                                     detail:nil
+                                                       cell:PSButtonCell
+                                                       edit:nil];
+    [row setProperty:@"bxToggleApp:" forKey:@"action"];
+    [row setProperty:bid forKey:@"bxBundleId"];
+    return row;
+}
+
 static NSArray *BXALBuildSpecs(id ctrl) {
     NSString *key = BXALKeyForController(ctrl);
     NSString *query = objc_getAssociatedObject(ctrl, &kBXALQueryKey) ?: @"";
     NSString *q = [query lowercaseString];
-    NSArray *ids = BXALReadIDs(key);
+    NSArray *black = BXALReadIDs(@"UserBlocklist");
+    NSArray *white = BXALReadIDs(@"UserWhitelist");
     NSArray *apps = BXALInstalledApps();
 
-    NSMutableArray *specs = [NSMutableArray array];
-    PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（点选加入 / 再点移除）"];
-    [group setProperty:@"在上方搜索栏输入 App 名称或 Bundle ID；点按条目加入或移出名单。"
-               forKey:@"footerText"];
-    [specs addObject:group];
-
+    NSMutableArray *third = [NSMutableArray array];
+    NSMutableArray *system = [NSMutableArray array];
     NSUInteger shown = 0;
     for (NSDictionary *app in apps) {
         NSString *bid = app[@"id"];
@@ -183,20 +318,30 @@ static NSArray *BXALBuildSpecs(id ctrl) {
             ![[bid lowercaseString] containsString:q]) {
             continue;
         }
-        BOOL on = [ids containsObject:bid];
-        NSString *label = [NSString stringWithFormat:@"%@%@  ·  %@",
-                           on ? @"\u2713 " : @"", name, bid];
-        PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
-                                                         target:ctrl
-                                                            set:NULL
-                                                            get:NULL
-                                                         detail:nil
-                                                           cell:PSButtonCell
-                                                           edit:nil];
-        [row setProperty:@"bxToggleApp:" forKey:@"action"];
-        [row setProperty:bid forKey:@"bxBundleId"];
-        [specs addObject:row];
+        BOOL blocked = BXALBlocked(bid, black, white);
+        [(BXALIsSystemBundle(bid) ? system : third)
+            addObject:BXALAppRow(ctrl, name, bid, blocked)];
         shown++;
+    }
+
+    NSMutableArray *specs = [NSMutableArray array];
+    if (third.count > 0) {
+        [specs addObject:BXALGroup(
+            [NSString stringWithFormat:@"第三方 App（默认启用）· %lu 个",
+             (unsigned long)third.count],
+            @"点一下条目就是把它加进黑名单：该 App 内本插件的全部功能立刻停用（边缘返回、全局返回、原生返回、动画全都不生效）；再点一下恢复。条目开头带 ✓ 表示当前已屏蔽。改动不用重启 App，切回去就生效。")];
+        [specs addObjectsFromArray:third];
+    }
+    if (system.count > 0) {
+        [specs addObject:BXALGroup(
+            [NSString stringWithFormat:@"系统 App（默认已屏蔽）· %lu 个",
+             (unsigned long)system.count],
+            @"插件自带默认配置：所有系统 App（com.apple.）一开始就在黑名单里，也就是在设置、备忘录、文件这类系统页面里滑动不返回。想让某个系统 App 也能用，点掉它前面的 ✓。")];
+        [specs addObjectsFromArray:system];
+    }
+    if (specs.count == 0) {
+        [specs addObject:BXALGroup(@"没有匹配的 App",
+            @"在上方搜索栏输入 App 名称或 Bundle ID 的一部分即可筛选。")];
     }
 
     BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu",

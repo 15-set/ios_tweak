@@ -265,10 +265,102 @@ static void BXEnsureSliderPrefs(void) {
     if (sBXSliderReadAt == 0 || (now - sBXSliderReadAt) > 1.0) BXReloadSliderPrefs();
 }
 
+/* 读取一个字符串数组型偏好（UserBlocklist / UserWhitelist 在 plist 里就是数组）。
+ * 读取路径与 BXPrefBool / BXPrefDouble 完全一致：先 cfprefsd 域，读不到再退回
+ * 共享 plist 文件——沙箱 App 有时拿不到别的 App 的域。 */
+static NSArray *BXPrefArray(NSString *key) {
+    if (!key.length) return nil;
+    NSMutableArray *out = [NSMutableArray array];
+
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    if (cfKey && cfDomain) {
+        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (value) {
+            if (CFGetTypeID(value) == CFArrayGetTypeID()) {
+                CFIndex n = CFArrayGetCount((CFArrayRef)value);
+                for (CFIndex i = 0; i < n; i++) {
+                    CFTypeRef item = CFArrayGetValueAtIndex((CFArrayRef)value, i);
+                    if (item && CFGetTypeID(item) == CFStringGetTypeID()) {
+                        [out addObject:(__bridge NSString *)item];
+                    }
+                }
+            }
+            CFRelease(value);
+        }
+    }
+    if (cfKey) CFRelease(cfKey);
+    if (cfDomain) CFRelease(cfDomain);
+    if (out.count) return out;
+
+    for (NSString *path in @[
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (!dict) continue;
+        id raw = dict[key];
+        if ([raw isKindOfClass:[NSArray class]]) {
+            for (id item in (NSArray *)raw) {
+                if ([item isKindOfClass:[NSString class]]) [out addObject:item];
+            }
+        } else if ([raw isKindOfClass:[NSSet class]]) {
+            for (id item in (NSSet *)raw) {
+                if ([item isKindOfClass:[NSString class]]) [out addObject:item];
+            }
+        }
+        break;
+    }
+    return out;
+}
+
+/* ---------------- v75: 黑名单（按 App 停用整个插件） ----------------
+ *
+ * 判定优先级（与设置面板「黑名单」页面写入的键一致）：
+ *   1. bid 在 UserWhitelist 里  -> 放行（用户手动恢复过的 App）
+ *   2. bid 在 UserBlocklist 里  -> 屏蔽
+ *   3. 都没写                    -> 默认：系统 App 屏蔽，其它 App 放行
+ * 第 3 条就是「安装自带默认配置：系统 App 默认不生效」——用代码默认值实现，
+ * 不预置 plist，所以升级、重装、用户清缓存后默认值依然在，也不会覆盖用户改动。
+ *
+ * 只在手势回调 / 装识别器的瞬间读取，结果缓存 1 秒；没有定时器、没有轮询、
+ * 没有常驻线程，被屏蔽的 App 里连识别器都不会挂上去，后台零开销。 */
+static BOOL BXBundleLooksSystem(NSString *bid) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
+    return [bid hasPrefix:@"com.apple."];
+}
+
+static BOOL BXComputeBlocked(void) {
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    if (bid.length && [BXPrefArray(@"UserWhitelist") containsObject:bid]) return NO;
+    if (bid.length && [BXPrefArray(@"UserBlocklist") containsObject:bid]) return YES;
+    return BXBundleLooksSystem(bid);
+}
+
+static BOOL sBXBlocked = NO;
+static CFAbsoluteTime sBXBlockReadAt = 0;
+
+static BOOL BXAppBlocked(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sBXBlockReadAt == 0 || (now - sBXBlockReadAt) > 1.0) {
+        BOOL blocked = BXComputeBlocked();
+        if (blocked != sBXBlocked) {
+            BXLog(@"v75: blacklist state changed blocked=%d bundle=%@",
+                  blocked, [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+        }
+        sBXBlocked = blocked;
+        sBXBlockReadAt = now;
+    }
+    return sBXBlocked;
+}
+
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
- * tweak is now always on; the two gesture sub-switches still work as before. */
+ * tweak is now always on; the two gesture sub-switches still work as before.
+ * v75: "always on" now means "on outside the blacklist". */
 static BOOL BXMasterEnabled(void) {
-    return YES;
+    return !BXAppBlocked();
 }
 
 static BOOL BXEdgeEnabled(void) {
@@ -767,6 +859,7 @@ static Class BXFilesNativePanDelegateClass(void) {
 
 static void BXInstallFilesNativePanOnTopVC(UINavigationController *nav) {
     if (!BXIsFilesApp()) return;
+    if (BXAppBlocked()) return;   /* v75: 黑名单里的 App 连原生返回也不装 */
     if (![nav isKindOfClass:[UINavigationController class]]) return;
     UIViewController *top = nil;
     @try { top = [nav topViewController]; } @catch (NSException *e) { return; }
@@ -995,6 +1088,11 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
+    /* v75: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
+    if (BXAppBlocked()) {
+        BXLog(@"v75: back skipped, app in blacklist");
+        return;
+    }
     if (BXTransitionInFlight()) {
         BXLog(@"back: skip, system transition already in flight");
         return;
@@ -1594,6 +1692,10 @@ static void BXAddActionMethod(void) {
 
 static void BXInstallOnWindow(UIWindow *window) {
     if (![window isKindOfClass:[UIWindow class]]) return;
+    /* v75: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
+     * 经过我们的手势。用户在设置页取消屏蔽后回到该 App，didBecomeActive 会再
+     * 次扫描窗口并装上，不需要重启。 */
+    if (BXAppBlocked()) return;
     if (objc_getAssociatedObject(window, &kBXInstalledKey)) return;
 
     id delegate = BXDelegate();
@@ -1672,6 +1774,8 @@ __attribute__((constructor)) static void BXInit(void) {
 
         BXAddActionMethod();
         BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
+        /* v75: 记录本进程是否被黑名单屏蔽，方便在 swipeback.log 里核对。 */
+        BXLog(@"v75: blocked=%d bundle=%@", BXAppBlocked(), bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
