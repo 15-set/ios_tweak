@@ -221,7 +221,9 @@ jobs:
           xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation "$RUNNER_TEMP/PreferencesStub" "$RUNNER_TEMP/BottomPrefsStub" -install_name '@loader_path/BXBLPage' -o "$B/BXBLPage" BXBlacklistPrefs.m
           otool -L "$B/BXBLPage" | grep -q '@loader_path/Bottom-xPrefs' || { echo "FATAL: 未链接 @loader_path/Bottom-xPrefs（原版面板类会缺失）"; otool -L "$B/BXBLPage"; exit 1; }
           otool -L "$B/BXBLPage" | grep -q 'PrivateFrameworks/Preferences.framework/Preferences' || { echo "FATAL: 未链接 Preferences"; otool -L "$B/BXBLPage"; exit 1; }
-          otool -L "$B/BXBLPage" | grep -q 'BXBLPage$' || { echo "FATAL: install_name 不对"; otool -L "$B/BXBLPage"; exit 1; }
+          # otool -L 第一行是 LC_ID_DYLIB，形如「@loader_path/BXBLPage (compatibility version ...)」，
+          # 所以按行首匹配安装名，不能拿 BXBLPage$ 去锚行尾（0.4.16.27 首跑就是被这条误判挂掉的）。
+          otool -L "$B/BXBLPage" | grep -qE '^[[:space:]]*@loader_path/BXBLPage \(' || { echo "FATAL: install_name 不对"; otool -L "$B/BXBLPage"; exit 1; }
           "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBLPage"
           ldid -S "$B/BXBLPage"
           otool -hv "$B/BXBLPage" | grep -q arm64e || { echo "FATAL: BXBLPage 缺 arm64e"; exit 1; }
