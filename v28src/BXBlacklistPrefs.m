@@ -347,10 +347,10 @@ static NSArray *BXBLInstalledApps(void) {
  *    会拿面板 Root.plist 读来的 specifier 数组按「我报的行号」去取元素；第三方 App
  *    有 129 行，下标直接越界抛异常。
  *
- * 0.4.16.28 的做法：PSListController 只当被系统认账的外壳。进来以后先把它自建那张表
- * 从 dataSource/delegate 上摘下来（此后它再也没有向系统要单元格的机会），然后盖一张
- * 自己的表；新表的代理对象是 BXBLPageHost——一个普通 UIViewController，不是
- * PSListController，所以系统那套 specifier 代理方法一条都不会被调到。 */
+ * 0.4.16.28 的做法：PSListController 只当被系统认账的类名。loadView 和 viewDidLoad 都不调
+ * super，系统那套 PSListView + specifier 装载根本不发生；列表由一个普通 UIViewController
+ * （BXBLPageHost）提供，代理对象不是 PSListController，所以 heightForRowAtIndexPath:
+ * 这类系统代理方法一条都不会被调到。 */
 
 @interface PSViewController : UIViewController
 @end
@@ -626,16 +626,21 @@ static NSArray *BXBLInstalledApps(void) {
     if (tv.delegate == (id)self) tv.delegate = nil;
 }
 
+/* 关键一步：不给 super 建视图的机会。PSListController 的 loadView 会造一张
+ * PSListView 并把 dataSource/delegate 设成自己，那张表一存在，它的
+ * heightForRowAtIndexPath:/specifierForIndexPath: 就会按我们报的行号去取
+ * specifier 数组（0.4.16.27 的闪退就在这里）。这里直接换成普通容器，
+ * 真正的列表由 BXBLPageHost 提供，代理对象不是 PSListController。 */
+- (void)loadView {
+    CGRect b = [UIScreen mainScreen].bounds;
+    UIView *v = [[UIView alloc] initWithFrame:b];
+    v.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.view = v;
+    BXBLLog(@"v88: container view built without super");
+}
+
 - (void)viewDidLoad {
-    BXBLLog(@"v88: page viewDidLoad begin");
-    @try {
-        [super viewDidLoad];
-        BXBLLog(@"v88: super viewDidLoad ok");
-    } @catch (NSException *e) {
-        /* 系统自己的 specifier 装载失败也不影响这一页：它那张表随后就被摘掉、被盖住。 */
-        BXBLLog([NSString stringWithFormat:@"v88: super viewDidLoad threw %@ / %@",
-                 [e name], [e reason]]);
-    }
+    /* 同样不调 super：它的全部工作就是按 plist 装载 specifier，而我们不用那套。 */
     self.title = [NSString stringWithFormat:@"黑名单 · %@", kBXBLBuild];
     @try {
         UIView *v = self.view;
