@@ -54,7 +54,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.31";
+static NSString *const kBXBLBuild = @"0.4.16.32";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -171,6 +171,7 @@ static BOOL sBXBLShowAll = NO;                  /* 页面里可切：把服务/�
  * URL 也取不到，凡依赖这两样的规则一条都没执行。 */
 static NSUInteger sBXBLSigProxy = 0, sBXBLSigType = 0, sBXBLSigPkg = 0;
 static NSUInteger sBXBLSigPath = 0, sBXBLSigIcon = 0, sBXBLSigExt = 0;
+static NSUInteger sBXBLSigPlist = 0, sBXBLPlistTried = 0;   /* 直接读 bundle 内 Info.plist */
 
 static Class BXBLClass(NSString *name);
 
@@ -345,6 +346,73 @@ static BOOL BXBLSystemPathUserFacing(NSString *p) {
     return NO;
 }
 
+/* 0.4.16.32：这台机器的注册表问不到任何 Info.plist 键，那就只剩两类信号可靠——
+ * 一是 Apple 隐藏壳在 bundle id 末段和 .app 名字里自带的身份词，二是拿到路径后直接读
+ * bundle 里的 Info.plist。前者拿现场 268 条实测过：砍掉 139 条 com.apple 里的 87 条壳
+ * （各类 *ViewService / *UIService / Setup / TrustMe / PreBoard / PaperBoard / Jellyfish /
+ * Spotlight / Magnifier / *RemoteUI 等），剩下 52 条基本都是桌面上真有的 App。
+ * 这套词只对 com.apple. 生效，免得误伤 workbuddy 这类正常侧载 App。 */
+static BOOL BXBLAppleShellByName(NSString *bid, NSString *path) {
+    static NSArray *toks;
+    if (!toks) toks = @[@"service", @"uiservice", @"viewservice", @"remoteui", @"trampoline",
+                        @"container", @"wrapper", @"dialog", @"picker", @"setup", @"demo",
+                        @"diagnostic", @"board", @"jellyfish", @"trustme", @"icq", @"replayer",
+                        @"preview", @"magnifier", @"filter", @"splash", @"wallpaper", @"scanner",
+                        @"compose", @"banner", @"recognition", @"auth", @"buddy", @"launcher",
+                        @"calibration", @"permission", @"sharing", @"sticker", @"funcamera",
+                        @"sheet", @"webapp", @"chat", @"carrier", @"activation", @"font",
+                        @"secure", @"translate", @"siri", @"web", @"activity", @"appsettings",
+                        @"bridge", @"alert", @"helper", @"quota", @"unlock", @"lockscreen",
+                        @"spotlight", @"ftminternal", @"hashtag", @"carplay"];
+    /* 两个候选串都得是真的 NSString：nil 上调 rangeOfString: 返回 {0,0}，
+     * 会被当成命中，把没路径的条目全裁掉。 */
+    NSString *leaf = path.length ?
+        [[[path lastPathComponent] stringByDeletingPathExtension] lowercaseString] : @"";
+    NSString *last = [[bid componentsSeparatedByString:@"."] lastObject] ?: @"";
+    if (![last isKindOfClass:[NSString class]]) last = @"";
+    last = [last lowercaseString];
+    for (NSString *t in toks)
+        if ([last rangeOfString:t].location != NSNotFound ||
+            [leaf rangeOfString:t].location != NSNotFound) return YES;
+    return NO;
+}
+
+/* 注册表问不到的键，从磁盘上那份 Info.plist 拿：读得到就有 SBAppTags / LSUIElement /
+ * CFBundlePackageType 这些决定性证据；读不到计数会显示 0，规则自动退回上一套命名判定。 */
+static NSDictionary *BXBLPlistAt(NSString *path) {
+    if (!path.length) return nil;
+    static NSMutableDictionary *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    id hit = cache[path];
+    if (hit) return hit == (id)[NSNull null] ? nil : hit;
+    NSDictionary *d = nil;
+    sBXBLPlistTried++;
+    @try {
+        d = [NSDictionary dictionaryWithContentsOfFile:
+                [path stringByAppendingPathComponent:@"Info.plist"]];
+    } @catch (NSException *e) { d = nil; }
+    if (![d isKindOfClass:[NSDictionary class]]) d = nil;
+    if (d) sBXBLSigPlist++;
+    cache[path] = d ?: (id)[NSNull null];
+    return d;
+}
+
+static BOOL BXBLPlistHiddenByTags(NSDictionary *d) {
+    id tags = d[@"SBAppTags"];
+    if (![tags isKindOfClass:[NSArray class]]) return NO;
+    for (id t in (NSArray *)tags)
+        if ([t isKindOfClass:[NSString class]] &&
+            [[t lowercaseString] isEqualToString:@"hidden"]) return YES;
+    return NO;
+}
+
+static BOOL BXBLPlistNoUI(NSDictionary *d) {
+    id v = d[@"LSUIElement"] ?: d[@"LSBackgroundOnly"];
+    if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue] != 0;
+    if ([v isKindOfClass:[NSString class]]) return [[v lowercaseString] isEqualToString:@"1"];
+    return NO;
+}
+
 static void BXBLNoteDrop(NSString *bid, NSString *why) {
     sBXBLDropTotal++;
     if (!sBXBLDropWhy) sBXBLDropWhy = [NSMutableDictionary dictionary];
@@ -391,6 +459,8 @@ static BOOL BXBLAppWorthListing(NSString *bid, NSString *name, NSString *path) {
     if (![path isKindOfClass:[NSString class]] || !path.length) path = BXBLProxyPath(proxy);
     if (!path.length) path = BXBLPathFromLS(bid);
     if (path.length) sBXBLSigPath++;
+    NSDictionary *plist = BXBLPlistAt(path);
+    BOOL apple = [bid hasPrefix:@"com.apple."];
 
     BOOL keep = YES;
     NSString *why = nil;
@@ -414,6 +484,19 @@ static BOOL BXBLAppWorthListing(NSString *bid, NSString *name, NSString *path) {
             keep = NO; why = [NSString stringWithFormat:@"包类型%@", pkg]; break;
         }
         if ([plat isEqualToString:@"watchos"]) { keep = NO; why = @"watchOS包"; break; }
+        if (plist) {
+            if (BXBLPlistHiddenByTags(plist)) { keep = NO; why = @"SBAppTags=hidden"; break; }
+            if (BXBLPlistNoUI(plist)) { keep = NO; why = @"plist声明无界面"; break; }
+            NSString *pk2 = [plist[@"CFBundlePackageType"] isKindOfClass:[NSString class]] ?
+                plist[@"CFBundlePackageType"] : nil;
+            if (pk2.length && [pk2 caseInsensitiveCompare:@"APPL"] != NSOrderedSame) {
+                keep = NO; why = [NSString stringWithFormat:@"plist包类型%@", pk2]; break;
+            }
+            if ([plist[@"DTPlatformName"] isEqualToString:@"watchos"]) {
+                keep = NO; why = @"plist是watchOS"; break;
+            }
+        }
+        if (apple && BXBLAppleShellByName(bid, path)) { keep = NO; why = @"系统服务壳命名"; break; }
         if (path.length) {
             NSString *leaf = [path lastPathComponent];
             if (![leaf hasSuffix:@".app"]) { keep = NO; why = @"路径不是.app"; break; }
@@ -426,12 +509,17 @@ static BOOL BXBLAppWorthListing(NSString *bid, NSString *name, NSString *path) {
             if ([name isEqualToString:bid]) { keep = NO; why = @"系统项且无显示名"; break; }
         }
         /* 没图标又没包类型信息，多半是注册表里的挂靠条目；只对 com.apple. 裁这条。 */
-        if (nosign && [bid hasPrefix:@"com.apple."]) { keep = NO; why = @"无包类型且无图标"; break; }
+        if (nosign && apple) { keep = NO; why = @"无包类型且无图标"; break; }
     } while (0);
 
     sBXBLVerdict[bid] = @(keep);
     if (!keep) {
         BXBLNoteDrop(bid, why);
+    } else if (apple && sBXBLVerdict.count <= 320) {
+        /* 系统那组保留下来的都留证据，方便核对是不是还有壳漏网。 */
+        NSString *leaf = [[path lastPathComponent] stringByDeletingPathExtension];
+        BXBLLog([NSString stringWithFormat:@"v92: apple-keep %@ leaf=%@ plist=%d",
+                 bid, leaf ?: @"-", plist != nil]);
     } else if (sBXBLVerdict.count <= 320) {
         /* 留下被保留条目的证据：漏删时直接看是哪几个信号没给值。 */
         NSString *shortPath = path.length > 46 ? [path substringFromIndex:path.length - 46] : path;
@@ -451,6 +539,7 @@ static void BXBLClearAppCache(void) {
     sBXBLDropTotal = 0;
     sBXBLSigProxy = sBXBLSigType = sBXBLSigPkg = 0;
     sBXBLSigPath = sBXBLSigIcon = sBXBLSigExt = 0;
+    sBXBLSigPlist = sBXBLPlistTried = 0;
 }
 
 /* 切换「只显示 App / 显示全部条目」时只清判定结果，枚举与代理缓存留着，避免重新查注册表。 */
@@ -667,6 +756,8 @@ static NSArray *BXBLAppsAll(void) {
              (unsigned long)sBXBLSigProxy, (unsigned long)sBXBLSigType,
              (unsigned long)sBXBLSigPkg, (unsigned long)sBXBLSigPath,
              (unsigned long)sBXBLSigIcon, (unsigned long)sBXBLSigExt]);
+    BXBLLog([NSString stringWithFormat:@"v92: plist readable=%lu of %lu tried",
+             (unsigned long)sBXBLSigPlist, (unsigned long)sBXBLPlistTried]);
     BXBLLog([NSString stringWithFormat:@"v90: app filter kept=%lu raw=%lu dropped=%lu showAll=%d reasons=%@ | "
              @"ls=%lu sys=%lu scan=%lu url=%lu",
              (unsigned long)byId.count, (unsigned long)(byId.count + sBXBLDropTotal),
