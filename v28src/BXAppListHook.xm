@@ -116,24 +116,75 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
 }
 
 /* ---------- installed applications (Path A data source) ---------- */
+/* v73: mirror AltList's hidden-component filter so system apps that have a
+ * real icon (Settings/Photos/Messages/...) are listed, while pure service
+ * shells (webapp clips, launchProhibited, *hidden* appTags) are dropped. This
+ * is why the integrated blacklist previously showed no system apps at all:
+ * the old code did `if ([bid hasPrefix:@"com.apple."]) continue;`. */
+static BOOL BXALTagArrayContainsHidden(id tags) {
+    if (![tags isKindOfClass:[NSArray class]]) return NO;
+    for (id tag in (NSArray *)tags) {
+        if ([tag isKindOfClass:[NSString class]] &&
+            [(NSString *)tag containsString:@"hidden"]) return YES;
+    }
+    return NO;
+}
+
+static id BXALSafeValue(id obj, const char *selName) {
+    if (!obj) return nil;
+    SEL sel = sel_registerName(selName);
+    if (![obj respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static BOOL BXALSafeBool(id obj, const char *selName) {
+    id value = BXALSafeValue(obj, selName);
+    return [value isKindOfClass:[NSNumber class]] ? [(NSNumber *)value boolValue] : NO;
+}
+
+static BOOL BXALAppIsHiddenLikeAltList(id app, NSString *bid) {
+    if (BXALTagArrayContainsHidden(BXALSafeValue(app, "appTags"))) return YES;
+    id record = BXALSafeValue(app, "correspondingApplicationRecord");
+    if (BXALTagArrayContainsHidden(BXALSafeValue(record, "appTags"))) return YES;
+    if (BXALSafeBool(record, "launchProhibited")) return YES;
+    if (BXALSafeBool(app, "isLaunchProhibited")) return YES;
+    NSURL *bundleURL = BXALSafeValue(app, "bundleURL");
+    if ([bundleURL isKindOfClass:[NSURL class]]) {
+        NSBundle *bundle = [NSBundle bundleWithURL:bundleURL];
+        if (BXALTagArrayContainsHidden([bundle objectForInfoDictionaryKey:@"SBAppTags"]))
+            return YES;
+    }
+    if ([[bid lowercaseString] containsString:@"com.apple.webapp"]) return YES;
+    return NO;
+}
+
 static NSArray *BXALInstalledApps(void) {
     NSMutableArray *out = [NSMutableArray array];
+    NSUInteger dropped = 0, systemKept = 0;
     @try {
         Class wsClass = objc_getClass("LSApplicationWorkspace");
         id ws = [wsClass performSelector:@selector(defaultWorkspace)];
-        NSArray *all = [ws performSelector:@selector(allApplications)];
+        /* AltList uses allInstalledApplications; only fall back to
+         * allApplications if the former is unavailable. */
+        NSArray *all = nil;
+        SEL installedSel = sel_registerName("allInstalledApplications");
+        if ([ws respondsToSelector:installedSel])
+            all = ((id (*)(id, SEL))objc_msgSend)(ws, installedSel);
+        if (![all isKindOfClass:[NSArray class]])
+            all = [ws performSelector:@selector(allApplications)];
         for (id app in all) {
             @try {
                 NSString *bid = [app performSelector:@selector(bundleIdentifier)];
                 if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
-                /* The stock page never listed system apps; keep that behaviour. */
-                if ([bid hasPrefix:@"com.apple."]) continue;
+                /* v73: no blanket com.apple.* skip. Only drop hidden shells. */
+                if (BXALAppIsHiddenLikeAltList(app, bid)) { dropped++; continue; }
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
                 @catch (NSException *e) { /* ignore */ }
                 if (![name isKindOfClass:[NSString class]] || [(NSString *)name length] == 0)
                     name = bid;
                 [out addObject:@{ @"id": bid, @"name": name }];
+                if ([bid hasPrefix:@"com.apple."]) systemKept++;
             } @catch (NSException *e) { /* ignore this app */ }
         }
     } @catch (NSException *e) {
@@ -142,6 +193,8 @@ static NSArray *BXALInstalledApps(void) {
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
+    BXALLog([NSString stringWithFormat:@"v73: app list kept=%lu system=%lu hidden-shells-dropped=%lu",
+             (unsigned long)out.count, (unsigned long)systemKept, (unsigned long)dropped]);
     return out;
 }
 

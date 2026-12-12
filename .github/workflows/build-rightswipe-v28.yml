@@ -162,7 +162,8 @@ jobs:
             "v70: dlopen AltList OK" "v70: real ATL class present" \
             "ATLApplicationListMultiSelectionController" \
             "v70: ATL fallback class registered" "v70: fallback wrote" \
-            "bxFBGet:" "bxFBSet:forSpecifier:" "v70: fallback specs"; do
+            "bxFBGet:" "bxFBSet:forSpecifier:" "v70: fallback specs" \
+            "v73: app list kept=" "com.apple.webapp" "correspondingApplicationRecord"; do
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
 
