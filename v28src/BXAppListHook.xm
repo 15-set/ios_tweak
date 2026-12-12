@@ -162,7 +162,7 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
  * 沙箱里读不到目录就跳过，不影响前几个来源。扫描结果按进程缓存，页面顶部
  * 的「刷新列表」可以手动作废缓存重扫，新装的 App 不用重启设置。 */
 /* 运行时写进页面底部的构建标记：看到的面板是不是新 dylib 生成的，一眼可判。 */
-static NSString *const kBXALBuildTag = @"v77";
+static NSString *const kBXALBuildTag = @"v78";
 
 static NSUInteger sBXALCountLS = 0, sBXALCountSys = 0, sBXALCountScan = 0;
 

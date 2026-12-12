@@ -271,6 +271,8 @@ static void BXEnsureSliderPrefs(void) {
  * 文件——沙箱 App 有时拿不到别的 App 的域。数组/集合都认。 */
 static NSUInteger sBXBlackN = 0, sBXWhiteN = 0;
 static NSInteger sBXBlackSrc = -1;   /* 0=cfprefsd 1=plist 文件 -1=没读到 */
+static NSArray *sBXBlackIDs = nil;
+static NSArray *sBXWhiteIDs = nil;
 
 static NSArray *BXIDsFromValue(id raw) {
     NSMutableArray *out = [NSMutableArray array];
@@ -349,6 +351,14 @@ static BOOL BXBundleLooksSystem(NSString *bid) {
     return [bid hasPrefix:@"com.apple."];
 }
 
+/* 日志里直接打印黑名单内容（截断到 200 字符），这样「屏蔽了没生效」一眼就能看出
+ * 到底写进去的是哪个 bundle id——重签名 App 的 id 经常和 App Store 版不一样。 */
+static NSString *BXIDListDump(NSArray *a) {
+    if (![a isKindOfClass:[NSArray class]] || a.count == 0) return @"(none)";
+    NSString *s = [a componentsJoinedByString:@","];
+    return s.length > 200 ? [s substringToIndex:200] : s;
+}
+
 static BOOL BXComputeBlocked(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     NSDictionary *prefs = BXLoadBlockPrefs();
@@ -356,6 +366,8 @@ static BOOL BXComputeBlocked(void) {
     NSArray *black = prefs[@"UserBlocklist"] ?: @[];
     sBXWhiteN = white.count;
     sBXBlackN = black.count;
+    sBXBlackIDs = black;
+    sBXWhiteIDs = white;
     if (bid.length && [white containsObject:bid]) return NO;
     if (bid.length && [black containsObject:bid]) return YES;
     return BXBundleLooksSystem(bid);
@@ -369,9 +381,10 @@ static BOOL BXAppBlocked(void) {
     if (sBXBlockReadAt == 0 || (now - sBXBlockReadAt) > 1.0) {
         BOOL blocked = BXComputeBlocked();
         if (blocked != sBXBlocked) {
-            BXLog(@"v77: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+            BXLog(@"v78: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@ blackIds=%@ whiteIds=%@",
                   blocked, (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
-                  (long)sBXBlackSrc, [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+                  (long)sBXBlackSrc, [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+                  BXIDListDump(sBXBlackIDs), BXIDListDump(sBXWhiteIDs));
         }
         sBXBlocked = blocked;
         sBXBlockReadAt = now;
@@ -401,7 +414,7 @@ static void BXGateSileoFix(void) {
     });
     method_setImplementation(m, gate);
     sBXSileoFixGated = YES;
-    BXLog(@"v77: sileo fix gate installed blocked=%d", sBXBlocked);
+    BXLog(@"v78: sileo fix gate installed blocked=%d", sBXBlocked);
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
@@ -1136,9 +1149,16 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
-    /* v77: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
+    /* v78: 每次返回都带上进程身份 + 当前黑名单判定，用来区分「我们做的返回」
+     * 和「别的 dylib / 系统自带侧滑」——日志里没有这一行却仍然能返回，就说明
+     * 那个 App 里的返回手势根本不是本插件提供的。 */
+    BXLog(@"v78: back request global=%d bundle=%@ blocked=%d black=%lu ids=%@",
+          isGlobal, [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
+          BXAppBlocked(), (unsigned long)sBXBlackN, BXIDListDump(sBXBlackIDs));
+    /* v78: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
     if (BXAppBlocked()) {
-        BXLog(@"v77: back skipped, app in blacklist");
+        BXLog(@"v78: back skipped, app in blacklist bundle=%@",
+              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         return;
     }
     if (BXTransitionInFlight()) {
@@ -1172,8 +1192,9 @@ static void BXPerformBack(BOOL isGlobal) {
          * change is instant; the short fade layer animation is purely visual. */
         BXQuickBackAnimation(nav.view, kCATransitionFade, nil);
         [nav popViewControllerAnimated:NO];
-        BXLog(@"back: nav pop one level (quick fade) -> %@",
-              NSStringFromClass([[nav topViewController] class]));
+        BXLog(@"back: nav pop one level (quick fade) -> %@ bundle=%@",
+              NSStringFromClass([[nav topViewController] class]),
+              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         return;
     }
 
@@ -1184,12 +1205,12 @@ static void BXPerformBack(BOOL isGlobal) {
         UIView *container = uivc.view.superview ?: uivc.view;
         BXQuickBackAnimation(container, kCATransitionFade, nil);
         [uivc dismissViewControllerAnimated:NO completion:nil];
-        BXLog(@"back: dismiss one presented VC (quick fade)");
+        BXLog(@"back: dismiss one presented VC (quick fade) bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         return;
     }
 
     if (BXWKWebGoBack(window, 0)) {
-        BXLog(@"back: webview go back one page");
+        BXLog(@"back: webview go back one page bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         return;
     }
 
@@ -1208,12 +1229,12 @@ static void BXPerformBack(BOOL isGlobal) {
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
             [app performSelector:suspendSel];
 #pragma clang diagnostic pop
-            BXLog(@"back: at root, go home");
+            BXLog(@"back: at root, go home bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         } else {
             BXLog(@"back: at root, no home selector available");
         }
     } else {
-        BXLog(@"back: at root, global stop (no go-home)");
+        BXLog(@"back: at root, global stop (no go-home) bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
     }
 }
 
@@ -1825,12 +1846,13 @@ __attribute__((constructor)) static void BXInit(void) {
 
         BXAddActionMethod();
         BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
-        /* v77: 记录本进程是否被黑名单屏蔽 + 读到的条目数和读取来源，
+        /* v78: 记录本进程是否被黑名单屏蔽 + 条目数 + 读取来源 + 实际内容。
          * src=0 走 cfprefsd，1 走共享 plist 文件，-1 两个都没读到（黑名单为空）。
-         * 下次排查「屏蔽了没生效」时，这一行就能判断是版本没加载还是没读到配置。 */
-        BXLog(@"v77: blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+         * ids 就是黑名单里存的 bundle id 原文，直接对照设置里那个 App 的真实 id。 */
+        BXLog(@"v78: blocked=%d black=%lu white=%lu src=%ld bundle=%@ blackIds=%@ whiteIds=%@",
               BXAppBlocked(), (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
-              (long)sBXBlackSrc, bid ?: @"?");
+              (long)sBXBlackSrc, bid ?: @"?",
+              BXIDListDump(sBXBlackIDs), BXIDListDump(sBXWhiteIDs));
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
@@ -1843,9 +1865,16 @@ __attribute__((constructor)) static void BXInit(void) {
         NSLog(@"[BXEdgeSwipeBack] v64 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
-        /* Only the Settings process needs the app-list editor hook. Retry a
-         * few times: Preferences.framework may still be loading at ctor time. */
-        if ([bid isEqualToString:@"com.apple.Preferences"]) {
+        /* v78: 只要这个进程里存在 Preferences.framework 的 PSListController 就
+         * 装「黑名单」页面钩子。原来只认 bundle id == com.apple.Preferences，
+         * roothide / 多巴胺这类越狱会把主 bundle 路径重映射，某些情况下这个
+         * 字符串判定拿不到，导致页面永远是我们没改过的原版。
+         * 其它 App 里 objc_getClass 返回空，一次查表就跳过，不产生任何定时器。 */
+        BOOL mightHostPrefs = [bid isEqualToString:@"com.apple.Preferences"] ||
+                              objc_getClass("PSListController") != Nil;
+        BXLog(@"v78: applist install mightHostPrefs=%d pslist=%d bundle=%@",
+              mightHostPrefs, objc_getClass("PSListController") != Nil, bid ?: @"?");
+        if (mightHostPrefs) {
             for (NSNumber *d in @[@0.0, @0.5, @2.0]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                (int64_t)([d doubleValue] * NSEC_PER_SEC)),
