@@ -12,9 +12,8 @@
  *   bundle = BXBlacklistPrefs, detail = BXBLListController, isController = 1
  * 指过来即可。
  *
- * 不 import <Preferences/...>，父类与 PSSpecifier 全部自己声明最小接口：
- * 构建机上没有 Preferences 的 tbd，链接用 -undefined dynamic_lookup，
- * 运行时用的还是设置进程里真实的那个类。
+ * 不 import <Preferences/...>：页面自己继承 UITableViewController，只用 UIKit，
+ * 构建机上没有 Preferences 的 tbd，链接走 -undefined dynamic_lookup。
  */
 
 #import <UIKit/UIKit.h>
@@ -26,32 +25,10 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
-/* ---------- 最小接口声明 ---------- */
-
-@interface PSSpecifier : NSObject
-+ (PSSpecifier *)preferenceSpecifierNamed:(NSString *)name
-                                   target:(id)target
-                                      set:(SEL)set
-                                      get:(SEL)get
-                                   detail:(id)detail
-                                     cell:(Class)cell
-                                     edit:(Class)edit;
-+ (PSSpecifier *)groupSpecifierWithName:(NSString *)name;
-- (void)setProperty:(id)property forKey:(NSString *)key;
-- (id)propertyForKey:(NSString *)key;
-@end
-
-@interface PSListController : UIViewController
-- (NSArray *)specifiers;
-- (void)setSpecifiers:(id)specifiers;
-- (void)reloadSpecifiers;
-- (void)loadSpecifiers;
-@end
-
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.24";
+static NSString *const kBXBLBuild = @"0.4.16.25";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -347,51 +324,215 @@ static NSArray *BXBLInstalledApps(void) {
     return out;
 }
 
-#pragma mark - 页面
+#pragma mark - 页面（自己建表，不走 PSListController 的 specifier 渲染）
 
-@interface BXBLListController : PSListController {
-    NSMutableArray *_bxRows;
+/* 0.4.16.24 用 PSListController + PSSwitchCell 时，整页被渲染成一串分组标题：
+ * 行文字全大写（连文案里写的 "App" 都变成 "APP"）、没有开关、按钮也不像按钮。
+ * 那是 objc_getClass("PSSwitchCell") 在这个进程里拿到 nil，specifier 的单元格
+ * 类型退化成 0 号（组）导致的。继续猜系统的兼容路径不如自己画：这里直接继承
+ * UITableViewController，行、开关、大小写、搜索全部自己控制。
+ * isController 那条入口只要求这是个 UIViewController，所以照旧能用。 */
+
+@interface BXBLListController : UITableViewController <UISearchBarDelegate> {
     NSArray *_bxBlack;
     NSArray *_bxWhite;
+    NSArray *_bxAll;        /* 搜索过滤后的全部 App */
+    NSArray *_bxThird;      /* 第三方（全部列出） */
+    NSArray *_bxSysShown;   /* 系统 App 当前列出的部分 */
+    NSArray *_bxVisible;    /* _bxThird + _bxSysShown，开关 tag 就是它的下标 */
+    NSUInteger _bxSysTotal;
+    UISearchBar *_bxSearch;
 }
 @end
 
 @implementation BXBLListController
 
-- (id)bundle {
-    return [NSBundle bundleForClass:[self class]];
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleGrouped];
+    return self;
 }
 
-- (PSSpecifier *)group:(NSString *)label footer:(NSString *)footer {
-    PSSpecifier *g = [PSSpecifier groupSpecifierWithName:label];
-    if (footer) [g setProperty:footer forKey:@"footerText"];
-    return g;
+/* 入口 plist 带 isController，系统可能用带参构造，一律退回同一个 init。 */
+- (instancetype)initWithSpecifier:(id)specifier { return [self init]; }
+
+- (id)bundle { return [NSBundle bundleForClass:[self class]]; }
+
+/* 万一系统仍按 PSListController 的协议问我们要东西，给空实现兜住，别崩。 */
+- (NSArray *)specifiers { return nil; }
+- (void)reloadSpecifiers { [self bxRebuild]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [NSString stringWithFormat:@"黑名单 · %@", kBXBLBuild];
+    _bxSearch = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    _bxSearch.placeholder = @"搜索 App 名或 Bundle ID";
+    _bxSearch.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _bxSearch.delegate = self;
+    self.tableView.tableHeaderView = _bxSearch;
+    [self bxRebuild];
+    BXBLLog([NSString stringWithFormat:@"viewDidLoad rows=%lu", (unsigned long)_bxVisible.count]);
 }
 
-- (PSSpecifier *)rowForName:(NSString *)name bundle:(NSString *)bid {
-    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:
-                            [NSString stringWithFormat:@"%@  ·  %@", name, bid]
-                                                     target:self
-                                                        set:@selector(bxSetBlocked:forSpecifier:)
-                                                        get:@selector(bxGetBlocked:)
-                                                     detail:nil
-                                                       cell:objc_getClass("PSSwitchCell")
-                                                       edit:nil];
-    [row setProperty:bid forKey:@"bxBundleId"];
-    return row;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    /* 从别的 App 切回来时名单可能已被改动，重读一遍再刷新显示。 */
+    _bxBlack = BXBLReadIDs(@"UserBlocklist");
+    _bxWhite = BXBLReadIDs(@"UserWhitelist");
+    if (!_bxAll) [self bxRebuild];
+    else [self.tableView reloadData];
 }
 
-- (id)bxGetBlocked:(PSSpecifier *)sp {
-    NSString *bid = [sp propertyForKey:@"bxBundleId"];
-    return @(BXBLBlocked(bid, (NSArray *)_bxBlack, (NSArray *)_bxWhite));
+- (void)bxRebuild {
+    _bxBlack = BXBLReadIDs(@"UserBlocklist");
+    _bxWhite = BXBLReadIDs(@"UserWhitelist");
+    NSArray *apps = BXBLInstalledApps();
+    NSString *q = _bxSearch.text;
+    if (q.length) {
+        NSMutableArray *hit = [NSMutableArray array];
+        for (NSDictionary *app in apps) {
+            if ([app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [app[@"id"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound)
+                [hit addObject:app];
+        }
+        apps = hit;
+    }
+    _bxAll = apps;
+
+    NSMutableArray *third = [NSMutableArray array];
+    NSMutableArray *sys = [NSMutableArray array];
+    for (NSDictionary *app in apps) {
+        [(BXBLIsSystemBundle(app[@"id"]) ? sys : third) addObject:app];
+    }
+    _bxSysTotal = sys.count;
+    _bxThird = third;
+    _bxSysShown = sBXBLExpandSystem ? sys
+                  : [sys subarrayWithRange:NSMakeRange(0, MIN(kBXBLSystemPreview, sys.count))];
+    NSMutableArray *vis = [NSMutableArray arrayWithArray:third];
+    [vis addObjectsFromArray:_bxSysShown];
+    _bxVisible = vis;
+    [self.tableView reloadData];
+    BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu",
+             (unsigned long)third.count, (unsigned long)sys.count,
+             (unsigned long)_bxSysShown.count, (unsigned long)_bxBlack.count,
+             (unsigned long)_bxWhite.count]);
 }
 
-- (void)bxSetBlocked:(id)value forSpecifier:(PSSpecifier *)sp {
-    NSString *bid = [sp propertyForKey:@"bxBundleId"];
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 1;
+    if (section == 1) return (NSInteger)_bxThird.count;
+    return (NSInteger)_bxSysShown.count + (_bxSysTotal ? 1 : 0);
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"这个页面是干什么的";
+    if (section == 1) return [NSString stringWithFormat:@"第三方 App（默认启用）· %lu 个",
+                              (unsigned long)_bxThird.count];
+    return [NSString stringWithFormat:@"系统 App（默认已屏蔽）· %lu 个",
+            (unsigned long)_bxSysTotal];
+}
+
+- (NSUInteger)bxBlockedNow {
+    NSUInteger n = 0;
+    for (NSDictionary *app in _bxAll)
+        if (BXBLBlocked(app[@"id"], _bxBlack, _bxWhite)) n++;
+    return n;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return [NSString stringWithFormat:
+            @"开关打开＝把这个 App 加入黑名单，它里面本插件的全部功能（边缘返回、全局返回、原生返回、"
+            @"返回动画，以及包里那份横向返回的补丁）立刻停用；关掉恢复。不用重启 App，切回去就生效。"
+            @"黑名单存的是 Bundle ID，重签名版和正版 ID 不一样，按你实际装的那一行来关。页面构建 %@。",
+            kBXBLBuild];
+    }
+    if (section == 1) {
+        return @"这些是你自己装的 App（含巨魔 / TrollStore / ipa 侧载）。默认全部启用插件功能，"
+               @"要屏蔽哪个就把哪一行右边的开关打开。上面搜索框可以按名字或 Bundle ID 过滤。";
+    }
+    return [NSString stringWithFormat:
+        @"插件默认在所有 com.apple. 开头的系统 App 里不生效。想让某个系统 App 也能滑动返回，"
+        @"把那一行开关关掉（关掉＝加入白名单）。这里先列前 %lu 个，点最后一行展开全部。"
+        @"当前黑名单 %lu 个、白名单 %lu 个，按名单实际处于屏蔽状态的 App %lu 个，本机共列出 %lu 个"
+        @"（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu）。看到这一行说明页面就是新版 %@，"
+        @"改完开关不用重启，1 秒内生效。",
+        (unsigned long)kBXBLSystemPreview, (unsigned long)_bxBlack.count,
+        (unsigned long)_bxWhite.count, (unsigned long)[self bxBlockedNow],
+        (unsigned long)_bxAll.count, (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
+        (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan, kBXBLBuild];
+}
+
+- (UITableViewCell *)bxActionCell:(UITableView *)tv text:(NSString *)text {
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"act"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                       reuseIdentifier:@"act"];
+    c.textLabel.text = text;
+    c.textLabel.textColor = [UIColor systemBlueColor];
+    c.textLabel.numberOfLines = 0;
+    c.detailTextLabel.text = nil;
+    c.accessoryView = nil;
+    c.accessoryType = UITableViewCellAccessoryNone;
+    return c;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == 0) {
+        return [self bxActionCell:tv text:@"↻ 刷新列表（新装 App 点这里，不用重启设置）"];
+    }
+    BOOL isSys = ip.section == 2;
+    NSArray *rows = isSys ? _bxSysShown : _bxThird;
+    if (isSys && ip.row == (NSInteger)rows.count) {
+        NSString *t = sBXBLExpandSystem
+            ? @"▴ 收起系统 App"
+            : [NSString stringWithFormat:@"▾ 展开全部 %lu 个系统 App", (unsigned long)_bxSysTotal];
+        return [self bxActionCell:tv text:t];
+    }
+    NSDictionary *app = rows[ip.row];
+    NSString *bid = app[@"id"];
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"app"];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                       reuseIdentifier:@"app"];
+    c.textLabel.text = app[@"name"];
+    c.textLabel.numberOfLines = 0;
+    c.detailTextLabel.text = bid;
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    UISwitch *sw = (UISwitch *)c.accessoryView;
+    if (![sw isKindOfClass:[UISwitch class]]) sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+    [sw removeTarget:self action:@selector(bxSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    NSUInteger base = isSys ? _bxThird.count : 0;
+    sw.tag = (NSInteger)(base + (NSUInteger)ip.row);
+    [sw setOn:BXBLBlocked(bid, _bxBlack, _bxWhite) animated:NO];
+    [sw addTarget:self action:@selector(bxSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    c.accessoryView = sw;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0) {
+        sBXBLScanCache = nil;
+        BXBLLog(@"manual refresh");
+        [self bxRebuild];
+        return;
+    }
+    if (ip.section == 2 && ip.row == (NSInteger)_bxSysShown.count && _bxSysTotal) {
+        sBXBLExpandSystem = !sBXBLExpandSystem;
+        [self bxRebuild];
+    }
+}
+
+- (void)bxSwitchChanged:(UISwitch *)sw {
+    NSUInteger idx = (NSUInteger)sw.tag;
+    if (idx >= _bxVisible.count) return;
+    NSString *bid = _bxVisible[idx][@"id"];
     if (![bid isKindOfClass:[NSString class]] || !bid.length) return;
-    BOOL on = [value boolValue];
-    NSMutableArray *black = [(NSArray *)_bxBlack mutableCopy];
-    NSMutableArray *white = [(NSArray *)_bxWhite mutableCopy];
+    BOOL on = sw.isOn;
+    NSMutableArray *black = [_bxBlack mutableCopy] ?: [NSMutableArray array];
+    NSMutableArray *white = [_bxWhite mutableCopy] ?: [NSMutableArray array];
     if (on) {
         if (![black containsObject:bid]) [black addObject:bid];
         [white removeObject:bid];
@@ -405,140 +546,22 @@ static NSArray *BXBLInstalledApps(void) {
     BXBLWriteIDs(@"UserWhitelist", _bxWhite);
     BXBLLog([NSString stringWithFormat:@"switch %@ -> blocked=%d black=%lu white=%lu",
              bid, on, (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count]);
+    [self.tableView reloadData];
 }
 
-- (void)bxRefresh:(id)sender {
-    sBXBLScanCache = nil;
-    _bxRows = nil;
-    BXBLLog(@"manual refresh");
-    @try {
-        [self reloadSpecifiers];
-    } @catch (NSException *e) { /* ignore */ }
+#pragma mark - UISearchBarDelegate
+
+- (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text {
+    [self bxRebuild];
 }
 
-- (void)bxToggleSystemGroup:(id)sender {
-    sBXBLExpandSystem = !sBXBLExpandSystem;
-    _bxRows = nil;
-    @try {
-        [self reloadSpecifiers];
-    } @catch (NSException *e) { /* ignore */ }
-}
-
-- (NSArray *)specifiers {
-    if (_bxRows) return _bxRows;
-
-    _bxBlack = BXBLReadIDs(@"UserBlocklist");
-    _bxWhite = BXBLReadIDs(@"UserWhitelist");
-    NSArray *apps = BXBLInstalledApps();
-
-    NSMutableArray *third = [NSMutableArray array];
-    NSMutableArray *system = [NSMutableArray array];
-    NSUInteger blockedCount = 0;
-    for (NSDictionary *app in apps) {
-        NSString *bid = app[@"id"];
-        BOOL blocked = BXBLBlocked(bid, _bxBlack, _bxWhite);
-        if (blocked) blockedCount++;
-        [(BXBLIsSystemBundle(bid) ? system : third)
-            addObject:[self rowForName:app[@"name"] bundle:bid]];
-    }
-
-    NSMutableArray *specs = [NSMutableArray array];
-
-    [specs addObject:[self group:@"这个页面是干什么的"
-        footer:[NSString stringWithFormat:
-            @"开关打开＝把这个 App 加入黑名单，它里面本插件的全部功能（边缘返回、全局返回、原生返回、返回动画）"
-            @"立刻停用；关掉恢复。不用重启 App，切回去就生效。黑名单存的是 Bundle ID，"
-            @"重签名版和正版 ID 不一样，按你实际装的那一行来关。页面构建 %@。", kBXBLBuild]]];
-
-    PSSpecifier *refresh = [PSSpecifier preferenceSpecifierNamed:@"↻ 刷新列表"
-                                                         target:self
-                                                            set:NULL get:NULL
-                                                         detail:nil
-                                                           cell:objc_getClass("PSButtonCell")
-                                                           edit:nil];
-    [refresh setProperty:@"bxRefresh:" forKey:@"action"];
-    [specs addObject:refresh];
-
-    if (third.count) {
-        [specs addObject:[self group:[NSString stringWithFormat:@"第三方 App（默认启用）· %lu 个",
-                                      (unsigned long)third.count]
-            footer:@"这些是你自己装的 App（含巨魔 / TrollStore / ipa 侧载）。默认全部启用插件功能，"
-                    @"要屏蔽哪个就把哪一行开关打开。"]];
-        [specs addObjectsFromArray:third];
-    }
-
-    if (system.count) {
-        NSUInteger shown = sBXBLExpandSystem ? system.count : MIN(kBXBLSystemPreview, system.count);
-        NSString *label = [NSString stringWithFormat:@"系统 App（默认已屏蔽）· %lu 个",
-                           (unsigned long)system.count];
-        NSString *footer = sBXBLExpandSystem
-            ? @"插件默认在所有 com.apple. 开头的系统 App 里不生效。想让某个系统 App 也能用返回，"
-              @"把那一行开关关掉（关掉＝加入白名单）。"
-            : [NSString stringWithFormat:@"默认全部已屏蔽，这里只列出前 %lu 个。"
-              @"要逐个调整或看全部，点下面这个按钮展开；展开后再点一次可以收回。",
-              (unsigned long)kBXBLSystemPreview];
-        [specs addObject:[self group:label footer:footer]];
-        if (!sBXBLExpandSystem) {
-            PSSpecifier *more = [PSSpecifier preferenceSpecifierNamed:
-                                    [NSString stringWithFormat:@"▾ 展开全部 %lu 个系统 App",
-                                     (unsigned long)system.count]
-                                                             target:self
-                                                                set:NULL get:NULL
-                                                             detail:nil
-                                                               cell:objc_getClass("PSButtonCell")
-                                                               edit:nil];
-            [more setProperty:@"bxToggleSystemGroup:" forKey:@"action"];
-            [specs addObject:more];
-        }
-        [specs addObjectsFromArray:[system subarrayWithRange:NSMakeRange(0, shown)]];
-    }
-
-    [specs addObject:[self group:nil
-        footer:[NSString stringWithFormat:
-            @"当前黑名单 %lu 个、白名单 %lu 个，按当前名单实际处于屏蔽状态的 App %lu 个，"
-            @"本机共列出 %lu 个 App"
-            @"（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu）。这一行由黑名单页面现场生成，"
-            @"看到它说明页面就是新版；改完开关不用重启，1 秒内生效。",
-            (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count,
-            (unsigned long)blockedCount, (unsigned long)apps.count,
-            (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
-            (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan]]];
-
-    BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu black=%lu white=%lu expand=%d",
-             (unsigned long)third.count, (unsigned long)system.count,
-             (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count, sBXBLExpandSystem]);
-    _bxRows = specs;
-    return specs;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    /* 有些系统版本的 PSListController 内部直接读 _specifiers 实例变量，不走
-     * -specifiers 取值方法；只重写取值方法就会表现为「页面标题对、内容全空」。
-     * 这里主动把名单塞回去，两条路都能出内容。 */
-    @try {
-        NSArray *rows = [self specifiers];
-        if (rows.count) {
-            [self setSpecifiers:rows];
-        }
-        BXBLLog([NSString stringWithFormat:@"viewDidLoad rows=%lu", (unsigned long)rows.count]);
-    } @catch (NSException *e) {
-        BXBLLog([NSString stringWithFormat:@"viewDidLoad exception %@", e.name]);
-    }
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    @try {
-        self.title = [NSString stringWithFormat:@"黑名单 · %@", kBXBLBuild];
-    } @catch (NSException *e) { /* ignore */ }
-}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)bar { [bar resignFirstResponder]; }
 
 @end
 
 __attribute__((constructor)) static void BXBLInit(void) {
     @autoreleasepool {
-        BXBLLog([NSString stringWithFormat:@"blacklist page in dylib build=%@ pid=%d",
+        BXBLLog([NSString stringWithFormat:@"blacklist page in bundle build=%@ pid=%d",
                  kBXBLBuild, (int)getpid()]);
     }
 }
