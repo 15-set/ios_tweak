@@ -575,15 +575,23 @@ static void BXALFBWriteIDs(id me, NSArray *ids) {
 }
 
 void BXALEnsureATLClass(void) {
-    BXALForceLoadAltList();
-    if (objc_getClass("ATLApplicationListMultiSelectionController")) {
-        BXALLog(@"v70: real ATL class present - native lists active");
-        return;
-    }
+    /* v74: NEVER register a class named ATLApplicationListMultiSelectionController.
+     * That name belongs to AltList.framework, which AppList (the "Tweaks"
+     * Settings organiser the user installed) also uses. Our look-alike class
+     * collided with AppList's navigation controller and left the large title
+     * ("Tweaks" / "全局返回") STUCK at the top of Settings after returning —
+     * exactly the bug reported after the integrated package was installed.
+     * Use a private, unique class name so we never touch AltList's namespace.
+     * The two blacklist cells now point at BXIntegratedAppListController. */
+    BXALForceLoadAltList();  /* harmless: real AltList is useful to AppList */
     Class ps = objc_getClass("PSListController");
     if (!ps) { BXALLog(@"v70: PSListController not ready for fallback"); return; }
-    Class cls = objc_allocateClassPair(ps, "ATLApplicationListMultiSelectionController", 0);
-    if (!cls) { BXALLog(@"v70: fallback allocate failed (class appeared)"); return; }
+    if (objc_getClass("BXIntegratedAppListController")) {
+        BXALLog(@"v74: BXIntegratedAppListController already present");
+        return;
+    }
+    Class cls = objc_allocateClassPair(ps, "BXIntegratedAppListController", 0);
+    if (!cls) { BXALLog(@"v74: fallback allocate failed"); return; }
     objc_registerClassPair(cls);
 
     IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
@@ -650,5 +658,5 @@ void BXALEnsureATLClass(void) {
     });
     class_addMethod(cls, sel_registerName("bxFBSet:forSpecifier:"), setIMP, "v@:@@");
 
-    BXALLog(@"v70: ATL fallback class registered (AltList absent)");
+    BXALLog(@"v74: BXIntegratedAppListController registered (isolated from AltList)");
 }
