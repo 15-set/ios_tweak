@@ -1,10 +1,13 @@
 name: build-rightswipe-v28
+
 on:
   push:
     branches: [rightswipe-v2]
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
   build:
     runs-on: macos-15-intel
@@ -14,11 +17,13 @@ jobs:
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
+
       - name: 准备工具链
         run: |
           set -e
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+
       # 缓存命中就跳过下载安装（Trae 习惯：不无脑重装）。theos 与 brew 分开缓存，
       # key 带 lockfile/yml 哈希，源码改动不会让 theos 缓存失效（增量构建）。
       - name: 缓存 theos（含 SDK 工具链）
@@ -31,24 +36,15 @@ jobs:
           key: ${{ runner.os }}-bx-theos-v1-${{ hashFiles('v28src/Makefile') }}
           restore-keys: |
             ${{ runner.os }}-bx-theos-v1-
-      # ldid 不走 brew：Intel macOS 15 是 Homebrew Tier 3，ldid 没有 bottle，brew 只能
-      # 源码编译，还会顺带"升级"镜像自带的 openssl@3 并在 brew link 阶段失败。
-      # 直接用官方发布的 x86_64 预编译包，几秒完成，所以也不需要缓存。
-      - name: 准备 ldid
+
+      - name: 安装依赖（缓存命中则跳过）
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
-          set -e
-          curl -fsSL -o "$RUNNER_TEMP/ldid.gz" \
-            "https://github.com/sbingner/ldid/releases/download/v2.1.4%2B16.g5b8581c/ldid-osx.gz"
-          gunzip -c "$RUNNER_TEMP/ldid.gz" > /usr/local/bin/ldid
-          chmod +x /usr/local/bin/ldid
-          # 预编译包链接的是 MacPorts 的 libz，换成系统自带的
-          install_name_tool -change /opt/local/lib/libz.1.dylib /usr/lib/libz.1.dylib /usr/local/bin/ldid
-          codesign -f -s - /usr/local/bin/ldid >/dev/null 2>&1 || true
-          out=$(ldid 2>&1 || true)
-          case "$out" in
-            *"Library not loaded"*|*"dyld:"*) echo "FATAL: ldid 无法运行: $out"; exit 1;;
-          esac
-          echo "ldid 就位: $(command -v ldid)"
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
+          # 强制 bottle，绝不源码编译 ldid/dpkg（源码编译会卡十几分钟）
+          brew install --force-bottle ldid dpkg || brew install ldid dpkg || true
+          command -v ldid; command -v dpkg-deb
+
       - name: 安装 theos（缓存命中则跳过）
         if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
@@ -61,12 +57,16 @@ jobs:
             sleep 5
           done
           test -e "$HOME/theos/bin/dm.pl"
+
       - name: 校验缓存命中后的工具链
         run: |
-          # 工具链缺失一律大声报错，不再用 || true 静默吞掉。
-          command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 缺失"; exit 1; }
+          # 无论缓存命中与否，都确认工具链就位；缺失则即时补装（强制 bottle，避免死等）
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
+          command -v ldid >/dev/null 2>&1 || brew install --force-bottle ldid >/dev/null 2>&1 || true
+          command -v dpkg-deb >/dev/null 2>&1 || brew install --force-bottle dpkg >/dev/null 2>&1 || true
           test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
           echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
+
       - name: 编译（增量，不 make clean）
         run: |
           set -o pipefail
@@ -81,20 +81,22 @@ jobs:
             grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
             exit 1
           fi
-      - name: 校验 dylib
+
+      - name: 打包并校验 dylib
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
           unset THEOS_PACKAGE_SCHEME
-          # 直接校验编译产物，不再 make package：那需要 dpkg，而 dpkg 在 Intel macOS 15
-          # 上没有 bottle，源码编译连带依赖要 20 分钟。本流程只需要 dylib。
-          DL="$PWD/.theos/obj/debug/BXEdgeSwipeBack.dylib"
-          test -f "$DL" || { echo "FATAL: 未找到构建产物 $DL"; exit 1; }
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'BXEdgeSwipeBack.dylib' | head -1)
           echo "dylib=$DL"
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
           cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
-          # 以前靠 make package 触发 theos 的 strip（TARGET_STRIP_FLAGS = -x）；不再打包后手动补回，
-          # 否则产物会带上 _BXMasterEnabled 之类的本地符号，体积翻倍。
-          "$(xcrun -sdk iphoneos -f strip)" -x "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
@@ -105,6 +107,7 @@ jobs:
           # fail inside restricted system apps (Files), preventing the dylib
           # and its constructor from loading at all.
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qi 'WebKit.framework' && { echo "FATAL: 强依赖 WebKit（文件App会加载失败）"; exit 1; } || true
+
           echo "=== 必须存在：键盘+短信抑制判定 + v19 返回语义 ==="
           for s in \
             "shouldBegin skip keyboard/input chain" \
@@ -113,12 +116,6 @@ jobs:
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v64.0.0" "v64: PROBE ctor entered bundle=" \
             "BackSpeed" "GestureRange" \
-            "v78: blocked=%d black=%lu white=%lu src=%ld" "v78: sileo fix gate installed gated=%d" \
-            "v82: sileo fix scan classes=" "v82: gated " "v82: broadcast black=" \
-            "v82: popViewControllerAnimated gate installed" "v82: veto pop from sileo fix" \
-            "v82: dist recv black=" "BXBLListController" \
-            "com.colorblack.bottomx.bl.set" "com.colorblack.bottomx.bl.req" \
-            "v78: applist install mightHostPrefs=%d" "v87: panel probe" "v87: panel dlopen ok=" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
@@ -151,9 +148,14 @@ jobs:
             "[BXAppList] v37 path-A ready" "patched BottomxAppListController.specifiers" \
             "live search query=" "row tap ->" \
             "bxToggleApp:" "LSApplicationWorkspace" \
-            "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist"; do
+            "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist" \
+            "v70: dlopen AltList OK" "v70: real ATL class present" \
+            "ATLApplicationListMultiSelectionController" \
+            "v70: ATL fallback class registered" "v70: fallback wrote" \
+            "bxFBGet:" "bxFBSet:forSpecifier:" "v70: fallback specs"; do
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
+
           echo "=== 必须不存在：宽判定残留 + v20-v27 的额外改动 ==="
           for s in "rangeOfString:options:" "UITextField" "UITextView" \
                    "NSClassFromString" \
@@ -168,6 +170,7 @@ jobs:
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
           done
           echo "校验通过"
+
       - name: 上传 dylib 到构建分支
         if: github.event_name == 'push'
         working-directory: .
@@ -183,67 +186,10 @@ jobs:
           git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v28 dylib (v19 + keyboard yield)"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v28
           echo "已上传 v28 BXEdgeSwipeBack.dylib"
-      - name: 编译面板页面 dylib（BXBLPage，走小白条同 bundle 那条路）
-        run: |
-          set -e
-          B="$RUNNER_TEMP/Bottom-xPrefs.page"
-          rm -rf "$B"; mkdir -p "$B"
-          # 0.4.16.27 换路线。日志证据：设置进程没被越狱注入（两份日志里
-          # bundle=com.apple.Preferences 出现 0 次），面板 Root.plist 里用 bundle= 跳外部
-          # 偏好 bundle 又报 "error loading the preference bundle …(null)"。母插件小白条
-          # 0.2.71 拆包确认它的四个子页都只写 detail=类名、类在 Bottom-xPrefs.bundle 自己的
-          # 可执行文件里——这条路在你机器上是通的，所以把黑名单页做成同一个 bundle 的可执行文件：
-          # 原版 Bottom-xPrefs 二进制一个字节不改，改名留在原处，我们新写的 BXBLPage 链接
-          # @loader_path/Bottom-xPrefs，Info.plist 的 CFBundleExecutable 指向 BXBLPage。
-          # CI SDK 没有 Preferences 的 tbd，先造一个只导出用到的 ObjC 类符号的桩 dylib，
-          # install_name 写系统私有框架真实路径；桩文件不进包，运行时 dyld 从共享缓存拿真的。
-          cat > "$RUNNER_TEMP/ps_stub.c" <<'CEOF'
-          void *_OBJC_CLASS_$_PSListController;
-          void *_OBJC_METACLASS_$_PSListController;
-          void *_OBJC_CLASS_$_PSSpecifier;
-          void *_OBJC_METACLASS_$_PSSpecifier;
-          CEOF
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -dynamiclib \
-            -Wno-dollar-in-identifier-extension \
-            -install_name '/System/Library/PrivateFrameworks/Preferences.framework/Preferences' \
-            -compatibility_version 1 -current_version 1 \
-            -o "$RUNNER_TEMP/PreferencesStub" "$RUNNER_TEMP/ps_stub.c"
-          for s in _OBJC_CLASS_$_PSListController _OBJC_METACLASS_$_PSListController _OBJC_CLASS_$_PSSpecifier; do
-            nm -gU "$RUNNER_TEMP/PreferencesStub" | grep -Fq "$s" || { echo "FATAL: 桩缺符号 $s"; nm -gU "$RUNNER_TEMP/PreferencesStub"; exit 1; }
-          done
-          # 第二个桩：让产物里出现一条 LC_LOAD_DYLIB = @loader_path/Bottom-xPrefs，
-          # 运行时 dyld 按「和 BXBLPage 同目录」去找面板原版二进制（打包时它就在旁边）。
-          # 空文件即可，原版类靠运行时按名字解析，不需要符号。
-          : > "$RUNNER_TEMP/empty_stub.c"
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -dynamiclib \
-            -install_name '@loader_path/Bottom-xPrefs' -compatibility_version 1 -current_version 1 \
-            -o "$RUNNER_TEMP/BottomPrefsStub" "$RUNNER_TEMP/empty_stub.c"
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation "$RUNNER_TEMP/PreferencesStub" "$RUNNER_TEMP/BottomPrefsStub" -install_name '@loader_path/BXBLPage' -o "$B/BXBLPage" BXBlacklistPrefs.m
-          otool -L "$B/BXBLPage" | grep -q '@loader_path/Bottom-xPrefs' || { echo "FATAL: 未链接 @loader_path/Bottom-xPrefs（原版面板类会缺失）"; otool -L "$B/BXBLPage"; exit 1; }
-          otool -L "$B/BXBLPage" | grep -q 'PrivateFrameworks/Preferences.framework/Preferences' || { echo "FATAL: 未链接 Preferences"; otool -L "$B/BXBLPage"; exit 1; }
-          # otool -L 第一行是 LC_ID_DYLIB，形如「@loader_path/BXBLPage (compatibility version ...)」，
-          # 所以按行首匹配安装名，不能拿 BXBLPage$ 去锚行尾（0.4.16.27 首跑就是被这条误判挂掉的）。
-          otool -L "$B/BXBLPage" | grep -qE '^[[:space:]]*@loader_path/BXBLPage \(' || { echo "FATAL: install_name 不对"; otool -L "$B/BXBLPage"; exit 1; }
-          "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBLPage"
-          ldid -S "$B/BXBLPage"
-          otool -hv "$B/BXBLPage" | grep -q arm64e || { echo "FATAL: BXBLPage 缺 arm64e"; exit 1; }
-          otool -hv "$B/BXBLPage" | grep -qw arm64 || { echo "FATAL: BXBLPage 缺 arm64"; exit 1; }
-          for s in "BXBLListController" "PSListController" "bxSwitchChanged:" "v87: blpage image build=" \
-                   "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]" \
-                   "BXBLPageHost" "v88: host on top of" "v88: host ready rows=" "v91: sources" "v90: app filter" "v90: signals" "v90: keep " "v90: drop " "show all switched to" \
-                   "v92: plist readable=" "v92: apple-keep "; do
-            grep -Fq "$s" "$B/BXBLPage" || { echo "FATAL: BXBLPage 缺字符串 $s"; exit 1; }
-          done
-          # 0.4.16.25 教训：基类不能是 UITableViewController，面板校验子页面类不过。
-          if grep -Fq "UITableViewController" "$B/BXBLPage"; then
-            echo "FATAL: 页面类基类不对（UITableViewController 会让面板报加载偏好包失败）"; exit 1
-          fi
-          echo "BXBLPage 就绪: $(ls -l "$B")"
+
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: bxedgeswipeback-v28
-          path: |
-            ${{ runner.temp }}/BXEdgeSwipeBack.dylib
-            ${{ runner.temp }}/Bottom-xPrefs.page/BXBLPage
+          path: ${{ runner.temp }}/BXEdgeSwipeBack.dylib
           if-no-files-found: error

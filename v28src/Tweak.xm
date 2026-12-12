@@ -26,11 +26,6 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdarg.h>
 #include <math.h>
-#include <dlfcn.h>
-#include <string.h>
-#include <stdlib.h>
-#include <mach-o/dyld.h>
-#include <notify.h>
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -208,543 +203,43 @@ static BOOL BXDebugLog(void) {
     return BXPrefBool(@"DebugLog", NO);
 }
 
-/* v71: 用户可调滑条，默认 1.0 完全复现 v64 手感。
- *   BackSpeed    -> 返回动画速度：调低=过渡变慢，调高=过渡更快（时长 = 0.08 / speed）
- *   GestureRange -> 需要滑动的距离：调低=小幅即触发，调高=必须滑够距离（不再认速度捷径）
- * 只在有手势时读取，事件驱动：没有定时器、没有轮询、没有常驻线程，
- * App 空闲时零开销；并且最多每秒读一次。 */
+/* v70: user-tunable sliders. Keep the exact v42/v64 default feel:
+ * speed 1.0 -> 0.08s fade; range 1.0 -> 52px / 36px gates. Read live from
+ * cfprefsd on each gesture (cheap, event driven, no timer/poll/daemon). */
 static double BXPrefDouble(NSString *key, double fallback) {
     if (!key.length) return fallback;
-
     CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
     CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    double d = fallback;
     if (cfKey && cfDomain) {
-        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
-        if (value) {
-            double result = fallback;
-            if (CFGetTypeID(value) == CFNumberGetTypeID()) {
-                CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &result);
-            }
-            CFRelease(value);
-            CFRelease(cfKey);
-            CFRelease(cfDomain);
-            return result;
-        }
+        CFPropertyListRef v = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID())
+            CFNumberGetValue((CFNumberRef)v, kCFNumberDoubleType, &d);
+        if (v) CFRelease(v);
     }
     if (cfKey) CFRelease(cfKey);
     if (cfDomain) CFRelease(cfDomain);
-
-    /* 沙盒 App 读不到 cfprefsd 域时退回读共享 plist（路径同 BXPrefBool） */
-    for (NSString *path in @[
-        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
-    ]) {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
-        if (!dict) continue;
-        id obj = dict[key];
-        if ([obj isKindOfClass:[NSNumber class]]) return [obj doubleValue];
-    }
-    return fallback;
+    return d;
 }
 
-static double sBXAnimScale = 1.0;
-static double sBXRangeScale = 1.0;
-static CFAbsoluteTime sBXSliderReadAt = 0;
-
-static void BXReloadSliderPrefs(void) {
-    double speed = BXPrefDouble(@"BackSpeed", 1.0);
-    double range = BXPrefDouble(@"GestureRange", 1.0);
-    if (speed < 0.1) speed = 0.1;
-    if (speed > 3.0) speed = 3.0;
-    if (range < 0.5) range = 0.5;
-    if (range > 4.0) range = 4.0;
-    sBXAnimScale = speed;
-    sBXRangeScale = range;
-    sBXSliderReadAt = CFAbsoluteTimeGetCurrent();
+static double BXSpeedValue(void) {
+    double s = BXPrefDouble(@"BackSpeed", 1.0);
+    if (s < 0.3) s = 0.3;
+    if (s > 3.0) s = 3.0;
+    return s;
 }
 
-static void BXEnsureSliderPrefs(void) {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sBXSliderReadAt == 0 || (now - sBXSliderReadAt) > 1.0) BXReloadSliderPrefs();
-}
-
-/* v77: 一次性把黑名单/白名单两个数组读出来（原来是两个键各读一遍，
- * 走文件回退时同一份 plist 要解析两次）。读取路径与 BXPrefBool /
- * BXPrefDouble 完全一致：先 cfprefsd 域，两个键都拿不到再退回共享 plist
- * 文件——沙箱 App 有时拿不到别的 App 的域。数组/集合都认。 */
-static NSUInteger sBXBlackN = 0, sBXWhiteN = 0;
-static NSInteger sBXBlackSrc = -1;   /* 0=cfprefsd 1=plist 文件 -1=没读到 */
-static NSArray *sBXBlackIDs = nil;
-static NSArray *sBXWhiteIDs = nil;
-
-static NSArray *BXIDsFromValue(id raw) {
-    NSMutableArray *out = [NSMutableArray array];
-    if ([raw isKindOfClass:[NSArray class]]) {
-        for (id item in (NSArray *)raw) {
-            if ([item isKindOfClass:[NSString class]]) [out addObject:item];
-        }
-    } else if ([raw isKindOfClass:[NSSet class]]) {
-        for (id item in (NSSet *)raw) {
-            if ([item isKindOfClass:[NSString class]]) [out addObject:item];
-        }
-    } else if ([raw isKindOfClass:[NSString class]]) {
-        /* 原版页面可能把黑名单存成一个逗号/分号/换行分隔的字符串 */
-        for (NSString *part in [(NSString *)raw
-                componentsSeparatedByCharactersInSet:
-                    [NSCharacterSet characterSetWithCharactersInString:@",;\n "]]) {
-            if (part.length) [out addObject:part];
-        }
-    }
-    return out;
-}
-
-static NSDictionary *BXLoadBlockPrefs(void) {
-    NSMutableDictionary *out = [NSMutableDictionary dictionary];
-    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
-    if (cfDomain) {
-        CFStringRef keys[2] = {
-            CFStringCreateWithCString(NULL, "UserBlocklist", kCFStringEncodingUTF8),
-            CFStringCreateWithCString(NULL, "UserWhitelist", kCFStringEncodingUTF8)
-        };
-        for (int i = 0; i < 2; i++) {
-            if (!keys[i]) continue;
-            CFPropertyListRef value = CFPreferencesCopyAppValue(keys[i], cfDomain);
-            if (value) {
-                NSArray *ids = BXIDsFromValue((__bridge id)value);
-                if (ids.count) out[(__bridge NSString *)keys[i]] = ids;
-                CFRelease(value);
-            }
-            CFRelease(keys[i]);
-        }
-        CFRelease(cfDomain);
-    }
-    if (out.count) { sBXBlackSrc = 0; return out; }
-
-    for (NSString *path in @[
-        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
-        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
-    ]) {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
-        if (!dict) continue;
-        NSArray *black = BXIDsFromValue(dict[@"UserBlocklist"]);
-        NSArray *white = BXIDsFromValue(dict[@"UserWhitelist"]);
-        if (black.count) out[@"UserBlocklist"] = black;
-        if (white.count) out[@"UserWhitelist"] = white;
-        if (out.count) { sBXBlackSrc = 1; break; }
-    }
-    if (!out.count) sBXBlackSrc = -1;
-    return out;
-}
-
-/* ---------------- v77: 黑名单（按 App 停用整个插件） ----------------
- *
- * 判定优先级（与设置面板「黑名单」页面写入的键一致）：
- *   1. bid 在 UserWhitelist 里  -> 放行（用户手动恢复过的 App）
- *   2. bid 在 UserBlocklist 里  -> 屏蔽
- *   3. 都没写                    -> 默认：系统 App 屏蔽，其它 App 放行
- * 第 3 条就是「安装自带默认配置：系统 App 默认不生效」——用代码默认值实现，
- * 不预置 plist，所以升级、重装、用户清缓存后默认值依然在，也不会覆盖用户改动。
- *
- * 只在手势回调 / 装识别器的瞬间读取，结果缓存 1 秒；没有定时器、没有轮询、
- * 没有常驻线程，被屏蔽的 App 里连识别器都不会挂上去，后台零开销。 */
-static BOOL BXBundleLooksSystem(NSString *bid) {
-    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return YES;
-    return [bid hasPrefix:@"com.apple."];
-}
-
-/* 日志里直接打印黑名单内容（截断到 200 字符），这样「屏蔽了没生效」一眼就能看出
- * 到底写进去的是哪个 bundle id——重签名 App 的 id 经常和 App Store 版不一样。 */
-static NSString *BXIDListDump(NSArray *a) {
-    if (![a isKindOfClass:[NSArray class]] || a.count == 0) return @"(none)";
-    NSString *s = [a componentsJoinedByString:@","];
-    return s.length > 200 ? [s substringToIndex:200] : s;
-}
-
-/* ---------------- v82: 黑名单的第二条投递通道 ----------------
- * 沙箱 App 经常读不到插件的偏好域（日志 src=-1 就是这种）：cfprefsd 不给非本域
- * 的 App 返回，共享 plist 文件也在沙箱外。读不到就等于黑名单为空，那个 App 里
- * 插件照旧生效——这就是「屏蔽了还能返回」的主因。
- * 补一条不依赖偏好文件的通道：
- *   App 启动 -> 发一次 .req；SpringBoard 收到就把手上的黑名单用 .set 广播出来；
- *   设置里改动 -> 面板发 Darwin 通知，SpringBoard 收到立刻重播 .set；
- *   App 收到 .set 就缓存在内存，判定时偏好读不到就用缓存。
- * 全部由事件驱动：没有定时器、没有轮询、没有常驻线程，后台零开销。 */
-static NSString *const kBXBLReq     = @"com.colorblack.bottomx.bl.req";
-static NSString *const kBXBLSet     = @"com.colorblack.bottomx.bl.set";
-static NSString *const kBXBLDiag    = @"com.colorblack.bottomx.bl.diag";
-static NSString *const kBXBLChanged = @"com.colorblack.bottomx.settings.changed";
-
-static NSSet *sBXDistBlack = nil;
-static NSSet *sBXDistWhite = nil;
-static BOOL sBXDistBooted = NO;
-static BOOL sBXDistIsSB = NO;
-static int sBXDistAsks = 0;
-static CFAbsoluteTime sBXDistAskAt = 0;
-
-static NSString *BXTrimID(NSString *s) {
-    if (![s isKindOfClass:[NSString class]]) return nil;
-    NSString *t = [s stringByTrimmingCharactersInSet:
-                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    return t.length ? t.lowercaseString : nil;
-}
-
-static NSSet *BXNormalizedIDSet(NSArray *a) {
-    NSMutableSet *out = [NSMutableSet set];
-    if (![a isKindOfClass:[NSArray class]]) return out;
-    for (id item in a) {
-        NSString *t = BXTrimID(item);
-        if (t) [out addObject:t];
-    }
-    return out;
-}
-
-static NSString *BXSelfBundle(void) {
-    return [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-}
-
-/* iOS 的 SDK 头里不声明 Distributed 通知中心（只在 macOS 上有），但 CoreFoundation
- * 里这个符号是存在的，所以按指针取，取不到就整条广播通道自动不启用，退回 Darwin
- * 通知 + 重读偏好那条路。这样既不会编译失败，也不会链接失败。 */
-typedef CFNotificationCenterRef (*BXDistCenterFn)(void);
-
-static CFNotificationCenterRef BXBLDistributedCenter(void) {
-    static BXDistCenterFn fn = NULL;
-    static BOOL searched = NO;
-    if (!searched) {
-        searched = YES;
-        fn = (BXDistCenterFn)dlsym(RTLD_DEFAULT, "CFNotificationCenterGetDistributedCenter");
-    }
-    return fn ? fn() : NULL;
-}
-
-static void BXBLPost(NSString *name, NSDictionary *payload) {
-    CFNotificationCenterRef d = BXBLDistributedCenter();
-    if (!d) return;
-    CFNotificationCenterPostNotification(d, (__bridge CFStringRef)name, NULL,
-                                         (__bridge CFDictionaryRef)(payload ?: @{}), true);
-}
-
-static void BXBLBroadcast(void) {
-    NSDictionary *prefs = BXLoadBlockPrefs();
-    NSArray *black = prefs[@"UserBlocklist"] ?: @[];
-    NSArray *white = prefs[@"UserWhitelist"] ?: @[];
-    if (black.count) sBXDistBlack = BXNormalizedIDSet(black);
-    if (white.count) sBXDistWhite = BXNormalizedIDSet(white);
-    BXBLPost(kBXBLSet, @{ @"black": black, @"white": white });
-    BXLog(@"v82: broadcast black=%lu white=%lu src=%ld ids=%@",
-          (unsigned long)black.count, (unsigned long)white.count,
-          (long)sBXBlackSrc, BXIDListDump(black));
-}
-
-static void BXBLAsk(void) {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sBXDistAsks >= 3 || (now - sBXDistAskAt) < 2.0) return;
-    sBXDistAsks++;
-    sBXDistAskAt = now;
-    BXBLPost(kBXBLReq, @{ @"bundle": BXSelfBundle() });
-}
-
-static void BXBLDistRecv(CFNotificationCenterRef center, void *observer, CFStringRef name,
-                         const void *object, CFDictionaryRef userInfo) {
-    NSString *nm = (__bridge NSString *)name;
-    if (!nm) return;
-    NSDictionary *info = (__bridge NSDictionary *)userInfo;
-    if ([nm isEqualToString:kBXBLSet]) {
-        NSSet *b = BXNormalizedIDSet(info[@"black"]);
-        NSSet *w = BXNormalizedIDSet(info[@"white"]);
-        if (b.count || w.count) { sBXDistBlack = b; sBXDistWhite = w; }
-        BXLog(@"v82: dist recv black=%lu white=%lu",
-              (unsigned long)sBXDistBlack.count, (unsigned long)sBXDistWhite.count);
-    } else if ([nm isEqualToString:kBXBLReq]) {
-        if (sBXDistIsSB) BXBLBroadcast();
-    } else if ([nm isEqualToString:kBXBLDiag]) {
-        BXLog(@"v82: app diag bundle=%@ blocked=%@ black=%@ white=%@ src=%@ ids=%@",
-              info[@"bundle"], info[@"blocked"], info[@"black"], info[@"white"],
-              info[@"src"], info[@"ids"]);
-    }
-}
-
-static void BXBLNotifyWatch(void);
-
-static void BXBLDistBoot(BOOL isSB) {
-    if (sBXDistBooted) return;
-    sBXDistBooted = YES;
-    sBXDistIsSB = isSB;
-    CFNotificationCenterRef d = BXBLDistributedCenter();
-    if (d) {
-        CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLSet,
-                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLReq,
-                                        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    }
-    BXBLNotifyWatch();
-    if (isSB) {
-        BXBLBroadcast();
-    } else {
-        BXLoadBlockPrefs();
-        BXBLAsk();
-    }
-}
-
-static BOOL BXComputeBlocked(void) {
-    NSString *raw = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-    NSString *bid = BXTrimID(raw) ?: @"";
-    NSDictionary *prefs = BXLoadBlockPrefs();
-    NSMutableArray *black = [NSMutableArray array];
-    NSMutableArray *white = [NSMutableArray array];
-    if ([prefs[@"UserBlocklist"] isKindOfClass:[NSArray class]])
-        [black addObjectsFromArray:prefs[@"UserBlocklist"]];
-    if ([prefs[@"UserWhitelist"] isKindOfClass:[NSArray class]])
-        [white addObjectsFromArray:prefs[@"UserWhitelist"]];
-    /* 偏好一条都没读到（沙箱拦的）就用 SpringBoard 广播来的缓存；缓存也空就再问一次 */
-    if (!black.count && !white.count) {
-        if (sBXDistBlack.count) [black addObjectsFromArray:[sBXDistBlack allObjects]];
-        if (sBXDistWhite.count) [white addObjectsFromArray:[sBXDistWhite allObjects]];
-        if (black.count) sBXBlackSrc = 2;
-        else BXBLAsk();
-    }
-    NSSet *blackSet = BXNormalizedIDSet(black);
-    NSSet *whiteSet = BXNormalizedIDSet(white);
-    sBXWhiteN = whiteSet.count;
-    sBXBlackN = blackSet.count;
-    sBXBlackIDs = [blackSet allObjects];
-    sBXWhiteIDs = [whiteSet allObjects];
-    if (bid.length && [whiteSet containsObject:bid]) return NO;
-    if (bid.length && [blackSet containsObject:bid]) return YES;
-    return BXBundleLooksSystem(raw);
-}
-
-static BOOL sBXBlocked = NO;
-static CFAbsoluteTime sBXBlockReadAt = 0;
-
-static BOOL BXAppBlocked(void) {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sBXBlockReadAt == 0 || (now - sBXBlockReadAt) > 1.0) {
-        BOOL blocked = BXComputeBlocked();
-        if (blocked != sBXBlocked) {
-            BXLog(@"v78: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@ blackIds=%@ whiteIds=%@",
-                  blocked, (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
-                  (long)sBXBlackSrc, [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-                  BXIDListDump(sBXBlackIDs), BXIDListDump(sBXWhiteIDs));
-        }
-        sBXBlocked = blocked;
-        sBXBlockReadAt = now;
-    }
-    return sBXBlocked;
-}
-
-/* v82: 设置里改完黑名单，面板会 post 一条 Darwin 通知（小白条原版也是这么做的）。
- * 每个进程监听一次：SpringBoard 收到就重读偏好并广播，App 收到就作废缓存重新判定。
- * 纯事件驱动，不留定时器。 */
-static int sBXBLNotifyToken = 0;
-
-static void BXBLNotifyWatch(void) {
-    if (sBXBLNotifyToken) return;
-    int rc = notify_register_dispatch(kBXBLChanged.UTF8String, &sBXBLNotifyToken,
-                             dispatch_get_main_queue(), ^(int token) {
-        sBXBlockReadAt = 0;
-        sBXDistAskAt = 0;
-        if (sBXDistIsSB) {
-            BXBLBroadcast();
-        } else {
-            BXLoadBlockPrefs();
-            if (!sBXBlackN && !sBXWhiteN) BXBLAsk();
-        }
-        BXLog(@"v82: settings changed notify, re-evaluated blocked=%d black=%lu src=%ld",
-              BXAppBlocked(), (unsigned long)sBXBlackN, (long)sBXBlackSrc);
-    });
-    if (rc != NOTIFY_STATUS_OK) {
-        sBXBLNotifyToken = 0;
-        BXLog(@"v82: notify watch failed rc=%d", rc);
-    }
-}
-
-/* v78: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
- * （BXSileoPackageBackFix.dylib），它自己往页面挂手势，不受本文件管。
- * 只挡 Tweak.xm 这条路的话，把 Sileo 加进黑名单它照样会返回，所以在这里给
- * 那个类的 gestureRecognizerShouldBegin: 加一道闸：黑名单命中直接 NO，
- * 取消屏蔽后转调原实现。类不在就什么都不做，非 Sileo 环境零影响。
- *
- * v78 修正两点（现场日志证实「屏蔽了还是能返回」）：
- *   1. 那份 dylib 里有两个手势代理类，BXEdgePanV3Delegate 之前漏拦了，
- *      它同样是横向返回的实现者——现在两个类一起加闸。
- *   2. 本文件先加载、那份 dylib 后加载， ctor 时它的类还不存在，闸等于没装。
- *      所以未装成功时允许重试（创建自己代理类时、扫窗口时各补一次，
- *      装成功就永久停止；没有定时器，不额外耗电）。 */
-static BOOL sBXSileoFixGated = NO;
-
-static BOOL sBXSileoShouldBeginGate(id me, SEL sel, UIGestureRecognizer *g, IMP orig) {
-    if (BXAppBlocked()) return NO;
-    if (orig) return ((BOOL (*)(id, SEL, id))orig)(me, sel, g);
-    return YES;
-}
-
-/* v82: 两份 dylib 里都有叫 BXEdgePanV3Delegate 的类，objc_getClass 只会返回先注册的
- * 那一个，按名字加闸很可能闸在自己类上，那份 dylib 反而没人管——这就是「黑名单里
- * 屏蔽了还能返回」的直接原因：BXSileoPackageBackFix.dylib 自己完全不看黑名单
- * （它的二进制里连 UserBlocklist 这个字符串都没有），横向返回是它做的。
- * 改成按「实现落在哪个镜像」找闸：只要 gestureRecognizerShouldBegin: /
- * gestureRecognizer:shouldReceiveTouch: 的当前 IMP 来自那份 dylib（它自己的代理类，
- * 或者它替换掉的系统 delegate 实现），一律加闸；未屏蔽时原样转调，行为不变。 */
-static IMP sBXGatedIMPs[16];
-static int sBXGatedN = 0;
-
-static const char *BXSileoFixImageName(void) {
-    uint32_t n = _dyld_image_count();
-    for (uint32_t i = 0; i < n; i++) {
-        const char *nm = _dyld_get_image_name(i);
-        if (nm && strstr(nm, "BXSileoPackageBackFix.dylib")) return nm;
-    }
-    return NULL;
-}
-
-static BOOL BXImpFromSileoFix(IMP imp) {
-    if (!imp) return NO;
-    Dl_info info;
-    if (!dladdr((void *)imp, &info) || !info.dli_fname) return NO;
-    return strstr(info.dli_fname, "BXSileoPackageBackFix.dylib") != NULL;
-}
-
-static BOOL BXGateMethod(Class cls, SEL sel, BOOL twoArg) {
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return NO;
-    IMP orig = method_getImplementation(m);
-    if (!BXImpFromSileoFix(orig)) return NO;
-    for (int i = 0; i < sBXGatedN; i++) if (sBXGatedIMPs[i] == orig) return NO;
-    if (sBXGatedN >= (int)(sizeof(sBXGatedIMPs) / sizeof(sBXGatedIMPs[0]))) return NO;
-    IMP gate;
-    if (!twoArg) {
-        gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
-            return sBXSileoShouldBeginGate(me, sel, g, orig);
-        });
-    } else {
-        gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UITouch *touch) {
-            if (BXAppBlocked()) return NO;
-            return ((BOOL (*)(id, SEL, id, id))orig)(me, sel, g, touch);
-        });
-    }
-    method_setImplementation(m, gate);
-    sBXGatedIMPs[sBXGatedN++] = orig;
-    BXLog(@"v82: gated %s on %s", sel_getName(sel), class_getName(cls));
-    return YES;
-}
-
-static int BXGateOneSileoClass(const char *name) {
-    Class cls = objc_getClass(name);
-    if (!cls) return 0;
-    int n = 0;
-    if (BXGateMethod(cls, @selector(gestureRecognizerShouldBegin:), NO)) n++;
-    if (BXGateMethod(cls, @selector(gestureRecognizer:shouldReceiveTouch:), YES)) n++;
-    return n;
-}
-
-static int BXGateSileoClassesInImage(void) {
-    if (!BXSileoFixImageName()) return 0;   /* 那份 dylib 没进本进程，什么都不做 */
-    unsigned int count = 0;
-    Class *list = objc_copyClassList(&count);
-    if (!list) return 0;
-    int gated = 0;
-    SEL sels[2] = { @selector(gestureRecognizerShouldBegin:),
-                    @selector(gestureRecognizer:shouldReceiveTouch:) };
-    for (unsigned int i = 0; i < count; i++) {
-        for (int s = 0; s < 2; s++) {
-            if (BXGateMethod(list[i], sels[s], s == 1)) gated++;
-        }
-    }
-    free(list);
-    BXLog(@"v82: sileo fix scan classes=%u gated=%d", count, gated);
-    return gated;
-}
-
-/* v82: 那份 dylib 真正的返回动作是它自己 hook -[UIWindow sendEvent:] 之后调
- * -[UINavigationController popViewControllerAnimated:]（二进制里就有这个 selector），
- * 光拦手势代理拦不住。这里给 pop 加一道「调用方是谁」的闸：本进程命中黑名单、
- * 且这次 pop 是从 BXSileoPackageBackFix.dylib 里发出来的，直接吞掉；
- * App 自己的返回按钮、系统侧滑都不受影响。 */
-static BOOL sBXNavPopGated = NO;
-
-static BOOL BXCallerFromSileoFix(void *ret) {
-    if (!ret) return NO;
-    Dl_info info;
-    if (!dladdr(ret, &info) || !info.dli_fname) return NO;
-    return strstr(info.dli_fname, "BXSileoPackageBackFix.dylib") != NULL;
-}
-
-static int BXGateSileoPop(void) {
-    if (sBXNavPopGated) return 1;
-    SEL sel = @selector(popViewControllerAnimated:);
-    Method m = class_getInstanceMethod([UINavigationController class], sel);
-    if (!m) return 0;
-    IMP orig = method_getImplementation(m);
-    IMP gate = imp_implementationWithBlock(^UIViewController *(id me, BOOL animated) {
-        if (BXAppBlocked() && BXCallerFromSileoFix(__builtin_return_address(0))) {
-            BXLog(@"v82: veto pop from sileo fix in blocked app");
-            return nil;
-        }
-        return ((UIViewController *(*)(id, SEL, BOOL))orig)(me, sel, animated);
-    });
-    method_setImplementation(m, gate);
-    sBXNavPopGated = YES;
-    BXLog(@"v82: popViewControllerAnimated gate installed");
-    return 1;
-}
-
-static void BXGateSileoFix(void) {
-    if (sBXSileoFixGated) return;
-    int n = BXGateSileoClassesInImage();
-    if (n == 0) {
-        n = BXGateOneSileoClass("BXSileoPackageBackDelegate") +
-            BXGateOneSileoClass("BXEdgePanV3Delegate");
-    }
-    if (BXGateSileoPop()) n++;
-    if (n == 0) return;
-    sBXSileoFixGated = YES;
-    BXLog(@"v78: sileo fix gate installed gated=%d blocked=%d", n, sBXBlocked);
-}
-
-/* v87: 自检面板 bundle 里那份页面可执行文件 BXBLPage：装到哪了、多大、dlopen 成不成功。
- * 0.4.16.27 起黑名单页不再是独立偏好 bundle（面板里用 bundle= 跳外部 bundle 在你机器上
- * 报 error loading the preference bundle），而是 Bottom-xPrefs.bundle 自己的可执行文件，
- * 入口只写 detail=类名，和小白条原版那四个子页同一个路子。只在 ctor 跑一次，
- * 两次 stat 加一次可选 dlopen，不留定时器。非设置进程只查文件，不加载。 */
-static void BXProbeBLBundle(void) {
-    static BOOL sBXBLProbed = NO;
-    if (sBXBLProbed) return;
-    sBXBLProbed = YES;
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL hostPrefs = objc_getClass("PSListController") != Nil;
-    NSArray *dirs = @[ @"/Library/PreferenceBundles/Bottom-xPrefs.bundle",
-                       @"/var/jb/Library/PreferenceBundles/Bottom-xPrefs.bundle" ];
-    for (NSString *dir in dirs) {
-        BOOL isDir = NO;
-        if (![fm fileExistsAtPath:dir isDirectory:&isDir]) {
-            BXLog(@"v87: panel probe %@ missing", dir);
-            continue;
-        }
-        NSString *exe = [dir stringByAppendingString:@"/BXBLPage"];
-        NSString *orig = [dir stringByAppendingString:@"/Bottom-xPrefs"];
-        NSDictionary *ea = [fm attributesOfItemAtPath:exe error:nil];
-        NSDictionary *oa = [fm attributesOfItemAtPath:orig error:nil];
-        BXLog(@"v87: panel probe %@ isdir=%d page=%@ mode=%@ orig=%@ host=%d", dir, isDir,
-              ea[NSFileSize] ?: @"-", ea[NSFilePosixPermissions] ?: @"missing",
-              oa[NSFileSize] ?: @"-", hostPrefs);
-        if (!hostPrefs || !ea) continue;
-        void *handle = dlopen([exe UTF8String], RTLD_NOW);
-        const char *err = handle ? "" : (dlerror() ?: "unknown");
-        BXLog(@"v87: panel dlopen ok=%d cls=%d err=%s", handle != NULL,
-              objc_getClass("BXBLListController") != Nil, err);
-    }
+static double BXRangeScale(void) {
+    double s = BXPrefDouble(@"GestureRange", 1.0);
+    if (s < 0.5) s = 0.5;
+    if (s > 2.0) s = 2.0;
+    return s;
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
- * tweak is now always on; the two gesture sub-switches still work as before.
- * v77: "always on" now means "on outside the blacklist". */
+ * tweak is now always on; the two gesture sub-switches still work as before. */
 static BOOL BXMasterEnabled(void) {
-    return !BXAppBlocked();
+    return YES;
 }
 
 static BOOL BXEdgeEnabled(void) {
@@ -845,34 +340,11 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
  * v18: use a cheap cross-fade instead of a full-layer push; the push snapshot
  * looked choppy when the device was forced to 120Hz. */
 static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype) {
-    BXEnsureSliderPrefs();
-    NSTimeInterval duration = kBXPopDuration / sBXAnimScale;
-    BXLog(@"v72: back anim duration=%.3f animScale=%.2f", duration, sBXAnimScale);
-
-    /* v73: 统一成「整窗快照淡出」。原先给 nav.view / 呈现容器加 CATransition，时长
-     * 一样，但各层级被动画的图层不同，App 自己的布局动画会顶掉或提前结束它，看起来
-     * 就快慢不一。快照盖在窗口最上层按固定时长淡出，任何层级都一致；
-     * userInteractionEnabled=NO 让触摸穿透，不挡下一次返回手势。 */
-    UIWindow *window = BXKeyWindow() ?: view.window;
-    UIView *snap = window ? [window snapshotViewAfterScreenUpdates:NO] : nil;
-    if (snap) {
-        snap.frame = window.bounds;
-        snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        snap.userInteractionEnabled = NO;
-        [window addSubview:snap];
-        [UIView animateWithDuration:duration
-                              delay:0
-                            options:UIViewAnimationOptionCurveEaseOut
-                         animations:^{ snap.alpha = 0.0; }
-                         completion:^(BOOL finished) { [snap removeFromSuperview]; }];
-        return;
-    }
-
     if (!view || !view.layer) return;
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = duration;
+    tr.duration = kBXPopDuration * BXSpeedValue();
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
@@ -1243,7 +715,6 @@ static Class BXFilesNativePanDelegateClass(void) {
 
 static void BXInstallFilesNativePanOnTopVC(UINavigationController *nav) {
     if (!BXIsFilesApp()) return;
-    if (BXAppBlocked()) return;   /* v77: 黑名单里的 App 连原生返回也不装 */
     if (![nav isKindOfClass:[UINavigationController class]]) return;
     UIViewController *top = nil;
     @try { top = [nav topViewController]; } @catch (NSException *e) { return; }
@@ -1472,29 +943,6 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
-    /* v78: 每次返回都带上进程身份 + 当前黑名单判定，用来区分「我们做的返回」
-     * 和「别的 dylib / 系统自带侧滑」——日志里没有这一行却仍然能返回，就说明
-     * 那个 App 里的返回手势根本不是本插件提供的。 */
-    BXLog(@"v78: back request global=%d bundle=%@ blocked=%d black=%lu ids=%@",
-          isGlobal, [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
-          BXAppBlocked(), (unsigned long)sBXBlackN, BXIDListDump(sBXBlackIDs));
-    /* v82: 沙箱 App 写不进日志文件，这里把第一次判定的原始数据用分布式通知丢给
-     * SpringBoard 代写，这样「屏蔽了还能返回」到底是被哪条路返回的、黑名单读到了
-     * 几个，能直接从同一份日志里看到。每个进程只发一次。 */
-    static BOOL sBXDiagSent = NO;
-    if (!sBXDiagSent) {
-        sBXDiagSent = YES;
-        BXBLPost(kBXBLDiag, @{ @"bundle": BXSelfBundle(),
-                               @"blocked": @(sBXBlocked ? 1 : 0),
-                               @"black": @(sBXBlackN), @"white": @(sBXWhiteN),
-                               @"src": @(sBXBlackSrc), @"ids": BXIDListDump(sBXBlackIDs) });
-    }
-    /* v78: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
-    if (BXAppBlocked()) {
-        BXLog(@"v78: back skipped, app in blacklist bundle=%@",
-              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
-        return;
-    }
     if (BXTransitionInFlight()) {
         BXLog(@"back: skip, system transition already in flight");
         return;
@@ -1526,9 +974,8 @@ static void BXPerformBack(BOOL isGlobal) {
          * change is instant; the short fade layer animation is purely visual. */
         BXQuickBackAnimation(nav.view, kCATransitionFade, nil);
         [nav popViewControllerAnimated:NO];
-        BXLog(@"back: nav pop one level (quick fade) -> %@ bundle=%@",
-              NSStringFromClass([[nav topViewController] class]),
-              [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+        BXLog(@"back: nav pop one level (quick fade) -> %@",
+              NSStringFromClass([[nav topViewController] class]));
         return;
     }
 
@@ -1539,12 +986,12 @@ static void BXPerformBack(BOOL isGlobal) {
         UIView *container = uivc.view.superview ?: uivc.view;
         BXQuickBackAnimation(container, kCATransitionFade, nil);
         [uivc dismissViewControllerAnimated:NO completion:nil];
-        BXLog(@"back: dismiss one presented VC (quick fade) bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+        BXLog(@"back: dismiss one presented VC (quick fade)");
         return;
     }
 
     if (BXWKWebGoBack(window, 0)) {
-        BXLog(@"back: webview go back one page bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+        BXLog(@"back: webview go back one page");
         return;
     }
 
@@ -1563,12 +1010,12 @@ static void BXPerformBack(BOOL isGlobal) {
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
             [app performSelector:suspendSel];
 #pragma clang diagnostic pop
-            BXLog(@"back: at root, go home bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+            BXLog(@"back: at root, go home");
         } else {
             BXLog(@"back: at root, no home selector available");
         }
     } else {
-        BXLog(@"back: at root, global stop (no go-home) bundle=%@", [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+        BXLog(@"back: at root, global stop (no go-home)");
     }
 }
 
@@ -1945,20 +1392,18 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     /* Direction must be horizontal. On Changed use only the strict distance
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
-    /* v71: 返回范围只管距离门限（52 / 36 × range），默认 1.0 与 v64 逐条一致。
-     *   range < 1 → 距离更短，Ended 仍保留 v64 的速度捷径
-     *   range > 1 → 只认距离：必须滑够 trigDist，快速轻扫也不再触发
-     * 返回速度滑条已改为只管返回动画时长，不参与手势判定。 */
-    BXEnsureSliderPrefs();
-    CGFloat trigDist = kBXTriggerDistance * sBXRangeScale;
-    CGFloat changedDist = kBXChangedTriggerDist * sBXRangeScale;
-    BOOL rangeStrict = (sBXRangeScale > 1.005);
+    /* v70: gesture-range slider scales every distance gate together, so a
+     * small/large range is immediately felt. Defaults (scale 1.0) reproduce
+     * the exact v64 thresholds: 52 / 36 / 220. */
+    CGFloat rangeScale = BXRangeScale();
+    CGFloat trigDist = kBXTriggerDistance * rangeScale;
+    CGFloat changedDist = kBXChangedTriggerDist * rangeScale;
+    CGFloat velGate = kBXVelocityGate * rangeScale;
 
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
     BOOL dirOK = isGlobal ? (d.x >= trigDist * 0.55)
                           : (d.x <= -trigDist * 0.55);
-    BOOL fastEnough = isGlobal ? (sv.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
@@ -1966,7 +1411,8 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
          * list cannot fire this. */
         enough = dirOK && (fabs(d.x) >= changedDist);
     } else {
-        enough = dirOK && (fabs(d.x) >= trigDist || (!rangeStrict && fastEnough));
+        BOOL fastEnough = isGlobal ? (sv.x >= velGate) : (v.x <= -velGate);
+        enough = dirOK && (fabs(d.x) >= trigDist || fastEnough);
     }
 
     if (!isGlobal && startValue) {
@@ -2095,10 +1541,6 @@ static void BXAddActionMethod(void) {
 
 static void BXInstallOnWindow(UIWindow *window) {
     if (![window isKindOfClass:[UIWindow class]]) return;
-    /* v77: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
-     * 经过我们的手势。用户在设置页取消屏蔽后回到该 App，didBecomeActive 会再
-     * 次扫描窗口并装上，不需要重启。 */
-    if (BXAppBlocked()) return;
     if (objc_getAssociatedObject(window, &kBXInstalledKey)) return;
 
     id delegate = BXDelegate();
@@ -2153,10 +1595,6 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
-    /* v78: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。
-     * 那份 dylib 比我们后加载，所以这里每次扫窗口都补一次闸（装成即永久停止）。 */
-    BXGateSileoFix();
-    if (BXAppBlocked()) return;
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     for (UIWindow *w in [app windows]) BXInstallOnWindow(w);
@@ -2166,19 +1604,14 @@ static void BXSweepWindows(void) {
 
 /* v35: Path-A blacklist/whitelist editor lives in BXAppListHook.xm. */
 extern void BXALInstallAppListHook(void);
+/* v70: load AltList.framework so the integrated panel's pancake/leftPan
+ * blacklist cells (detail=ATLApplicationListMultiSelectionController) work. */
+extern void BXALEnsureATLClass(void);
 
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.springboard"]) {
-            /* v82: SpringBoard 不装手势，只当黑名单的「广播源」：它没沙箱，
-             * 偏好一定读得到，App 侧一问就答。除此之外和以前一样直接返回。 */
-            BXBLDistBoot(YES);
-            return;
-        }
-
-        /* v82: 先挂上黑名单广播的收发，后面第一次判定才可能拿到缓存。 */
-        BXBLDistBoot(NO);
+        if ([bid isEqualToString:@"com.apple.springboard"]) return;
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
@@ -2189,13 +1622,6 @@ __attribute__((constructor)) static void BXInit(void) {
 
         BXAddActionMethod();
         BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
-        /* v78: 记录本进程是否被黑名单屏蔽 + 条目数 + 读取来源 + 实际内容。
-         * src=0 走 cfprefsd，1 走共享 plist 文件，-1 两个都没读到（黑名单为空）。
-         * ids 就是黑名单里存的 bundle id 原文，直接对照设置里那个 App 的真实 id。 */
-        BXLog(@"v78: blocked=%d black=%lu white=%lu src=%ld bundle=%@ blackIds=%@ whiteIds=%@",
-              BXAppBlocked(), (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
-              (long)sBXBlackSrc, bid ?: @"?",
-              BXIDListDump(sBXBlackIDs), BXIDListDump(sBXWhiteIDs));
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook
@@ -2208,36 +1634,17 @@ __attribute__((constructor)) static void BXInit(void) {
         NSLog(@"[BXEdgeSwipeBack] v64 init bundle=%@ files=%d log=%@",
               bid ?: @"?", BXIsFilesApp(), BXLogPath());
 
-        /* v78: 只要这个进程里存在 Preferences.framework 的 PSListController 就
-         * 装「黑名单」页面钩子。原来只认 bundle id == com.apple.Preferences，
-         * roothide / 多巴胺这类越狱会把主 bundle 路径重映射，某些情况下这个
-         * 字符串判定拿不到，导致页面永远是我们没改过的原版。
-         * 其它 App 里 objc_getClass 返回空，一次查表就跳过，不产生任何定时器。 */
-        BOOL mightHostPrefs = [bid isEqualToString:@"com.apple.Preferences"] ||
-                              objc_getClass("PSListController") != Nil;
-        BXLog(@"v78: applist install mightHostPrefs=%d pslist=%d bundle=%@",
-              mightHostPrefs, objc_getClass("PSListController") != Nil, bid ?: @"?");
-        if (mightHostPrefs) {
+        /* Only the Settings process needs the app-list editor hook. Retry a
+         * few times: Preferences.framework may still be loading at ctor time. */
+        if ([bid isEqualToString:@"com.apple.Preferences"]) {
             for (NSNumber *d in @[@0.0, @0.5, @2.0]) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                (int64_t)([d doubleValue] * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     BXALInstallAppListHook();
+                    BXALEnsureATLClass();
                 });
             }
-        }
-
-        /* v80: 顺手把自带黑名单面板 bundle 的落地情况写进日志（一次性的）。 */
-        BXProbeBLBundle();
-
-        /* v78: 那份独立 dylib 的类在本 dylib 之后才注册，ctor 这次可能扑空。
-         * 补两次一次性延迟重试（dispatch_after，不留定时器，不影响耗电）。 */
-        for (NSNumber *d in @[@0.6, @2.5]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                           (int64_t)([d doubleValue] * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                if (!sBXSileoFixGated) BXGateSileoFix();
-            });
         }
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
