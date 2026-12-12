@@ -356,6 +356,31 @@ static BOOL BXAppBlocked(void) {
     return sBXBlocked;
 }
 
+/* v75: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
+ * （BXSileoPackageBackFix.dylib），它自己往页面挂手势，不受本文件管。
+ * 只挡 Tweak.xm 这条路的话，把 Sileo 加进黑名单它照样会返回，所以在这里给
+ * 那个类的 gestureRecognizerShouldBegin: 加一道闸：黑名单命中直接 NO，
+ * 取消屏蔽后转调原实现。类不在就什么都不做，非 Sileo 环境零影响。 */
+static IMP sBXSileoShouldBeginOrig = NULL;
+static BOOL sBXSileoFixGated = NO;
+
+static void BXGateSileoFix(void) {
+    if (sBXSileoFixGated) return;
+    Class cls = objc_getClass("BXSileoPackageBackDelegate");
+    if (!cls) return;
+    SEL sel = @selector(gestureRecognizerShouldBegin:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    sBXSileoShouldBeginOrig = method_getImplementation(m);
+    IMP gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
+        if (BXAppBlocked()) return NO;
+        return ((BOOL (*)(id, SEL, id))sBXSileoShouldBeginOrig)(me, sel, g);
+    });
+    method_setImplementation(m, gate);
+    sBXSileoFixGated = YES;
+    BXLog(@"v75: sileo fix gate installed blocked=%d", sBXBlocked);
+}
+
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
  * tweak is now always on; the two gesture sub-switches still work as before.
  * v75: "always on" now means "on outside the blacklist". */
@@ -1750,6 +1775,9 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
+    /* v75: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
+    BXGateSileoFix();
+    if (BXAppBlocked()) return;
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return;
     for (UIWindow *w in [app windows]) BXInstallOnWindow(w);
