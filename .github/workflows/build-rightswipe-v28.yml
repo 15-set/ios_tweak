@@ -1,199 +1,439 @@
 name: build-rightswipe-v28
 
+
+
 on:
+
   push:
+
     branches: [rightswipe-v2]
+
   workflow_dispatch:
 
+
+
 permissions:
+
   contents: write
 
+
+
 jobs:
+
   build:
+
     runs-on: macos-15-intel
+
     defaults:
+
       run:
+
         working-directory: v28src
+
     steps:
+
       - name: 检出源码
+
         uses: actions/checkout@v4
 
+
+
       - name: 准备工具链
+
         run: |
+
           set -e
+
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
 
+
+
       # 缓存命中就跳过下载安装（Trae 习惯：不无脑重装）。theos 与 brew 分开缓存，
+
       # key 带 lockfile/yml 哈希，源码改动不会让 theos 缓存失效（增量构建）。
+
       - name: 缓存 theos（含 SDK 工具链）
+
         id: cache-theos
+
         uses: actions/cache@v4
+
         with:
+
           path: |
+
             ~/theos
+
             ~/Library/Caches/Homebrew
+
           key: ${{ runner.os }}-bx-theos-v1-${{ hashFiles('v28src/Makefile') }}
+
           restore-keys: |
+
             ${{ runner.os }}-bx-theos-v1-
 
+
+
       # ldid 不走 brew：Intel macOS 15 是 Homebrew Tier 3，ldid 没有 bottle，brew 只能
+
       # 源码编译，还会顺带"升级"镜像自带的 openssl@3 并在 brew link 阶段失败。
+
       # 直接用官方发布的 x86_64 预编译包，几秒完成，所以也不需要缓存。
+
       - name: 准备 ldid
+
         run: |
+
           set -e
+
           curl -fsSL -o "$RUNNER_TEMP/ldid.gz" \
+
             "https://github.com/sbingner/ldid/releases/download/v2.1.4%2B16.g5b8581c/ldid-osx.gz"
+
           gunzip -c "$RUNNER_TEMP/ldid.gz" > /usr/local/bin/ldid
+
           chmod +x /usr/local/bin/ldid
+
           # 预编译包链接的是 MacPorts 的 libz，换成系统自带的
+
           install_name_tool -change /opt/local/lib/libz.1.dylib /usr/lib/libz.1.dylib /usr/local/bin/ldid
+
           codesign -f -s - /usr/local/bin/ldid >/dev/null 2>&1 || true
+
           out=$(ldid 2>&1 || true)
+
           case "$out" in
+
             *"Library not loaded"*|*"dyld:"*) echo "FATAL: ldid 无法运行: $out"; exit 1;;
+
           esac
+
           echo "ldid 就位: $(command -v ldid)"
 
+
+
       - name: 安装 theos（缓存命中则跳过）
+
         if: steps.cache-theos.outputs.cache-hit != 'true'
+
         run: |
+
           for i in 1 2 3 4 5; do
+
             rm -rf "$HOME/theos"
+
             if git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"; then
+
               test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位" && break
+
             fi
+
             echo "theos clone attempt $i failed, retry in 5s"
+
             sleep 5
+
           done
+
           test -e "$HOME/theos/bin/dm.pl"
 
+
+
       - name: 校验缓存命中后的工具链
+
         run: |
+
           # 工具链缺失一律大声报错，不再用 || true 静默吞掉。
+
           command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 缺失"; exit 1; }
+
           test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
+
           echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
 
+
+
       - name: 编译（增量，不 make clean）
+
         run: |
+
           set -o pipefail
+
           unset THEOS_PACKAGE_SCHEME
+
           # 增量构建：只重编改动的 .xm；Theos 自身按 mtime 判断，不强行 make clean
+
           set +e
+
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+
           rc=${PIPESTATUS[0]}
+
           set -e
+
           if [ "$rc" != "0" ]; then
+
             echo "::error::编译失败 rc=$rc"
+
             grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+
             exit 1
+
           fi
 
+
+
       - name: 校验 dylib
+
         run: |
+
           set -e
+
           LIPO=$(xcrun -f lipo)
+
           unset THEOS_PACKAGE_SCHEME
+
           # 直接校验编译产物，不再 make package：那需要 dpkg，而 dpkg 在 Intel macOS 15
+
           # 上没有 bottle，源码编译连带依赖要 20 分钟。本流程只需要 dylib。
+
           DL="$PWD/.theos/obj/debug/BXEdgeSwipeBack.dylib"
+
           test -f "$DL" || { echo "FATAL: 未找到构建产物 $DL"; exit 1; }
+
           echo "dylib=$DL"
+
           cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+
           # 以前靠 make package 触发 theos 的 strip（TARGET_STRIP_FLAGS = -x）；不再打包后手动补回，
+
           # 否则产物会带上 _BXMasterEnabled 之类的本地符号，体积翻倍。
+
           "$(xcrun -sdk iphoneos -f strip)" -x "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+
           install_name_tool -id '@rpath/BXEdgeSwipeBack.dylib' "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+
           ldid -S "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit' && { echo "FATAL: 依赖越狱路径"; exit 1; } || true
+
           # v62: WebKit must NOT be a hard dependency. A strong WebKit load can
+
           # fail inside restricted system apps (Files), preventing the dylib
+
           # and its constructor from loading at all.
+
           otool -L "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qi 'WebKit.framework' && { echo "FATAL: 强依赖 WebKit（文件App会加载失败）"; exit 1; } || true
 
+
+
           echo "=== 必须存在：键盘+短信抑制判定 + v19 返回语义 ==="
+
           for s in \
+
             "shouldBegin skip keyboard/input chain" \
+
             "UITextEffectsWindow" "UIRemoteKeyboardWindow" \
+
             "UIInputView" \
+
             "messages: suppress gesture" "com.apple.MobileSMS" \
+
             "init v64.0.0" "v64: PROBE ctor entered bundle=" \
+
             "BackSpeed" "GestureRange" \
+
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
+
             "v42: bilibili - skip app-native-back yield" \
+
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
+
             "v58: bili sheet leaf=" "v58: bili leaf=" \
+
             "full yield to app" \
+
             "v60: files native pan installed on" \
+
             "v60: swizzled UINavigationController _layoutTopViewController" \
+
             "v60: files global window-pan yields to native nav pan" \
+
             "_layoutTopViewController" "handleNavigationTransition:" "BXFilesNativePanDelegate" \
+
             "v58: files entering app-native-back-yield probe" \
+
             "v58: files blocked by keyboard/input chain" \
+
             "v58: files shouldBegin mode=" "v58: files back global=" \
+
             "v58: files pan BEGAN" "v58: files pan TERMINATED" \
+
             "v58: files gate reject" "v58: files YIELD to app-native-back pan" \
+
             "v58: files RECOGNIZED" \
+
             "v40: pan in mode=" "convertPoint:toCoordinateSpace:" \
+
             "diag41: shouldBegin result" "diag41: shouldBegin NO disabled" \
+
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
+
             "diag41: simQUERY" "diag41: simRESULT EXCLUSIVE" \
+
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
+
             "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
+
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
+
             "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" \
+
             "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" \
+
             "yield: app native back pan" "recognize mode=" "cooldown ignore" \
+
             "[BXEdgeSwipeBack]" "swipeback.log" "popViewControllerAnimated:" \
+
             "presentingViewController" "bxQuickBack" "CATransition" "BXHaptic" \
+
             "v37: ignore list drift for global back" \
+
             "v37: shouldBegin enter" \
+
             "[BXAppList] v37 path-A ready" "patched BottomxAppListController.specifiers" \
+
             "live search query=" "row tap ->" \
+
             "bxToggleApp:" "LSApplicationWorkspace" \
+
             "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist"; do
+
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+
           done
+
+
 
           echo "=== 必须不存在：宽判定残留 + v20-v27 的额外改动 ==="
+
           for s in "rangeOfString:options:" "UITextField" "UITextView" \
+
                    "NSClassFromString" \
+
                    "BXManualBundleIDInput" \
+
                    "auto add from input" "hook installed on BottomxAppListController" \
+
                    "page mode=" "init v27.0.0" \
+
                    "init v41DIAG.0.0" "init v40.0.0" "init v42.0.0" "init v43.0.0" "init v44.0.0" "init v45.0.0" "init v46.0.0" "init v47.0.0" "init v48.0.0" "init v49.0.0" "init v50.0.0" "init v51.0.0" "init v52.0.0" "init v53.0.0" "init v59.0.0" "init v60.0.0" "init v61.0.0" "init v62.0.0" \
+
                    "v59: files native nav pan installed" "v59: swizzled UINavigationController viewDidAppear:" \
+
                    "v61: PROBE ctor entered bundle=" "v62: PROBE ctor entered bundle=" \
+
                    "disabled stock interactivePopGestureRecognizer" \
+
                    "restored stock interactivePopGestureRecognizer"; do
+
             if grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"; then echo "FATAL: 出现不该有的字符串 $s"; exit 1; fi
+
           done
+
           echo "校验通过"
 
+
+
       - name: 上传 dylib 到构建分支
+
         if: github.event_name == 'push'
+
         working-directory: .
+
         env:
+
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
         run: |
+
           set -e
+
           mkdir -p "$RUNNER_TEMP/art"
+
           cp "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" "$RUNNER_TEMP/art/BXEdgeSwipeBack.dylib"
+
           cd "$RUNNER_TEMP/art"
+
           git init -q
+
           git add BXEdgeSwipeBack.dylib
+
           git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v28 dylib (v19 + keyboard yield)"
+
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v28
+
           echo "已上传 v28 BXEdgeSwipeBack.dylib"
 
+
+
+
+
+      - name: 编译黑名单 PreferenceBundle（不依赖注入的那条路）
+
+        run: |
+
+          set -e
+
+          B="$RUNNER_TEMP/BXBlacklistPrefs.bundle"
+
+          rm -rf "$B"; mkdir -p "$B"
+
+          # 不用 theos 的 bundle.mk：CI SDK 没有 Preferences 的 tbd，直接 clang 出
+
+          # 一个动态库放进 .bundle 里，运行时由 PreferenceLoader dlopen。
+
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation -install_name '@rpath/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
+
+          cp BXBlacklistPrefs.Info.plist "$B/Info.plist"
+
+          "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBlacklistPrefs"
+
+          ldid -S "$B/BXBlacklistPrefs"
+
+          otool -hv "$B/BXBlacklistPrefs" | grep -q arm64e || { echo "FATAL: bundle 缺 arm64e"; exit 1; }
+
+          otool -hv "$B/BXBlacklistPrefs" | grep -qw arm64 || { echo "FATAL: bundle 缺 arm64"; exit 1; }
+
+          for s in "BXBLListController" "bxSetBlocked:forSpecifier:" "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]"; do
+
+            grep -Fq "$s" "$B/BXBlacklistPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
+
+          done
+
+          echo "黑名单 PreferenceBundle 就绪: $(ls -l "$B")"
+
+
       - name: 上传 artifact
+
         uses: actions/upload-artifact@v4
+
         with:
+
           name: bxedgeswipeback-v28
-          path: ${{ runner.temp }}/BXEdgeSwipeBack.dylib
+
+          path: |
+
+            ${{ runner.temp }}/BXEdgeSwipeBack.dylib
+
+            ${{ runner.temp }}/BXBlacklistPrefs.bundle
+
           if-no-files-found: error
+

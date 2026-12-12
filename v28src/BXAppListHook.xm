@@ -617,8 +617,11 @@ static void BXALMarkPanelEntry(NSArray *list) {
     for (PSSpecifier *sp in list) {
         @try {
             id detail = [sp propertyForKey:@"detail"];
+            /* v79: 入口现在指向自带的 BXBLListController；老包残留的
+             * BottomxAppListController 也一起认，两种情况下都能打构建标记。 */
             if ([detail isKindOfClass:[NSString class]] &&
-                [detail isEqualToString:@"BottomxAppListController"]) {
+                ([detail isEqualToString:@"BottomxAppListController"] ||
+                 [detail isEqualToString:@"BXBLListController"])) {
                 NSString *want = [NSString stringWithFormat:@"黑名单 · 插件 %@ 已加载",
                                   kBXALBuildTag];
                 /* 用 KVC 而不是 setName:：SDK 的 PSSpecifier.h 不一定声明了它，
