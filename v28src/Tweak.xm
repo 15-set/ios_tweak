@@ -642,6 +642,22 @@ static BOOL BXIsFilesApp(void) {
     return yes;
 }
 
+/* v75: Settings app owns its own native back + interactivePopGesture.
+ * Our window pans stacked on top of AppList (the "Tweaks" organiser) corrupt
+ * the navigation large-title lifecycle -> "全局返回"/"Tweaks" stuck at top
+ * after returning. Field proof: turning the gesture switches off makes it go
+ * away. Yield ALL our pans inside Preferences so system native swipe (always
+ * kept, per the golden rule) is the only back gesture there. */
+static BOOL BXIsPreferencesApp(void) {
+    static BOOL yes = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        yes = [bid isEqualToString:@"com.apple.Preferences"];
+    });
+    return yes;
+}
+
 /* ============================================================================
  * v60 - PanCake-style native navigation back, FILES APP ONLY.
  *
@@ -1035,8 +1051,18 @@ static Class BXDelegateClass(void) {
                 NSNumber *modeNum = objc_getAssociatedObject(g, &kBXModeKey);
                 NSInteger mode = modeNum ? [modeNum integerValue] : kBXModeEdge;
                 BXLog(@"v37: shouldBegin enter mode=%ld", (long)mode);
-                BOOL enabled = (mode == kBXModeGlobal) ? BXGlobalEnabled() : BXEdgeEnabled();
+                BOOL gOn = BXGlobalEnabled(), eOn = BXEdgeEnabled();
+                BXLog(@"v75: switches global=%d edge=%d prefs=%d",
+                      gOn ? 1 : 0, eOn ? 1 : 0, BXIsPreferencesApp() ? 1 : 0);
+                BOOL enabled = (mode == kBXModeGlobal) ? gOn : eOn;
                 if (!enabled) { BXLog(@"diag41: shouldBegin NO disabled mode=%ld", (long)mode); return NO; }
+
+                /* v75: Settings app — yield our pan entirely to system native
+                 * back so AppList's navigation title lifecycle stays intact. */
+                if (BXIsPreferencesApp()) {
+                    BXLog(@"v75: Preferences yield our pan to native (title fix)");
+                    return NO;
+                }
 
                 /* v60: in the Files app, the native nav pan (PanCake-style
                  * handleNavigationTransition:) drives the pop for LEFT->RIGHT

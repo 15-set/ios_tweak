@@ -163,7 +163,8 @@ jobs:
             "BXIntegratedAppListController" "v74: BXIntegratedAppListController registered" \
             "v70: fallback wrote" \
             "bxFBGet:" "bxFBSet:forSpecifier:" "v70: fallback specs" \
-            "v73: app list kept=" "com.apple.webapp" "correspondingApplicationRecord"; do
+            "v73: app list kept=" "com.apple.webapp" "correspondingApplicationRecord" \
+            "v75: switches global=" "v75: Preferences yield our pan to native"; do
             grep -Fq "$s" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
 
