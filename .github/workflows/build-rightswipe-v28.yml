@@ -37,13 +37,24 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bx-theos-v1-
 
-      - name: 安装依赖（缓存命中则跳过）
-        if: steps.cache-theos.outputs.cache-hit != 'true'
+      # ldid 不走 brew：Intel macOS 15 是 Homebrew Tier 3，ldid 没有 bottle，brew 只能
+      # 源码编译，还会顺带"升级"镜像自带的 openssl@3 并在 brew link 阶段失败。
+      # 直接用官方发布的 x86_64 预编译包，几秒完成，所以也不需要缓存。
+      - name: 准备 ldid
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
-          # 强制 bottle，绝不源码编译 ldid/dpkg（源码编译会卡十几分钟）
-          brew install --force-bottle ldid dpkg || brew install ldid dpkg || true
-          command -v ldid; command -v dpkg-deb
+          set -e
+          curl -fsSL -o "$RUNNER_TEMP/ldid.gz" \
+            "https://github.com/sbingner/ldid/releases/download/v2.1.4%2B16.g5b8581c/ldid-osx.gz"
+          gunzip -c "$RUNNER_TEMP/ldid.gz" > /usr/local/bin/ldid
+          chmod +x /usr/local/bin/ldid
+          # 预编译包链接的是 MacPorts 的 libz，换成系统自带的
+          install_name_tool -change /opt/local/lib/libz.1.dylib /usr/lib/libz.1.dylib /usr/local/bin/ldid
+          codesign -f -s - /usr/local/bin/ldid >/dev/null 2>&1 || true
+          out=$(ldid 2>&1 || true)
+          case "$out" in
+            *"Library not loaded"*|*"dyld:"*) echo "FATAL: ldid 无法运行: $out"; exit 1;;
+          esac
+          echo "ldid 就位: $(command -v ldid)"
 
       - name: 安装 theos（缓存命中则跳过）
         if: steps.cache-theos.outputs.cache-hit != 'true'
@@ -60,10 +71,8 @@ jobs:
 
       - name: 校验缓存命中后的工具链
         run: |
-          # 无论缓存命中与否，都确认工具链就位；缺失则即时补装（强制 bottle，避免死等）
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
-          command -v ldid >/dev/null 2>&1 || brew install --force-bottle ldid >/dev/null 2>&1 || true
-          command -v dpkg-deb >/dev/null 2>&1 || brew install --force-bottle dpkg >/dev/null 2>&1 || true
+          # 工具链缺失一律大声报错，不再用 || true 静默吞掉。
+          command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 缺失"; exit 1; }
           test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
           echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
 
@@ -82,20 +91,16 @@ jobs:
             exit 1
           fi
 
-      - name: 打包并校验 dylib
+      - name: 校验 dylib
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
           unset THEOS_PACKAGE_SCHEME
-          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
-          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
-          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
-          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
-          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'BXEdgeSwipeBack.dylib' | head -1)
+          # 直接校验编译产物，不再 make package：那需要 dpkg，而 dpkg 在 Intel macOS 15
+          # 上没有 bottle，源码编译连带依赖要 20 分钟。本流程只需要 dylib。
+          DL="$PWD/.theos/obj/debug/BXEdgeSwipeBack.dylib"
+          test -f "$DL" || { echo "FATAL: 未找到构建产物 $DL"; exit 1; }
           echo "dylib=$DL"
-          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
           cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
