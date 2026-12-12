@@ -203,9 +203,9 @@ static BOOL BXDebugLog(void) {
     return BXPrefBool(@"DebugLog", NO);
 }
 
-/* v70: 用户可调滑条，默认 1.0 完全复现 v64 手感。
- *   BackSpeed    -> 滑动触发速度：调低=轻扫即触发，调高=必须滑得够快
- *   GestureRange -> 需要滑动的距离：调低=小幅即触发，调高=要滑得更长
+/* v71: 用户可调滑条，默认 1.0 完全复现 v64 手感。
+ *   BackSpeed    -> 返回动画速度：调低=过渡变慢，调高=过渡更快（时长 = 0.08 / speed）
+ *   GestureRange -> 需要滑动的距离：调低=小幅即触发，调高=必须滑够距离（不再认速度捷径）
  * 只在有手势时读取，事件驱动：没有定时器、没有轮询、没有常驻线程，
  * App 空闲时零开销；并且最多每秒读一次。 */
 static double BXPrefDouble(NSString *key, double fallback) {
@@ -244,7 +244,7 @@ static double BXPrefDouble(NSString *key, double fallback) {
     return fallback;
 }
 
-static double sBXSpeedScale = 1.0;
+static double sBXAnimScale = 1.0;
 static double sBXRangeScale = 1.0;
 static CFAbsoluteTime sBXSliderReadAt = 0;
 
@@ -255,7 +255,7 @@ static void BXReloadSliderPrefs(void) {
     if (speed > 3.0) speed = 3.0;
     if (range < 0.5) range = 0.5;
     if (range > 2.0) range = 2.0;
-    sBXSpeedScale = speed;
+    sBXAnimScale = speed;
     sBXRangeScale = range;
     sBXSliderReadAt = CFAbsoluteTimeGetCurrent();
 }
@@ -370,10 +370,11 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
  * looked choppy when the device was forced to 120Hz. */
 static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype) {
     if (!view || !view.layer) return;
+    BXEnsureSliderPrefs();
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = kBXPopDuration;
+    tr.duration = kBXPopDuration / sBXAnimScale;
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
@@ -1421,37 +1422,28 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     /* Direction must be horizontal. On Changed use only the strict distance
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
-    /* v70: 两个滑条各管一件事，默认 1.0 完全复现 v64 的 52 / 36 / 220。
-     * 返回范围只缩放滑动距离门限；返回速度只管速度门限：
-     *   speed < 1 → 速度捷径门槛降到 220×speed，并且 Changed 阶段也认这条捷径（轻扫即返回）
-     *   speed = 1 → 与 v64 逐条一致
-     *   speed > 1 → 任何路径都要求滑动速度 ≥ 220×2×(speed-1)（最大 880 pt/s，必须快速滑动） */
+    /* v71: 返回范围只管距离门限（52 / 36 × range），默认 1.0 与 v64 逐条一致。
+     *   range < 1 → 距离更短，Ended 仍保留 v64 的速度捷径
+     *   range > 1 → 只认距离：必须滑够 trigDist，快速轻扫也不再触发
+     * 返回速度滑条已改为只管返回动画时长，不参与手势判定。 */
     BXEnsureSliderPrefs();
     CGFloat trigDist = kBXTriggerDistance * sBXRangeScale;
     CGFloat changedDist = kBXChangedTriggerDist * sBXRangeScale;
-    CGFloat velGate = kBXVelocityGate * sBXSpeedScale;
-    CGFloat strictGate = kBXVelocityGate * 2.0 * (sBXSpeedScale - 1.0);
-    BOOL speedLoose = (sBXSpeedScale < 0.995);
-    BOOL speedStrict = (sBXSpeedScale > 1.005);
+    BOOL rangeStrict = (sBXRangeScale > 1.005);
 
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
     BOOL dirOK = isGlobal ? (d.x >= trigDist * 0.55)
                           : (d.x <= -trigDist * 0.55);
-    BOOL fastEnough = isGlobal ? (sv.x >= velGate) : (v.x <= -velGate);
+    BOOL fastEnough = isGlobal ? (sv.x >= kBXVelocityGate) : (v.x <= -kBXVelocityGate);
     BOOL enough;
     if (st == UIGestureRecognizerStateChanged) {
         /* v15: fire earlier on Changed so a quick short swipe is not dropped.
          * Still requires horizontal dominance (checked below), so scrolling a
          * list cannot fire this. */
-        enough = dirOK && (fabs(d.x) >= changedDist || (speedLoose && fastEnough));
+        enough = dirOK && (fabs(d.x) >= changedDist);
     } else {
-        enough = dirOK && (fabs(d.x) >= trigDist || fastEnough);
-    }
-    /* 调高返回速度后，速度不够就完全不触发（滑得再长也不行）。 */
-    if (enough && speedStrict) {
-        BOOL fastEnoughStrict = isGlobal ? (sv.x >= strictGate) : (v.x <= -strictGate);
-        if (!fastEnoughStrict) enough = NO;
+        enough = dirOK && (fabs(d.x) >= trigDist || (!rangeStrict && fastEnough));
     }
 
     if (!isGlobal && startValue) {
