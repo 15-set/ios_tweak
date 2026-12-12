@@ -706,35 +706,36 @@ static void BXGateSileoFix(void) {
     BXLog(@"v78: sileo fix gate installed gated=%d blocked=%d", n, sBXBlocked);
 }
 
-/* v80: 自检插件自带的「黑名单」偏好面板 bundle：装到哪了、多大、有没有可执行位、
- * dlopen 到底成不成功（成功顺带把 BXBLListController 提前注册，设置里再点就不会
- * 因为 PreferenceLoader 自己加载失败而显示错误页）。只在 ctor 跑一次，两次 stat
- * 加一次可选 dlopen，不留定时器。非设置进程只查文件，不加载。 */
+/* v87: 自检面板 bundle 里那份页面可执行文件 BXBLPage：装到哪了、多大、dlopen 成不成功。
+ * 0.4.16.27 起黑名单页不再是独立偏好 bundle（面板里用 bundle= 跳外部 bundle 在你机器上
+ * 报 error loading the preference bundle），而是 Bottom-xPrefs.bundle 自己的可执行文件，
+ * 入口只写 detail=类名，和小白条原版那四个子页同一个路子。只在 ctor 跑一次，
+ * 两次 stat 加一次可选 dlopen，不留定时器。非设置进程只查文件，不加载。 */
 static void BXProbeBLBundle(void) {
     static BOOL sBXBLProbed = NO;
     if (sBXBLProbed) return;
     sBXBLProbed = YES;
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL hostPrefs = objc_getClass("PSListController") != Nil;
-    NSArray *dirs = @[ @"/Library/PreferenceBundles/BXBlacklistPrefs.bundle",
-                       @"/var/jb/Library/PreferenceBundles/BXBlacklistPrefs.bundle" ];
+    NSArray *dirs = @[ @"/Library/PreferenceBundles/Bottom-xPrefs.bundle",
+                       @"/var/jb/Library/PreferenceBundles/Bottom-xPrefs.bundle" ];
     for (NSString *dir in dirs) {
         BOOL isDir = NO;
         if (![fm fileExistsAtPath:dir isDirectory:&isDir]) {
-            BXLog(@"v80: blbundle probe %@ missing", dir);
+            BXLog(@"v87: panel probe %@ missing", dir);
             continue;
         }
-        NSString *exe = [dir stringByAppendingString:@"/BXBlacklistPrefs"];
-        NSString *inf = [dir stringByAppendingString:@"/Info.plist"];
+        NSString *exe = [dir stringByAppendingString:@"/BXBLPage"];
+        NSString *orig = [dir stringByAppendingString:@"/Bottom-xPrefs"];
         NSDictionary *ea = [fm attributesOfItemAtPath:exe error:nil];
-        NSDictionary *ia = [fm attributesOfItemAtPath:inf error:nil];
-        BXLog(@"v80: blbundle probe %@ isdir=%d exe=%@ mode=%@ plist=%@ host=%d", dir, isDir,
+        NSDictionary *oa = [fm attributesOfItemAtPath:orig error:nil];
+        BXLog(@"v87: panel probe %@ isdir=%d page=%@ mode=%@ orig=%@ host=%d", dir, isDir,
               ea[NSFileSize] ?: @"-", ea[NSFilePosixPermissions] ?: @"missing",
-              ia[NSFileSize] ?: @"-", hostPrefs);
+              oa[NSFileSize] ?: @"-", hostPrefs);
         if (!hostPrefs || !ea) continue;
         void *handle = dlopen([exe UTF8String], RTLD_NOW);
         const char *err = handle ? "" : (dlerror() ?: "unknown");
-        BXLog(@"v80: blbundle dlopen ok=%d cls=%d err=%s", handle != NULL,
+        BXLog(@"v87: panel dlopen ok=%d cls=%d err=%s", handle != NULL,
               objc_getClass("BXBLListController") != Nil, err);
     }
 }

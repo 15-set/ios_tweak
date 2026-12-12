@@ -1,23 +1,24 @@
 /*
- * BXBlacklistPrefs —— 黑名单页面（自带 PreferenceBundle 版）
+ * BXBlacklistPrefs.m —— 黑名单页面，编成 Bottom-xPrefs.bundle 的面板可执行文件（BXBLPage）
  *
- * 为什么要有这个文件：黑名单页原先是主 dylib 在运行时 patch 设置里的
- * BottomxAppListController 得来的，这条路要求「设置进程被越狱注入」。
- * roothide + 多巴胺 的现场日志里一条 bundle=com.apple.Preferences 都没有，
- * 说明设置进程没被注入，页面永远挂不上。
+ * 现场日志（BXEdgeSwipeBack-46/47.log）把前面几条路都判死了：
+ *   1) 设置进程没被越狱注入：两份日志里 bundle=com.apple.Preferences 出现 0 次，
+ *      所以「主 dylib 运行时 patch 面板」这条路永远挂不上（0.4.16.23 整页空白就是这个原因）。
+ *   2) 面板 Root.plist 里用 bundle=BXBlacklistPrefs 跳外部偏好 bundle 也不通：
+ *      0.4.16.24 那份顶层入口能打开、0.4.16.25/26 只在面板里挂 bundle 键就报
+ *      "There was an error loading the preference bundle for 黑名单: (null)"。
  *
- * PreferenceLoader 打开子页时是自己 dlopen 面板 bundle 的（面板能显示就说明
- * 这条路是通的），所以把这个页面做成独立的 PreferenceBundle，
- * 不再依赖任何注入。Root.plist 里那条入口用
- *   bundle = BXBlacklistPrefs, detail = BXBLListController, isController = 1
- * 指过来即可。
+ * 母插件小白条 0.2.71 拆包给出的可用路子是：面板里所有子页（白名单 App、黑名单 App、
+ * 视觉返回规则、选择已安装的应用）都只写 detail=类名，不带 bundle 键，类全部定义在
+ * Bottom-xPrefs.bundle 自己的可执行文件里。这里就照这条来：
+ *   Bottom-xPrefs.bundle/Bottom-xPrefs  —— 原版二进制，一个字节不改；
+ *   Bottom-xPrefs.bundle/BXBLPage       —— 本文件编出来的 dylib，链接 @loader_path/Bottom-xPrefs；
+ *   Info.plist 的 CFBundleExecutable    —— 改成 BXBLPage，于是面板加载时两份一起进内存，
+ *      原版类（BottomxRootListController 等）照旧可用，黑名单类也在同一个 bundle 里。
+ * 表格内容全部自己画（见页面一节），不交给系统的 specifier 渲染。
  *
  * 不 import <Preferences/...>：构建机上没有 Preferences 的 tbd，只用一份最小
  * @interface 声明拿到 PSListController 这个基类，链接走 -undefined dynamic_lookup。
- * 必须继承 PSListController：0.4.16.25 把它换成 UITableViewController 后，面板里点
- * 「黑名单」直接报 "There was an error loading the preference bundle for 黑名单:
- * (null)"——PSBundleController 加载完 bundle 还要校验 detail 类，不是它的列表基类
- * 就当加载失败，类画得再对也进不去。表格内容仍然全部自己画（见页面一节）。
  */
 
 #import <UIKit/UIKit.h>
@@ -32,7 +33,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.26";
+static NSString *const kBXBLBuild = @"0.4.16.27";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -598,8 +599,10 @@ static NSArray *BXBLInstalledApps(void) {
 
 __attribute__((constructor)) static void BXBLInit(void) {
     @autoreleasepool {
-        BXBLLog([NSString stringWithFormat:@"blacklist page in bundle build=%@ pid=%d",
-                 kBXBLBuild, (int)getpid()]);
+        Class cls = objc_getClass("BXBLListController");
+        NSString *path = cls ? [NSBundle bundleForClass:cls].bundlePath : @"(class not found)";
+        BXBLLog([NSString stringWithFormat:@"v87: blpage image build=%@ pid=%d cls=%d bundle=%@",
+                 kBXBLBuild, (int)getpid(), cls != Nil, path]);
     }
 }
 

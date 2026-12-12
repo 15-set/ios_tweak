@@ -118,7 +118,7 @@ jobs:
             "v82: popViewControllerAnimated gate installed" "v82: veto pop from sileo fix" \
             "v82: dist recv black=" "BXBLListController" \
             "com.colorblack.bottomx.bl.set" "com.colorblack.bottomx.bl.req" \
-            "v78: applist install mightHostPrefs=%d" "v80: blbundle probe" "v80: blbundle dlopen ok=" \
+            "v78: applist install mightHostPrefs=%d" "v87: panel probe" "v87: panel dlopen ok=" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
@@ -183,19 +183,20 @@ jobs:
           git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build v28 dylib (v19 + keyboard yield)"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-rightswipe-v28
           echo "已上传 v28 BXEdgeSwipeBack.dylib"
-      - name: 编译黑名单 PreferenceBundle（不依赖注入的那条路）
+      - name: 编译面板页面 dylib（BXBLPage，走小白条同 bundle 那条路）
         run: |
           set -e
-          B="$RUNNER_TEMP/BXBlacklistPrefs.bundle"
+          B="$RUNNER_TEMP/Bottom-xPrefs.page"
           rm -rf "$B"; mkdir -p "$B"
-          # v81：把 Preferences.framework 变成真正的 LC_LOAD_DYLIB 依赖。
-          # 现象：设置里点「黑名单」报 "There was an error loading the preference bundle …: (null)"，
-          # 即 PreferenceLoader 的 [bundle loadAndReturnError:] 失败。插件自带的 Bottom-xPrefs 能正常
-          # 加载，两者的差别就是它显式链接了 /System/Library/PrivateFrameworks/Preferences.framework，
-          # 而我们的 bundle 只有 UIKit/Foundation，PSListController 靠 -undefined dynamic_lookup
-          # 在扁平命名空间里现找——加载时序上找不到就直接失败。
-          # CI SDK 没有 Preferences 的 tbd，所以先造一个「桩 dylib」：只导出用到的那几个 ObjC 类符号，
-          # install_name 写系统私有框架的真实路径。桩文件不进包，运行时 dyld 从共享缓存加载真的 Preferences。
+          # 0.4.16.27 换路线。日志证据：设置进程没被越狱注入（两份日志里
+          # bundle=com.apple.Preferences 出现 0 次），面板 Root.plist 里用 bundle= 跳外部
+          # 偏好 bundle 又报 "error loading the preference bundle …(null)"。母插件小白条
+          # 0.2.71 拆包确认它的四个子页都只写 detail=类名、类在 Bottom-xPrefs.bundle 自己的
+          # 可执行文件里——这条路在你机器上是通的，所以把黑名单页做成同一个 bundle 的可执行文件：
+          # 原版 Bottom-xPrefs 二进制一个字节不改，改名留在原处，我们新写的 BXBLPage 链接
+          # @loader_path/Bottom-xPrefs，Info.plist 的 CFBundleExecutable 指向 BXBLPage。
+          # CI SDK 没有 Preferences 的 tbd，先造一个只导出用到的 ObjC 类符号的桩 dylib，
+          # install_name 写系统私有框架真实路径；桩文件不进包，运行时 dyld 从共享缓存拿真的。
           cat > "$RUNNER_TEMP/ps_stub.c" <<'CEOF'
           void *_OBJC_CLASS_$_PSListController;
           void *_OBJC_METACLASS_$_PSListController;
@@ -210,33 +211,35 @@ jobs:
           for s in _OBJC_CLASS_$_PSListController _OBJC_METACLASS_$_PSListController _OBJC_CLASS_$_PSSpecifier; do
             nm -gU "$RUNNER_TEMP/PreferencesStub" | grep -Fq "$s" || { echo "FATAL: 桩缺符号 $s"; nm -gU "$RUNNER_TEMP/PreferencesStub"; exit 1; }
           done
-          # install_name 用绝对路径，和插件自带的 Bottom-xPrefs.bundle 保持一致。
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation "$RUNNER_TEMP/PreferencesStub" -install_name '/Library/PreferenceBundles/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
-          cp BXBlacklistPrefs.Info.plist "$B/Info.plist"
-          plutil -lint "$B/Info.plist" || { echo "FATAL: bundle Info.plist 不合法"; exit 1; }
-          plutil -extract NSPrincipalClass raw "$B/Info.plist" | grep -qx 'BXBLListController' || { echo "FATAL: bundle Info.plist 缺 NSPrincipalClass"; exit 1; }
-          otool -L "$B/BXBlacklistPrefs" | grep -q 'BXBlacklistPrefs.bundle/BXBlacklistPrefs' || { echo "FATAL: bundle install_name 不对"; otool -L "$B/BXBlacklistPrefs"; exit 1; }
-          otool -L "$B/BXBlacklistPrefs" | grep -q 'PrivateFrameworks/Preferences.framework/Preferences' || { echo "FATAL: bundle 未链接 Preferences（页面会加载失败）"; otool -L "$B/BXBlacklistPrefs"; exit 1; }
-          "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBlacklistPrefs"
-          ldid -S "$B/BXBlacklistPrefs"
-          otool -hv "$B/BXBlacklistPrefs" | grep -q arm64e || { echo "FATAL: bundle 缺 arm64e"; exit 1; }
-          otool -hv "$B/BXBlacklistPrefs" | grep -qw arm64 || { echo "FATAL: bundle 缺 arm64"; exit 1; }
-          for s in "BXBLListController" "PSListController" "bxSwitchChanged:" "blacklist page in bundle build=" \
+          # 第二个桩：让产物里出现一条 LC_LOAD_DYLIB = @loader_path/Bottom-xPrefs，
+          # 运行时 dyld 按「和 BXBLPage 同目录」去找面板原版二进制（打包时它就在旁边）。
+          # 空文件即可，原版类靠运行时按名字解析，不需要符号。
+          : > "$RUNNER_TEMP/empty_stub.c"
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -dynamiclib \
+            -install_name '@loader_path/Bottom-xPrefs' -compatibility_version 1 -current_version 1 \
+            -o "$RUNNER_TEMP/BottomPrefsStub" "$RUNNER_TEMP/empty_stub.c"
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation "$RUNNER_TEMP/PreferencesStub" "$RUNNER_TEMP/BottomPrefsStub" -install_name '@loader_path/BXBLPage' -o "$B/BXBLPage" BXBlacklistPrefs.m
+          otool -L "$B/BXBLPage" | grep -q '@loader_path/Bottom-xPrefs' || { echo "FATAL: 未链接 @loader_path/Bottom-xPrefs（原版面板类会缺失）"; otool -L "$B/BXBLPage"; exit 1; }
+          otool -L "$B/BXBLPage" | grep -q 'PrivateFrameworks/Preferences.framework/Preferences' || { echo "FATAL: 未链接 Preferences"; otool -L "$B/BXBLPage"; exit 1; }
+          otool -L "$B/BXBLPage" | grep -q 'BXBLPage$' || { echo "FATAL: install_name 不对"; otool -L "$B/BXBLPage"; exit 1; }
+          "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBLPage"
+          ldid -S "$B/BXBLPage"
+          otool -hv "$B/BXBLPage" | grep -q arm64e || { echo "FATAL: BXBLPage 缺 arm64e"; exit 1; }
+          otool -hv "$B/BXBLPage" | grep -qw arm64 || { echo "FATAL: BXBLPage 缺 arm64"; exit 1; }
+          for s in "BXBLListController" "PSListController" "bxSwitchChanged:" "v87: blpage image build=" \
                    "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]"; do
-            grep -Fq "$s" "$B/BXBlacklistPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
+            grep -Fq "$s" "$B/BXBLPage" || { echo "FATAL: BXBLPage 缺字符串 $s"; exit 1; }
           done
-          # 0.4.16.25 教训：页面类继承 UITableViewController 时，bundle 能加载但
-          # PSBundleController 校验 detail 类不过，面板里点进去直接报
-          # "error loading the preference bundle …(null)"。基类必须是 PSListController。
-          if grep -Fq "UITableViewController" "$B/BXBlacklistPrefs"; then
-            echo "FATAL: bundle 页面类基类不对（UITableViewController 会让面板报加载偏好包失败）"; exit 1
+          # 0.4.16.25 教训：基类不能是 UITableViewController，面板校验子页面类不过。
+          if grep -Fq "UITableViewController" "$B/BXBLPage"; then
+            echo "FATAL: 页面类基类不对（UITableViewController 会让面板报加载偏好包失败）"; exit 1
           fi
-          echo "黑名单 PreferenceBundle 就绪: $(ls -l "$B")"
+          echo "BXBLPage 就绪: $(ls -l "$B")"
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: bxedgeswipeback-v28
           path: |
             ${{ runner.temp }}/BXEdgeSwipeBack.dylib
-            ${{ runner.temp }}/BXBlacklistPrefs.bundle
+            ${{ runner.temp }}/Bottom-xPrefs.page/BXBLPage
           if-no-files-found: error
