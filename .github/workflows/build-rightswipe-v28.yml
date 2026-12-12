@@ -26,9 +26,6 @@ jobs:
 
       # 缓存命中就跳过下载安装（Trae 习惯：不无脑重装）。theos 与 brew 分开缓存，
       # key 带 lockfile/yml 哈希，源码改动不会让 theos 缓存失效（增量构建）。
-      # v2: 把装好的 ldid 及其运行库（libplist / openssl@3）一起缓存——它们装在
-      # /usr/local，不在 brew 下载缓存里；缓存命中时 ldid 必须现成，否则签名会报
-      # ldid: command not found。
       - name: 缓存 theos（含 SDK 工具链）
         id: cache-theos
         uses: actions/cache@v4
@@ -36,26 +33,28 @@ jobs:
           path: |
             ~/theos
             ~/Library/Caches/Homebrew
-            /usr/local/Cellar/ldid
-            /usr/local/Cellar/libplist
-            /usr/local/Cellar/openssl@3
-            /usr/local/opt/ldid
-            /usr/local/opt/libplist
-            /usr/local/opt/openssl@3
-            /usr/local/bin/ldid
-            /usr/local/bin/ldid2
-          key: ${{ runner.os }}-bx-theos-v2-${{ hashFiles('v28src/Makefile') }}
+          key: ${{ runner.os }}-bx-theos-v1-${{ hashFiles('v28src/Makefile') }}
           restore-keys: |
-            ${{ runner.os }}-bx-theos-v2-
+            ${{ runner.os }}-bx-theos-v1-
 
-      # Intel macOS 15 是 Homebrew Tier 3，没有 ldid 的 bottle，只能源码编译。
-      # 所以放进缓存，只在缓存未命中时编译一次。
-      - name: 安装 ldid（缓存命中则跳过）
-        if: steps.cache-theos.outputs.cache-hit != 'true'
+      # ldid 不走 brew：Intel macOS 15 是 Homebrew Tier 3，ldid 没有 bottle，brew 只能
+      # 源码编译，还会顺带"升级"镜像自带的 openssl@3 并在 brew link 阶段失败。
+      # 直接用官方发布的 x86_64 预编译包，几秒完成，所以也不需要缓存。
+      - name: 准备 ldid
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
-          brew install ldid
-          command -v ldid
+          set -e
+          curl -fsSL -o "$RUNNER_TEMP/ldid.gz" \
+            "https://github.com/sbingner/ldid/releases/download/v2.1.4%2B16.g5b8581c/ldid-osx.gz"
+          gunzip -c "$RUNNER_TEMP/ldid.gz" > /usr/local/bin/ldid
+          chmod +x /usr/local/bin/ldid
+          # 预编译包链接的是 MacPorts 的 libz，换成系统自带的
+          install_name_tool -change /opt/local/lib/libz.1.dylib /usr/lib/libz.1.dylib /usr/local/bin/ldid
+          codesign -f -s - /usr/local/bin/ldid >/dev/null 2>&1 || true
+          out=$(ldid 2>&1 || true)
+          case "$out" in
+            *"Library not loaded"*|*"dyld:"*) echo "FATAL: ldid 无法运行: $out"; exit 1;;
+          esac
+          echo "ldid 就位: $(command -v ldid)"
 
       - name: 安装 theos（缓存命中则跳过）
         if: steps.cache-theos.outputs.cache-hit != 'true'
@@ -72,13 +71,8 @@ jobs:
 
       - name: 校验缓存命中后的工具链
         run: |
-          # 缓存命中时 ldid 必须现成；万一没恢复出来就当场补装，绝不静默吞错。
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
-          if ! command -v ldid >/dev/null 2>&1; then
-            echo "ldid 缺失，补装（源码编译，约数分钟）"
-            brew install ldid
-          fi
-          command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 仍然缺失"; exit 1; }
+          # 工具链缺失一律大声报错，不再用 || true 静默吞掉。
+          command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 缺失"; exit 1; }
           test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
           echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
 
