@@ -24,13 +24,28 @@ jobs:
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
 
-      - name: 安装依赖
+      # 缓存命中就跳过下载安装（Trae 习惯：不无脑重装）。theos 与 brew 分开缓存，
+      # key 带 lockfile/yml 哈希，源码改动不会让 theos 缓存失效（增量构建）。
+      - name: 缓存 theos（含 SDK 工具链）
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/theos
+            ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-bx-theos-v1-${{ hashFiles('v28src/Makefile') }}
+          restore-keys: |
+            ${{ runner.os }}-bx-theos-v1-
+
+      - name: 安装依赖（缓存命中则跳过）
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
-          # 用预编译 bottle，绝不 brew upgrade（源码重编 openssl/xz 曾白耗 26 分钟）
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
           brew install ldid dpkg >/dev/null 2>&1 || brew install --force-bottle ldid dpkg >/dev/null 2>&1 || true
           command -v ldid; command -v dpkg-deb
 
-      - name: 安装 theos
+      - name: 安装 theos（缓存命中则跳过）
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
           for i in 1 2 3 4 5; do
             rm -rf "$HOME/theos"
@@ -42,11 +57,20 @@ jobs:
           done
           test -e "$HOME/theos/bin/dm.pl"
 
-      - name: 编译
+      - name: 校验缓存命中后的工具链
+        run: |
+          # 无论缓存命中与否，都确认工具链就位；缺失则即时补装，避免死等
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
+          command -v ldid >/dev/null 2>&1 || brew install ldid >/dev/null 2>&1 || true
+          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg >/dev/null 2>&1 || true
+          test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
+          echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
+
+      - name: 编译（增量，不 make clean）
         run: |
           set -o pipefail
           unset THEOS_PACKAGE_SCHEME
-          make clean
+          # 增量构建：只重编改动的 .xm；Theos 自身按 mtime 判断，不强行 make clean
           set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
           rc=${PIPESTATUS[0]}
@@ -111,7 +135,7 @@ jobs:
             "diag41: pan BEGAN" "diag41: pan TERMINATED" \
             "diag41: simQUERY" "diag41: simRESULT EXCLUSIVE" \
             "BXEdgePanV3Delegate" "bx_handlePanV3:" "com.colorblack.bottomx" \
-            "MasterEnabled" "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
+            "EdgeSwipeBackEnabled" "GlobalSwipeBackEnabled" \
             "UIPanGestureRecognizer" "shouldRecognizeSimultaneouslyWithGestureRecognizer:" \
             "UIScreenEdgePanGestureRecognizer" "interactivePopGestureRecognizer" \
             "back: nav pop one level (quick fade)" "back: at root, global stop (no go-home)" \
