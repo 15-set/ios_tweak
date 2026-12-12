@@ -26,11 +26,17 @@
  * 每条被丢掉的都写 v89: drop，汇总写 v89: app filter kept=… dropped=… reasons=…。
  *
  * 0.4.16.30：现场日志 v89: app filter kept=268 raw=269 dropped=1 reasons=伴侣包×1，
- * 加上 sys=0 scan=0，说明上一版的规则几乎没跑——applicationType 在这台机器上返回 nil，
- * URL 也取不到路径，凡是依赖这两样的规则都直接跳过。现在改成：每个信号都试多个候选
+ * 加上 sys=0 scan=0，说明上一版的规则几乎没跑——applicationType 只给 System/User 两种值，
+ * 路径当时也取不到，凡依赖这两样的规则都直接跳过。现在改成：每个信号都试多个候选
  * getter，路径再用公共 LSCopyApplicationURLsForBundleIdentifier 兜底，只在拿到确凿证据时
  * 才丢；每条保留条目的证据（v90: keep …）和信号可用性计数（v90: signals …）都写进日志，
  * 页面第一组再加「显示全部条目」这一行，筛过头时用户自己能切回去。
+ *
+ * 0.4.16.31：v90: signals 实测 proxy=269 type=269 pkg=0 icon=0 ext=0 path=269，
+ * 也就是说 objectForInfoDictionaryKey: 在这台机器的设置进程里一个键都问不到，
+ * 139 条 com.apple 隐藏壳（AAUIViewService、各类 *ViewService、Setup、TrustMe 等）没法靠
+ * plist 区分。默认列表因此改吃 SpringBoard 可见集（allVisibleApplications +
+ * installedApplications），拿不到东西才退回注册表全量 + 规则；「显示全部条目」＝全量不裁。
  *
  * 不 import <Preferences/...>：构建机上没有 Preferences 的 tbd，只用一份最小
  * @interface 声明拿到 PSListController 这个基类，链接走 -undefined dynamic_lookup。
@@ -48,7 +54,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.30";
+static NSString *const kBXBLBuild = @"0.4.16.31";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -152,7 +158,9 @@ static BOOL BXBLBlocked(NSString *bid, NSArray *black, NSArray *white) {
 static NSUInteger sBXBLCountLS = 0, sBXBLCountSys = 0, sBXBLCountScan = 0, sBXBLCountURL = 0;
 static NSUInteger sBXBLDropTotal = 0;
 static NSDictionary *sBXBLScanCache = nil;      /* bid -> @{n:name, p:path}（未过滤） */
-static NSArray *sBXBLAppCache = nil;            /* 过滤 + 排序后的最终列表 */
+static NSArray *sBXBLAppCache = nil;            /* 注册表全量：过滤 + 排序后的列表 */
+static NSArray *sBXBLVisibleCache = nil;        /* SpringBoard 可见集：默认用它 */
+static NSUInteger sBXBLCountVis = 0, sBXBLCountInst = 0;
 static NSMutableDictionary *sBXBLProxyCache = nil;   /* bid -> LSApplicationProxy / NSNull */
 static NSMutableDictionary *sBXBLVerdict = nil;      /* bid -> @(0/1) */
 static NSMutableDictionary *sBXBLDropWhy = nil;      /* 原因 -> 条数 */
@@ -436,6 +444,7 @@ static BOOL BXBLAppWorthListing(NSString *bid, NSString *name, NSString *path) {
 static void BXBLClearAppCache(void) {
     sBXBLScanCache = nil;
     sBXBLAppCache = nil;
+    sBXBLVisibleCache = nil;
     sBXBLProxyCache = nil;
     sBXBLVerdict = nil;
     sBXBLDropWhy = nil;
@@ -447,6 +456,7 @@ static void BXBLClearAppCache(void) {
 /* 切换「只显示 App / 显示全部条目」时只清判定结果，枚举与代理缓存留着，避免重新查注册表。 */
 static void BXBLClearVerdicts(void) {
     sBXBLAppCache = nil;
+    sBXBLVisibleCache = nil;
     sBXBLVerdict = nil;
     sBXBLDropWhy = nil;
     sBXBLDropTotal = 0;
@@ -579,7 +589,7 @@ static void BXBLAddViaLSUrls(NSMutableDictionary *byId) {
              (long)n, (unsigned long)byId.count]);
 }
 
-static NSArray *BXBLInstalledApps(void) {
+static NSArray *BXBLAppsAll(void) {
     /* 枚举 + 判定结果整份缓存：搜索时每敲一个字都会重建列表，不缓存就得反复查注册表。
      * 页面第一组的「刷新列表」会清掉它，新装 App 点一下就能看到。 */
     if (sBXBLAppCache) return sBXBLAppCache;
@@ -671,6 +681,80 @@ static NSArray *BXBLInstalledApps(void) {
     }];
     sBXBLAppCache = [out copy];
     return sBXBLAppCache;
+}
+
+/* 把一批 LSApplicationProxy 收进字典，返回新增条数。selector 名字是拼出来的，
+ * 不是字面量，所以这段单独关 -Warc-performSelector-leaks。 */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+static NSUInteger BXBLAddProxies(NSMutableDictionary *byId, id ws, NSString *selName) {
+    SEL s = sel_registerName(selName.UTF8String);
+    if (![ws respondsToSelector:s]) return 0;
+    NSArray *apps = nil;
+    @try { apps = [ws performSelector:s]; } @catch (NSException *e) { return 0; }
+    if (![apps isKindOfClass:[NSArray class]]) return 0;
+    NSUInteger before = byId.count;
+    for (id app in apps) {
+        @try {
+            NSString *bid = [app performSelector:@selector(bundleIdentifier)];
+            NSString *name = nil;
+            @try { name = [app performSelector:@selector(localizedName)]; }
+            @catch (NSException *e) { /* ignore */ }
+            BXBLAddApp(byId, bid, name, BXBLProxyPath(app));
+        } @catch (NSException *e) { /* ignore */ }
+    }
+    return byId.count - before;
+}
+#pragma clang diagnostic pop
+
+/* SpringBoard 认账的「桌面上能点进去的 App」：allVisibleApplications + installedApplications。
+ * 现场日志（v90: signals proxy=269 type=269 pkg=0 icon=0 ext=0 path=269）说明这台机器上
+ * 注册表只给 System/User 两种 applicationType，Info.plist 的键一个都问不到——那 139 条
+ * com.apple 的隐藏壳（AAUIViewService、*ViewService、Setup、TrustMe 这类）没法靠 plist 区分，
+ * 只能靠这个接口拿。 */
+static NSArray *BXBLVisibleApps(void) {
+    if (sBXBLVisibleCache) return sBXBLVisibleCache;
+    BXBLEnsureLaunchServices();
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary];
+    @try {
+        Class wsClass = BXBLClass(@"LSApplicationWorkspace");
+        id ws = [wsClass performSelector:@selector(defaultWorkspace)];
+        if (ws) {
+            sBXBLCountVis = BXBLAddProxies(byId, ws, @"allVisibleApplications");
+            sBXBLCountInst = BXBLAddProxies(byId, ws, @"installedApplications");
+        }
+    } @catch (NSException *e) {
+        BXBLLog([NSString stringWithFormat:@"v91: visible enumerate error %@", [e reason] ?: @"?"]);
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *bid in byId) [out addObject:@{ @"id": bid, @"name": byId[bid] }];
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
+    }];
+    sBXBLVisibleCache = [out copy];
+    return sBXBLVisibleCache;
+}
+
+/* 默认只用可见集；它要是拿不到东西（接口没有 / 返回空），退回注册表全量 + 规则筛选。
+ * 「显示全部条目」打开时直接给全量，一条规则都不裁，保证用户永远能翻到想屏蔽的东西。 */
+static NSArray *BXBLInstalledApps(void) {
+    if (sBXBLShowAll) {
+        NSArray *all = BXBLAppsAll();
+        BXBLLog([NSString stringWithFormat:@"v91: sources showAll=1 raw=%lu", (unsigned long)all.count]);
+        return all;
+    }
+    NSArray *vis = BXBLVisibleApps();
+    if (vis.count >= 20) {
+        BXBLLog([NSString stringWithFormat:@"v91: sources vis=%lu inst=%lu use=可见集(%lu)",
+                 (unsigned long)sBXBLCountVis, (unsigned long)sBXBLCountInst,
+                 (unsigned long)vis.count]);
+        return vis;
+    }
+    NSArray *all = BXBLAppsAll();
+    BXBLLog([NSString stringWithFormat:@"v91: sources vis=%lu inst=%lu 可见集太少(%lu)，退回全量(%lu)",
+             (unsigned long)sBXBLCountVis, (unsigned long)sBXBLCountInst,
+             (unsigned long)vis.count, (unsigned long)all.count]);
+    return all;
 }
 
 #pragma mark - 页面（外层只留 PSListController 这个「门牌」，渲染交给内部宿主）
@@ -821,7 +905,8 @@ static NSArray *BXBLInstalledApps(void) {
         return [NSString stringWithFormat:
             @"开关打开＝把这个 App 加入黑名单，它里面本插件的全部功能（边缘返回、全局返回、原生返回、"
             @"返回动画，以及包里那份横向返回的补丁）立刻停用；关掉恢复。不用重启 App，切回去就生效。"
-            @"黑名单存的是 Bundle ID，重签名版和正版 ID 不一样，按你实际装的那一行来关。这里只列装成独立 App 的条目，"
+            @"黑名单存的是 Bundle ID，重签名版和正版 ID 不一样，按你实际装的那一行来关。"
+            @"这里默认只列桌面上点得进去的 App（系统内部的 *ViewService、服务壳、Setup 这类不列），"
             @"Watch 伴侣包、App Clip、各种扩展、纯后台组件不列出；上面那一行「显示全部条目」打开后这些也会列出来，"
             @"方便你屏蔽某个被误筛掉的东西。新装 App 点最上面那行刷新，列表会重新筛一遍。页面构建 %@。",
             kBXBLBuild];
@@ -833,15 +918,14 @@ static NSArray *BXBLInstalledApps(void) {
     return [NSString stringWithFormat:
         @"插件默认在所有 com.apple. 开头的系统 App 里不生效。想让某个系统 App 也能滑动返回，"
         @"把那一行开关关掉（关掉＝加入白名单）。这里先列前 %lu 个，点最后一行展开全部。"
-        @"当前黑名单 %lu 个、白名单 %lu 个，按名单实际处于屏蔽状态的 App %lu 个，本机共列出 %lu 个"
-        @"能进得去的 App（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu），"
-        @"另外过滤掉 %lu 条不是 App 的条目（Watch 伴侣包、App Clip、各种扩展、纯后台组件）。"
+        @"当前黑名单 %lu 个、白名单 %lu 个，按名单实际处于屏蔽状态的 App %lu 个。列表来源：桌面可见 %lu 个、"
+        @"已安装 %lu 个（全量 %lu 个，其中注册表 %lu、磁盘扫描 %lu，另外筛掉 %lu 条服务/扩展/伴侣包）。"
         @"看到这一行说明页面就是新版 %@，改完开关不用重启，1 秒内生效。",
         (unsigned long)kBXBLSystemPreview, (unsigned long)_bxBlack.count,
         (unsigned long)_bxWhite.count, (unsigned long)[self bxBlockedNow],
-        (unsigned long)_bxAll.count, (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
-        (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan,
-        (unsigned long)sBXBLDropTotal, kBXBLBuild];
+        (unsigned long)sBXBLCountVis, (unsigned long)sBXBLCountInst,
+        (unsigned long)_bxAll.count, (unsigned long)sBXBLCountLS,
+        (unsigned long)sBXBLCountScan, (unsigned long)sBXBLDropTotal, kBXBLBuild];
 }
 
 - (UITableViewCell *)bxActionCell:(UITableView *)tv text:(NSString *)text {
