@@ -449,7 +449,7 @@ static void BXBLAsk(void) {
 }
 
 static void BXBLDistRecv(CFNotificationCenterRef center, void *observer, CFStringRef name,
-                         const void *object, CFDictionaryRef userInfo, CFOptionFlags flags) {
+                         const void *object, CFDictionaryRef userInfo) {
     NSString *nm = (__bridge NSString *)name;
     if (!nm) return;
     NSDictionary *info = (__bridge NSDictionary *)userInfo;
@@ -545,7 +545,7 @@ static int sBXBLNotifyToken = 0;
 static void BXBLNotifyWatch(void) {
     if (sBXBLNotifyToken) return;
     int rc = notify_register_dispatch(kBXBLChanged.UTF8String, &sBXBLNotifyToken,
-                             dispatch_get_main_queue(), ^(int token, void *ctx, void *unused) {
+                             dispatch_get_main_queue(), ^(int token) {
         sBXBlockReadAt = 0;
         sBXDistAskAt = 0;
         if (sBXDistIsSB) {
