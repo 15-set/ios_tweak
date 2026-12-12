@@ -16,7 +16,7 @@
  *   Info.plist 的 CFBundleExecutable    —— 改成 BXBLPage，于是面板加载时两份一起进内存，
  *      原版类（BottomxRootListController 等）照旧可用，黑名单类也在同一个 bundle 里。
  * 0.4.16.27 证实这条路本身是对的（日志 v87: blpage image build=0.4.16.27 cls=1，
- * bundle 路径 /var/containers/Bundle/Application/.jbroot-*/Library/PreferenceBundles/
+ * bundle 路径在 roothide 的 .jbroot 目录下：/var/containers/Bundle/Application/
  * Bottom-xPrefs.bundle），但点开就闪退，所以 0.4.16.28 把渲染整段挪出 PSListController，
  * 见下面「页面」一节。表格内容全部自己画，不交给系统的 specifier 渲染。
  *
