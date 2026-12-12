@@ -241,7 +241,8 @@ static void BXBLAddViaLSUrls(NSMutableDictionary *byId) {
     void *handle = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",
                           RTLD_NOW | RTLD_GLOBAL);
     if (!handle) {
-        BXBLLog(@"lsurl dlopen fail %s", dlerror() ? dlerror() : "?");
+        BXBLLog([NSString stringWithFormat:@"lsurl dlopen fail %s",
+                 dlerror() ? dlerror() : "?"]);
         return;
     }
     CFArrayRef (*copyURLs)(void) =
