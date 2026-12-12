@@ -26,6 +26,9 @@ jobs:
 
       # 缓存命中就跳过下载安装（Trae 习惯：不无脑重装）。theos 与 brew 分开缓存，
       # key 带 lockfile/yml 哈希，源码改动不会让 theos 缓存失效（增量构建）。
+      # v2: 把装好的 ldid 及其运行库（libplist / openssl@3）一起缓存——它们装在
+      # /usr/local，不在 brew 下载缓存里；缓存命中时 ldid 必须现成，否则签名会报
+      # ldid: command not found。
       - name: 缓存 theos（含 SDK 工具链）
         id: cache-theos
         uses: actions/cache@v4
@@ -33,17 +36,26 @@ jobs:
           path: |
             ~/theos
             ~/Library/Caches/Homebrew
-          key: ${{ runner.os }}-bx-theos-v1-${{ hashFiles('v28src/Makefile') }}
+            /usr/local/Cellar/ldid
+            /usr/local/Cellar/libplist
+            /usr/local/Cellar/openssl@3
+            /usr/local/opt/ldid
+            /usr/local/opt/libplist
+            /usr/local/opt/openssl@3
+            /usr/local/bin/ldid
+            /usr/local/bin/ldid2
+          key: ${{ runner.os }}-bx-theos-v2-${{ hashFiles('v28src/Makefile') }}
           restore-keys: |
-            ${{ runner.os }}-bx-theos-v1-
+            ${{ runner.os }}-bx-theos-v2-
 
-      - name: 安装依赖（缓存命中则跳过）
+      # Intel macOS 15 是 Homebrew Tier 3，没有 ldid 的 bottle，只能源码编译。
+      # 所以放进缓存，只在缓存未命中时编译一次。
+      - name: 安装 ldid（缓存命中则跳过）
         if: steps.cache-theos.outputs.cache-hit != 'true'
         run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
-          # 强制 bottle，绝不源码编译 ldid/dpkg（源码编译会卡十几分钟）
-          brew install --force-bottle ldid dpkg || brew install ldid dpkg || true
-          command -v ldid; command -v dpkg-deb
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
+          brew install ldid
+          command -v ldid
 
       - name: 安装 theos（缓存命中则跳过）
         if: steps.cache-theos.outputs.cache-hit != 'true'
@@ -60,10 +72,13 @@ jobs:
 
       - name: 校验缓存命中后的工具链
         run: |
-          # 无论缓存命中与否，都确认工具链就位；缺失则即时补装（强制 bottle，避免死等）
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_FORCE_BOTTLE=1
-          command -v ldid >/dev/null 2>&1 || brew install --force-bottle ldid >/dev/null 2>&1 || true
-          command -v dpkg-deb >/dev/null 2>&1 || brew install --force-bottle dpkg >/dev/null 2>&1 || true
+          # 缓存命中时 ldid 必须现成；万一没恢复出来就当场补装，绝不静默吞错。
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
+          if ! command -v ldid >/dev/null 2>&1; then
+            echo "ldid 缺失，补装（源码编译，约数分钟）"
+            brew install ldid
+          fi
+          command -v ldid >/dev/null 2>&1 || { echo "FATAL: ldid 仍然缺失"; exit 1; }
           test -e "$HOME/theos/bin/dm.pl" || { echo "FATAL: theos 缺失，缓存与安装均失败"; exit 1; }
           echo "cache-hit=${{ steps.cache-theos.outputs.cache-hit }}; 工具链就位"
 
@@ -82,20 +97,16 @@ jobs:
             exit 1
           fi
 
-      - name: 打包并校验 dylib
+      - name: 校验 dylib
         run: |
           set -e
           LIPO=$(xcrun -f lipo)
           unset THEOS_PACKAGE_SCHEME
-          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
-          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
-          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
-          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
-          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'BXEdgeSwipeBack.dylib' | head -1)
+          # 直接校验编译产物，不再 make package：那需要 dpkg，而 dpkg 在 Intel macOS 15
+          # 上没有 bottle，源码编译连带依赖要 20 分钟。本流程只需要 dylib。
+          DL="$PWD/.theos/obj/debug/BXEdgeSwipeBack.dylib"
+          test -f "$DL" || { echo "FATAL: 未找到构建产物 $DL"; exit 1; }
           echo "dylib=$DL"
-          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
           cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
