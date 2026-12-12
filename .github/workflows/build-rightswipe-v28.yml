@@ -102,6 +102,9 @@ jobs:
           test -f "$DL" || { echo "FATAL: 未找到构建产物 $DL"; exit 1; }
           echo "dylib=$DL"
           cp "$DL" "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
+          # 以前靠 make package 触发 theos 的 strip（TARGET_STRIP_FLAGS = -x）；不再打包后手动补回，
+          # 否则产物会带上 _BXMasterEnabled 之类的本地符号，体积翻倍。
+          "$(xcrun -sdk iphoneos -f strip)" -x "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib"
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/BXEdgeSwipeBack.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
