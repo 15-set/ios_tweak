@@ -265,33 +265,48 @@ static void BXEnsureSliderPrefs(void) {
     if (sBXSliderReadAt == 0 || (now - sBXSliderReadAt) > 1.0) BXReloadSliderPrefs();
 }
 
-/* 读取一个字符串数组型偏好（UserBlocklist / UserWhitelist 在 plist 里就是数组）。
- * 读取路径与 BXPrefBool / BXPrefDouble 完全一致：先 cfprefsd 域，读不到再退回
- * 共享 plist 文件——沙箱 App 有时拿不到别的 App 的域。 */
-static NSArray *BXPrefArray(NSString *key) {
-    if (!key.length) return nil;
-    NSMutableArray *out = [NSMutableArray array];
+/* v76: 一次性把黑名单/白名单两个数组读出来（原来是两个键各读一遍，
+ * 走文件回退时同一份 plist 要解析两次）。读取路径与 BXPrefBool /
+ * BXPrefDouble 完全一致：先 cfprefsd 域，两个键都拿不到再退回共享 plist
+ * 文件——沙箱 App 有时拿不到别的 App 的域。数组/集合都认。 */
+static NSUInteger sBXBlackN = 0, sBXWhiteN = 0;
+static NSInteger sBXBlackSrc = -1;   /* 0=cfprefsd 1=plist 文件 -1=没读到 */
 
-    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
-    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
-    if (cfKey && cfDomain) {
-        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
-        if (value) {
-            if (CFGetTypeID(value) == CFArrayGetTypeID()) {
-                CFIndex n = CFArrayGetCount((CFArrayRef)value);
-                for (CFIndex i = 0; i < n; i++) {
-                    CFTypeRef item = CFArrayGetValueAtIndex((CFArrayRef)value, i);
-                    if (item && CFGetTypeID(item) == CFStringGetTypeID()) {
-                        [out addObject:(__bridge NSString *)item];
-                    }
-                }
-            }
-            CFRelease(value);
+static NSArray *BXIDsFromValue(id raw) {
+    NSMutableArray *out = [NSMutableArray array];
+    if ([raw isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)raw) {
+            if ([item isKindOfClass:[NSString class]]) [out addObject:item];
+        }
+    } else if ([raw isKindOfClass:[NSSet class]]) {
+        for (id item in (NSSet *)raw) {
+            if ([item isKindOfClass:[NSString class]]) [out addObject:item];
         }
     }
-    if (cfKey) CFRelease(cfKey);
-    if (cfDomain) CFRelease(cfDomain);
-    if (out.count) return out;
+    return out;
+}
+
+static NSDictionary *BXLoadBlockPrefs(void) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    if (cfDomain) {
+        CFStringRef keys[2] = {
+            CFStringCreateWithCString(NULL, "UserBlocklist", kCFStringEncodingUTF8),
+            CFStringCreateWithCString(NULL, "UserWhitelist", kCFStringEncodingUTF8)
+        };
+        for (int i = 0; i < 2; i++) {
+            if (!keys[i]) continue;
+            CFPropertyListRef value = CFPreferencesCopyAppValue(keys[i], cfDomain);
+            if (value) {
+                id ids = BXIDsFromValue((__bridge id)value);
+                if ([ids count]) out[(__bridge NSString *)keys[i]] = ids;
+                CFRelease(value);
+            }
+            CFRelease(keys[i]);
+        }
+        CFRelease(cfDomain);
+    }
+    if (out.count) { sBXBlackSrc = 0; return out; }
 
     for (NSString *path in @[
         @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
@@ -301,22 +316,17 @@ static NSArray *BXPrefArray(NSString *key) {
     ]) {
         NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
         if (!dict) continue;
-        id raw = dict[key];
-        if ([raw isKindOfClass:[NSArray class]]) {
-            for (id item in (NSArray *)raw) {
-                if ([item isKindOfClass:[NSString class]]) [out addObject:item];
-            }
-        } else if ([raw isKindOfClass:[NSSet class]]) {
-            for (id item in (NSSet *)raw) {
-                if ([item isKindOfClass:[NSString class]]) [out addObject:item];
-            }
-        }
-        break;
+        NSArray *black = BXIDsFromValue(dict[@"UserBlocklist"]);
+        NSArray *white = BXIDsFromValue(dict[@"UserWhitelist"]);
+        if (black.count) out[@"UserBlocklist"] = black;
+        if (white.count) out[@"UserWhitelist"] = white;
+        if (out.count) { sBXBlackSrc = 1; break; }
     }
+    if (!out.count) sBXBlackSrc = -1;
     return out;
 }
 
-/* ---------------- v75: 黑名单（按 App 停用整个插件） ----------------
+/* ---------------- v76: 黑名单（按 App 停用整个插件） ----------------
  *
  * 判定优先级（与设置面板「黑名单」页面写入的键一致）：
  *   1. bid 在 UserWhitelist 里  -> 放行（用户手动恢复过的 App）
@@ -334,8 +344,13 @@ static BOOL BXBundleLooksSystem(NSString *bid) {
 
 static BOOL BXComputeBlocked(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
-    if (bid.length && [BXPrefArray(@"UserWhitelist") containsObject:bid]) return NO;
-    if (bid.length && [BXPrefArray(@"UserBlocklist") containsObject:bid]) return YES;
+    NSDictionary *prefs = BXLoadBlockPrefs();
+    NSArray *white = prefs[@"UserWhitelist"] ?: @[];
+    NSArray *black = prefs[@"UserBlocklist"] ?: @[];
+    sBXWhiteN = white.count;
+    sBXBlackN = black.count;
+    if (bid.length && [white containsObject:bid]) return NO;
+    if (bid.length && [black containsObject:bid]) return YES;
     return BXBundleLooksSystem(bid);
 }
 
@@ -347,8 +362,9 @@ static BOOL BXAppBlocked(void) {
     if (sBXBlockReadAt == 0 || (now - sBXBlockReadAt) > 1.0) {
         BOOL blocked = BXComputeBlocked();
         if (blocked != sBXBlocked) {
-            BXLog(@"v75: blacklist state changed blocked=%d bundle=%@",
-                  blocked, [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
+            BXLog(@"v76: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+                  blocked, (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
+                  (long)sBXBlackSrc, [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         }
         sBXBlocked = blocked;
         sBXBlockReadAt = now;
@@ -356,7 +372,7 @@ static BOOL BXAppBlocked(void) {
     return sBXBlocked;
 }
 
-/* v75: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
+/* v76: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
  * （BXSileoPackageBackFix.dylib），它自己往页面挂手势，不受本文件管。
  * 只挡 Tweak.xm 这条路的话，把 Sileo 加进黑名单它照样会返回，所以在这里给
  * 那个类的 gestureRecognizerShouldBegin: 加一道闸：黑名单命中直接 NO，
@@ -378,12 +394,12 @@ static void BXGateSileoFix(void) {
     });
     method_setImplementation(m, gate);
     sBXSileoFixGated = YES;
-    BXLog(@"v75: sileo fix gate installed blocked=%d", sBXBlocked);
+    BXLog(@"v76: sileo fix gate installed blocked=%d", sBXBlocked);
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
  * tweak is now always on; the two gesture sub-switches still work as before.
- * v75: "always on" now means "on outside the blacklist". */
+ * v76: "always on" now means "on outside the blacklist". */
 static BOOL BXMasterEnabled(void) {
     return !BXAppBlocked();
 }
@@ -884,7 +900,7 @@ static Class BXFilesNativePanDelegateClass(void) {
 
 static void BXInstallFilesNativePanOnTopVC(UINavigationController *nav) {
     if (!BXIsFilesApp()) return;
-    if (BXAppBlocked()) return;   /* v75: 黑名单里的 App 连原生返回也不装 */
+    if (BXAppBlocked()) return;   /* v76: 黑名单里的 App 连原生返回也不装 */
     if (![nav isKindOfClass:[UINavigationController class]]) return;
     UIViewController *top = nil;
     @try { top = [nav topViewController]; } @catch (NSException *e) { return; }
@@ -1113,9 +1129,9 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
-    /* v75: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
+    /* v76: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
     if (BXAppBlocked()) {
-        BXLog(@"v75: back skipped, app in blacklist");
+        BXLog(@"v76: back skipped, app in blacklist");
         return;
     }
     if (BXTransitionInFlight()) {
@@ -1717,7 +1733,7 @@ static void BXAddActionMethod(void) {
 
 static void BXInstallOnWindow(UIWindow *window) {
     if (![window isKindOfClass:[UIWindow class]]) return;
-    /* v75: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
+    /* v76: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
      * 经过我们的手势。用户在设置页取消屏蔽后回到该 App，didBecomeActive 会再
      * 次扫描窗口并装上，不需要重启。 */
     if (BXAppBlocked()) return;
@@ -1775,7 +1791,7 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
-    /* v75: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
+    /* v76: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
     BXGateSileoFix();
     if (BXAppBlocked()) return;
     UIApplication *app = [UIApplication sharedApplication];
@@ -1802,8 +1818,12 @@ __attribute__((constructor)) static void BXInit(void) {
 
         BXAddActionMethod();
         BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
-        /* v75: 记录本进程是否被黑名单屏蔽，方便在 swipeback.log 里核对。 */
-        BXLog(@"v75: blocked=%d bundle=%@", BXAppBlocked(), bid ?: @"?");
+        /* v76: 记录本进程是否被黑名单屏蔽 + 读到的条目数和读取来源，
+         * src=0 走 cfprefsd，1 走共享 plist 文件，-1 两个都没读到（黑名单为空）。
+         * 下次排查「屏蔽了没生效」时，这一行就能判断是版本没加载还是没读到配置。 */
+        BXLog(@"v76: blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+              BXAppBlocked(), (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
+              (long)sBXBlackSrc, bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());
 
         /* v60: PanCake-style native nav back, Files app only. Hook

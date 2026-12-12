@@ -96,7 +96,7 @@ static NSArray *BXALReadIDs(NSString *key) {
     return out;
 }
 
-/* v75: 和 Tweak.xm 里 BXBundleLooksSystem / BXComputeBlocked 完全一致的判定，
+/* v76: 和 Tweak.xm 里 BXBundleLooksSystem / BXComputeBlocked 完全一致的判定，
  * 页面显示的状态就是手势真正生效的状态：
  *   UserWhitelist 有 -> 放行；UserBlocklist 有 -> 屏蔽；都没有 -> 系统 App 屏蔽。
  * 「插件自带默认配置屏蔽所有系统 App」就是这个默认分支，不依赖预置 plist。 */
@@ -143,15 +143,21 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
 }
 
 /* ---------- installed applications (Path A data source) ----------
- * v75: 列出机器上所有「有 bundle」的 App——系统 App、越狱装的、ipa 侧载的
+ * v76: 列出机器上所有「有 bundle」的 App——系统 App、越狱装的、ipa 侧载的
  * （Sideloadly / AltStore / TrollStore）都要出现，不再过滤 com.apple.*。
- * 三个来源合并去重：
- *   1. -allApplications：桌面有图标的用户 App（含侧载）
- *   2. -systemApplications：系统 App 的 bundle id 列表。这一批里很多在
+ * 四个来源合并去重：
+ *   1. -allApplications：桌面有图标的用户 App（含侧载、巨魔）
+ *   2. -allVisibleApplications：部分越狱/巨魔 App 只在 visible 里出现
+ *   3. -systemApplications：系统 App 的 bundle id 列表。这一批里很多在
  *      allApplications 中不出现（设置、备忘录一类），只有它才能列全
- *   3. 直接扫 bundle 目录：LaunchServices 没登记、磁盘上却存在的 bundle
- * 沙箱里读不到目录就跳过，不影响前两个来源。目录扫描按进程缓存一次，避免
- * 搜索逐字重建列表时反复扫盘。 */
+ *   4. 直接扫 bundle 目录：LaunchServices 没登记、磁盘上却存在的 bundle
+ * 沙箱里读不到目录就跳过，不影响前几个来源。扫描结果按进程缓存，页面顶部
+ * 的「刷新列表」可以手动作废缓存重扫，新装的 App 不用重启设置。 */
+/* 运行时写进页面底部的构建标记：看到的面板是不是新 dylib 生成的，一眼可判。 */
+static NSString *const kBXALBuildTag = @"v76";
+
+static NSUInteger sBXALCountLS = 0, sBXALCountSys = 0, sBXALCountScan = 0;
+
 static void BXALAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
     if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
     if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
@@ -188,22 +194,27 @@ static void BXALAddFromPaths(NSMutableDictionary *byId, NSFileManager *fm, NSStr
     }
 }
 
+static NSDictionary *sBXALScanCache = nil;
+
 static NSDictionary *BXALBundleDirScan(void) {
-    static NSDictionary *cached = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableDictionary *found = [NSMutableDictionary dictionary];
-        @try {
-            NSFileManager *fm = [NSFileManager defaultManager];
-            for (NSString *root in @[@"/Applications", @"/var/jb/Applications",
-                                     @"/var/containers/Bundle/Application"]) {
-                BXALAddFromPaths(found, fm, root);
-            }
-        } @catch (NSException *e) { /* 沙箱读不到，正常 */ }
-        cached = found;
-        BXALLog([NSString stringWithFormat:@"bundle dir scan -> %lu", (unsigned long)found.count]);
-    });
-    return cached;
+    if (sBXALScanCache) return sBXALScanCache;
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    NSUInteger rootsOk = 0;
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *root in @[@"/Applications", @"/var/jb/Applications",
+                                 @"/var/containers/Bundle/Application",
+                                 @"/private/var/containers/Bundle/Application",
+                                 @"/var/jb/Containers/Bundle/Application"]) {
+            NSUInteger before = found.count;
+            BXALAddFromPaths(found, fm, root);
+            if (found.count > before) rootsOk++;
+        }
+    } @catch (NSException *e) { /* 沙箱读不到，正常 */ }
+    sBXALScanCache = found;
+    BXALLog([NSString stringWithFormat:@"bundle dir scan -> %lu (可读目录 %lu/5)",
+             (unsigned long)found.count, (unsigned long)rootsOk]);
+    return found;
 }
 
 static NSArray *BXALInstalledApps(void) {
@@ -224,9 +235,27 @@ static NSArray *BXALInstalledApps(void) {
             } @catch (NSException *e) { /* ignore this app */ }
         }
 
+        /* 巨魔/Sideloadly 装的 App 有时不在 allApplications，只在 visible 里。 */
+        if ([ws respondsToSelector:@selector(allVisibleApplications)]) {
+            @try {
+                NSArray *vis = [ws performSelector:@selector(allVisibleApplications)];
+                for (id app in vis) {
+                    @try {
+                        NSString *bid = [app performSelector:@selector(bundleIdentifier)];
+                        if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
+                        NSString *name = nil;
+                        @try { name = [app performSelector:@selector(localizedName)]; }
+                        @catch (NSException *e) { /* ignore */ }
+                        BXALAddApp(byId, bid, name);
+                    } @catch (NSException *e) { /* ignore */ }
+                }
+            } @catch (NSException *e) { /* 这个系统版本没有该接口 */ }
+        }
+        sBXALCountLS = byId.count;
+
         /* 系统 App：workspace 只给 bundle id 字符串，名字再从 proxy 取。
          * 注意 selector 一律写字面量：ARC 下变量 SEL 走 performSelector: 会触发
-         * -Warc-performSelector-leaks（CI 里是 error，v75 首推就栽在这）。 */
+         * -Warc-performSelector-leaks（CI 里是 error，上一版推送就栽在这）。 */
         Class proxyClass = objc_getClass("LSApplicationProxy");
         if ([ws respondsToSelector:@selector(systemApplications)]) {
             @try {
@@ -248,12 +277,17 @@ static NSArray *BXALInstalledApps(void) {
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"enumerate error %@", [e reason] ?: @"?"]);
     }
+    NSUInteger afterLS = byId.count;
 
     NSDictionary *scanned = BXALBundleDirScan();
     for (NSString *bid in scanned) {
         BXALAddApp(byId, bid, scanned[bid]);
     }
-    BXALLog([NSString stringWithFormat:@"apps total=%lu", (unsigned long)byId.count]);
+    sBXALCountSys = afterLS - sBXALCountLS;
+    sBXALCountScan = byId.count - afterLS;
+    BXALLog([NSString stringWithFormat:@"apps ls=%lu sys=%lu scan=%lu total=%lu",
+             (unsigned long)sBXALCountLS, (unsigned long)sBXALCountSys,
+             (unsigned long)sBXALCountScan, (unsigned long)byId.count]);
 
     for (NSString *bid in byId) [out addObject:@{ @"id": bid, @"name": byId[bid] }];
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -326,6 +360,22 @@ static NSArray *BXALBuildSpecs(id ctrl) {
     }
 
     NSMutableArray *specs = [NSMutableArray array];
+
+    /* v76: 页面第一行是「刷新列表」，下面紧跟一行使用说明（PSGroupCell 的
+     * footerText 渲染在本组条目下方）。刚装的 App 没在列表里时点它重扫，
+     * 不用重启设置进程。 */
+    [specs addObject:BXALGroup(@"操作",
+        @"新装或刚卸载的 App 没出现在下面列表里时，点上面的「刷新列表」重新扫一遍；插件运行中随时可点，不会中断任何手势。")];
+    PSSpecifier *refresh = [PSSpecifier preferenceSpecifierNamed:@"↻ 刷新列表"
+                                                         target:ctrl
+                                                            set:NULL
+                                                            get:NULL
+                                                         detail:nil
+                                                           cell:PSButtonCell
+                                                           edit:nil];
+    [refresh setProperty:@"bxRefresh:" forKey:@"action"];
+    [specs addObject:refresh];
+
     if (third.count > 0) {
         [specs addObject:BXALGroup(
             [NSString stringWithFormat:@"第三方 App（默认启用）· %lu 个",
@@ -340,10 +390,19 @@ static NSArray *BXALBuildSpecs(id ctrl) {
             @"插件自带默认配置：所有系统 App（com.apple.）一开始就在黑名单里，也就是在设置、备忘录、文件这类系统页面里滑动不返回。想让某个系统 App 也能用，点掉它前面的 ✓。")];
         [specs addObjectsFromArray:system];
     }
-    if (specs.count == 0) {
+    if (third.count == 0 && system.count == 0) {
         [specs addObject:BXALGroup(@"没有匹配的 App",
-            @"在上方搜索栏输入 App 名称或 Bundle ID 的一部分即可筛选。")];
+            @"在上方搜索栏输入 App 名称或 Bundle ID 的一部分即可筛选；也可以点上面的「刷新列表」重新扫描。")];
     }
+
+    /* v76: 页尾的运行时自检行。这段文字由 dylib 现场生成，所以它显示的构建号
+     * 就是手机上真正在跑的 dylib——装完 deb 没有 respring 时，面板是新的、
+     * dylib 还是旧的，靠这一行一眼分辨。 */
+    [specs addObject:BXALGroup(nil,
+        [NSString stringWithFormat:@"本页由插件构建 %@ 生成。数据来源：注册表 %lu 个、系统 App %lu 个、磁盘扫描 %lu 个。"
+         @"如果这里显示的不是 %@，说明手机上运行的还是旧版本 dylib——装完 deb 必须 respring（或重启）才会生效。",
+         kBXALBuildTag, (unsigned long)sBXALCountLS, (unsigned long)sBXALCountSys,
+         (unsigned long)sBXALCountScan, kBXALBuildTag)]);
 
     BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu",
              key, query, (unsigned long)shown, (unsigned long)apps.count]);
@@ -414,6 +473,15 @@ static void BXALPatchTargetClass(void) {
         BXALToggleBundle(me, bid);
     });
     class_addMethod(target, sel_registerName("bxToggleApp:"), toggleIMP, "v@:@");
+
+    /* v76: 手动刷新——作废磁盘扫描缓存并重建列表，新装的 App 立刻出现。 */
+    IMP refreshIMP = imp_implementationWithBlock(^void(id me, PSSpecifier *sp) {
+        sBXALScanCache = nil;
+        BXALLog(@"manual refresh");
+        @try { [me performSelector:@selector(reloadSpecifiers)]; }
+        @catch (NSException *e) { /* ignore */ }
+    });
+    class_addMethod(target, sel_registerName("bxRefresh:"), refreshIMP, "v@:@");
 
     IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
         return BXALOurSpecifiers(me);
