@@ -274,8 +274,8 @@ static NSArray *BXBLInstalledApps(void) {
 
 @interface BXBLListController : PSListController {
     NSMutableArray *_bxRows;
-    id _bxBlack;
-    id _bxWhite;
+    NSArray *_bxBlack;
+    NSArray *_bxWhite;
 }
 @end
 
