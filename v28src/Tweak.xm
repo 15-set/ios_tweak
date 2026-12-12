@@ -404,6 +404,8 @@ static BOOL BXAppBlocked(void) {
  *   2. 本文件先加载、那份 dylib 后加载， ctor 时它的类还不存在，闸等于没装。
  *      所以未装成功时允许重试（创建自己代理类时、扫窗口时各补一次，
  *      装成功就永久停止；没有定时器，不额外耗电）。 */
+static BOOL sBXSileoFixGated = NO;
+
 static BOOL sBXSileoShouldBeginGate(id me, SEL sel, UIGestureRecognizer *g, IMP orig) {
     if (BXAppBlocked()) return NO;
     if (orig) return ((BOOL (*)(id, SEL, id))orig)(me, sel, g);
