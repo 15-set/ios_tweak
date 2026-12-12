@@ -15,7 +15,10 @@
  *   Bottom-xPrefs.bundle/BXBLPage       —— 本文件编出来的 dylib，链接 @loader_path/Bottom-xPrefs；
  *   Info.plist 的 CFBundleExecutable    —— 改成 BXBLPage，于是面板加载时两份一起进内存，
  *      原版类（BottomxRootListController 等）照旧可用，黑名单类也在同一个 bundle 里。
- * 表格内容全部自己画（见页面一节），不交给系统的 specifier 渲染。
+ * 0.4.16.27 证实这条路本身是对的（日志 v87: blpage image build=0.4.16.27 cls=1，
+ * bundle 路径 /var/containers/Bundle/Application/.jbroot-*/Library/PreferenceBundles/
+ * Bottom-xPrefs.bundle），但点开就闪退，所以 0.4.16.28 把渲染整段挪出 PSListController，
+ * 见下面「页面」一节。表格内容全部自己画，不交给系统的 specifier 渲染。
  *
  * 不 import <Preferences/...>：构建机上没有 Preferences 的 tbd，只用一份最小
  * @interface 声明拿到 PSListController 这个基类，链接走 -undefined dynamic_lookup。
@@ -33,7 +36,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.27";
+static NSString *const kBXBLBuild = @"0.4.16.28";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -329,17 +332,25 @@ static NSArray *BXBLInstalledApps(void) {
     return out;
 }
 
-#pragma mark - 页面（基类用系统的 PSListController，表格内容全部自己画）
+#pragma mark - 页面（外层只留 PSListController 这个「门牌」，渲染交给内部宿主）
 
-/* 两件事都要满足，缺一不可，现场各踩过一次：
- * 1) 类必须是系统的列表基类。0.4.16.25 继承 UITableViewController，bundle 本身
- *    能加载（二进制、链接、签名和 21/24 完全一致），但 PSBundleController 校验
- *    detail 类不过，直接报 "error loading the preference bundle …(null)"。
- * 2) 单元格不能交给系统的 specifier 渲染。0.4.16.24 用 PSListController +
- *    程序造的 PSSwitchCell，结果整页变成一串大写分组标题、开关全无——
- *    objc_getClass("PSSwitchCell") 在这个进程里是 nil，单元格类型退化成 0 号（组）。
- * 所以这里继承 PSListController 拿到系统认可的基类和列表视图，
- * 再把它的 dataSource/delegate 抢过来，行、开关、大小写、搜索全部自己控制。 */
+/* 三条现场教训叠在这里，缺一条都会复现老问题：
+ * 1) detail 类必须是系统列表基类的后代。0.4.16.25 用 UITableViewController，bundle
+ *    本身能加载（二进制、链接、签名和 21/24 逐字段一致），面板却报
+ *    "There was an error loading the preference bundle …(null)"——子页面类要过校验。
+ * 2) 单元格不能交给系统的 specifier 渲染。0.4.16.24 让系统画，结果整页变成一串大写
+ *    分组标题、开关全无（这个进程里 objc_getClass("PSSwitchCell") 是 nil，单元格类型退化成 0 号）。
+ * 3) 0.4.16.27 页面类已经加载成功（日志 v87: blpage image build=0.4.16.27 cls=1，
+ *    bundle 路径就是 .jbroot-…/Library/PreferenceBundles/Bottom-xPrefs.bundle），
+ *    但一点「黑名单」设置进程就闪退：那张表仍挂在 PSListController 自己身上，
+ *    它自己实现了 heightForRowAtIndexPath: / specifierForIndexPath: 这类代理方法，
+ *    会拿面板 Root.plist 读来的 specifier 数组按「我报的行号」去取元素；第三方 App
+ *    有 129 行，下标直接越界抛异常。
+ *
+ * 0.4.16.28 的做法：PSListController 只当被系统认账的外壳。进来以后先把它自建那张表
+ * 从 dataSource/delegate 上摘下来（此后它再也没有向系统要单元格的机会），然后盖一张
+ * 自己的表；新表的代理对象是 BXBLPageHost——一个普通 UIViewController，不是
+ * PSListController，所以系统那套 specifier 代理方法一条都不会被调到。 */
 
 @interface PSViewController : UIViewController
 @end
@@ -347,7 +358,7 @@ static NSArray *BXBLInstalledApps(void) {
 @interface PSListController : PSViewController
 @end
 
-@interface BXBLListController : PSListController <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate> {
+@interface BXBLPageHost : UIViewController <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate> {
     NSArray *_bxBlack;
     NSArray *_bxWhite;
     NSArray *_bxAll;        /* 搜索过滤后的全部 App */
@@ -358,61 +369,41 @@ static NSArray *BXBLInstalledApps(void) {
     UISearchBar *_bxSearch;
     UITableView *_bxTable;
 }
+- (void)bxRebuild;
+- (void)bxRefreshLists;
+- (NSUInteger)bxRowCount;
 @end
 
-@implementation BXBLListController
+@implementation BXBLPageHost
 
-- (instancetype)init {
-    self = [super init];
-    return self;
-}
+- (void)loadView {
+    UITableView *tv = [[UITableView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)
+                                                   style:UITableViewStyleGrouped];
+    tv.dataSource = self;
+    tv.delegate = self;
+    tv.rowHeight = UITableViewAutomaticDimension;
+    tv.estimatedRowHeight = 52;
+    tv.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    tv.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.view = tv;
+    _bxTable = tv;
 
-/* 入口 plist 带 isController，系统可能用带参构造，一律退回同一个 init。 */
-- (instancetype)initWithSpecifier:(id)specifier { return [self init]; }
-
-- (id)bundle { return [NSBundle bundleForClass:[self class]]; }
-
-/* 系统的列表协议一律给空实现兜住：页面不靠 specifier，也不许它去 reload。 */
-- (NSArray *)specifiers { return nil; }
-- (void)reloadSpecifiers { [self bxRebuild]; }
-- (void)reloadData { [self bxRebuild]; }
-
-/* 复用 PSListController 自己建好的列表视图（它是 UITableView 的子类），
- * 只在拿不到时才换成手建的；无论哪种都要把 dataSource/delegate 抢过来。 */
-- (UITableView *)bxBindTable {
-    if (!self.isViewLoaded) return _bxTable;
-    UIView *v = self.view;
-    UITableView *tv = [v isKindOfClass:[UITableView class]] ? (UITableView *)v : nil;
-    if (!tv) {
-        tv = [[UITableView alloc] initWithFrame:v.bounds style:UITableViewStyleGrouped];
-        tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        if (v) [v addSubview:tv];
-        else self.view = tv;
-    }
-    if (_bxTable != tv) _bxTable = tv;
-    _bxTable.dataSource = self;
-    _bxTable.delegate = self;
-    return _bxTable;
+    _bxSearch = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    _bxSearch.placeholder = @"搜索 App 名或 Bundle ID";
+    _bxSearch.delegate = self;
+    [_bxSearch sizeToFit];
+    tv.tableHeaderView = _bxSearch;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [NSString stringWithFormat:@"黑名单 · %@", kBXBLBuild];
-    _bxSearch = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
-    _bxSearch.placeholder = @"搜索 App 名或 Bundle ID";
-    _bxSearch.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    _bxSearch.delegate = self;
-    [self bxBindTable];
-    [_bxSearch sizeToFit];
-    _bxTable.tableHeaderView = _bxSearch;
     [self bxRebuild];
-    BXBLLog([NSString stringWithFormat:@"viewDidLoad rows=%lu", (unsigned long)_bxVisible.count]);
+    BXBLLog([NSString stringWithFormat:@"v88: host ready rows=%lu", (unsigned long)_bxVisible.count]);
 }
 
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    /* 系统的列表基类会在 willAppear 里按 specifier 重建数据源，这里再抢回来。 */
-    [self bxBindTable];
+- (NSUInteger)bxRowCount { return _bxVisible.count; }
+
+- (void)bxRefreshLists {
     /* 从别的 App 切回来时名单可能已被改动，重读一遍再刷新显示。 */
     _bxBlack = BXBLReadIDs(@"UserBlocklist");
     _bxWhite = BXBLReadIDs(@"UserWhitelist");
@@ -421,39 +412,45 @@ static NSArray *BXBLInstalledApps(void) {
 }
 
 - (void)bxRebuild {
-    _bxBlack = BXBLReadIDs(@"UserBlocklist");
-    _bxWhite = BXBLReadIDs(@"UserWhitelist");
-    NSArray *apps = BXBLInstalledApps();
-    NSString *q = _bxSearch.text;
-    if (q.length) {
-        NSMutableArray *hit = [NSMutableArray array];
-        for (NSDictionary *app in apps) {
-            if ([app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [app[@"id"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound)
-                [hit addObject:app];
+    @try {
+        _bxBlack = BXBLReadIDs(@"UserBlocklist");
+        _bxWhite = BXBLReadIDs(@"UserWhitelist");
+        NSArray *apps = BXBLInstalledApps();
+        NSString *q = _bxSearch.text;
+        if (q.length) {
+            NSMutableArray *hit = [NSMutableArray array];
+            for (NSDictionary *app in apps) {
+                if ([app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [app[@"id"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound)
+                    [hit addObject:app];
+            }
+            apps = hit;
         }
-        apps = hit;
-    }
-    _bxAll = apps;
+        _bxAll = apps;
 
-    NSMutableArray *third = [NSMutableArray array];
-    NSMutableArray *sys = [NSMutableArray array];
-    for (NSDictionary *app in apps) {
-        [(BXBLIsSystemBundle(app[@"id"]) ? sys : third) addObject:app];
+        NSMutableArray *third = [NSMutableArray array];
+        NSMutableArray *sys = [NSMutableArray array];
+        for (NSDictionary *app in apps) {
+            [(BXBLIsSystemBundle(app[@"id"]) ? sys : third) addObject:app];
+        }
+        _bxSysTotal = sys.count;
+        _bxThird = third;
+        _bxSysShown = sBXBLExpandSystem ? sys
+                      : [sys subarrayWithRange:NSMakeRange(0, MIN(kBXBLSystemPreview, sys.count))];
+        NSMutableArray *vis = [NSMutableArray arrayWithArray:third];
+        [vis addObjectsFromArray:_bxSysShown];
+        _bxVisible = vis;
+        [_bxTable reloadData];
+        BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu",
+                 (unsigned long)third.count, (unsigned long)sys.count,
+                 (unsigned long)_bxSysShown.count, (unsigned long)_bxBlack.count,
+                 (unsigned long)_bxWhite.count]);
+    } @catch (NSException *e) {
+        BXBLLog([NSString stringWithFormat:@"v88: rebuild threw %@ / %@", [e name], [e reason]]);
     }
-    _bxSysTotal = sys.count;
-    _bxThird = third;
-    _bxSysShown = sBXBLExpandSystem ? sys
-                  : [sys subarrayWithRange:NSMakeRange(0, MIN(kBXBLSystemPreview, sys.count))];
-    NSMutableArray *vis = [NSMutableArray arrayWithArray:third];
-    [vis addObjectsFromArray:_bxSysShown];
-    _bxVisible = vis;
-    [[self bxBindTable] reloadData];
-    BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu",
-             (unsigned long)third.count, (unsigned long)sys.count,
-             (unsigned long)_bxSysShown.count, (unsigned long)_bxBlack.count,
-             (unsigned long)_bxWhite.count]);
 }
+
+#pragma mark UITableViewDataSource
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 
@@ -527,6 +524,7 @@ static NSArray *BXBLInstalledApps(void) {
             : [NSString stringWithFormat:@"▾ 展开全部 %lu 个系统 App", (unsigned long)_bxSysTotal];
         return [self bxActionCell:tv text:t];
     }
+    if (ip.row >= (NSInteger)rows.count) return [self bxActionCell:tv text:@""];
     NSDictionary *app = rows[ip.row];
     NSString *bid = app[@"id"];
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"app"];
@@ -587,7 +585,7 @@ static NSArray *BXBLInstalledApps(void) {
     [_bxTable reloadData];
 }
 
-#pragma mark - UISearchBarDelegate
+#pragma mark UISearchBarDelegate
 
 - (void)searchBar:(UISearchBar *)bar textDidChange:(NSString *)text {
     [self bxRebuild];
@@ -596,6 +594,85 @@ static NSArray *BXBLInstalledApps(void) {
 - (void)searchBarSearchButtonClicked:(UISearchBar *)bar { [bar resignFirstResponder]; }
 
 @end
+
+@interface BXBLListController : PSListController {
+    BXBLPageHost *_bxHost;
+}
+@end
+
+@implementation BXBLListController
+
+- (instancetype)init {
+    self = [super init];
+    return self;
+}
+
+/* 入口 plist 带 isController，系统可能用带参构造，一律退回同一个 init。 */
+- (instancetype)initWithSpecifier:(id)specifier { return [self init]; }
+
+- (id)bundle { return [NSBundle bundleForClass:[self class]]; }
+
+/* 系统的列表协议一律给空实现兜住：页面不靠 specifier，也不许它去 reload 自己的表。 */
+- (NSArray *)specifiers { return @[]; }
+- (void)reloadSpecifiers { [_bxHost bxRebuild]; }
+- (void)reloadData { [_bxHost bxRebuild]; }
+
+/* 把系统自建那张表从数据源/代理上摘下来，杜绝它按我的行号去取 specifier。 */
+- (void)bxDetachStockTable {
+    UIView *v = self.isViewLoaded ? self.view : nil;
+    if (![v isKindOfClass:[UITableView class]]) return;
+    UITableView *tv = (UITableView *)v;
+    if (tv.dataSource == (id)self) tv.dataSource = nil;
+    if (tv.delegate == (id)self) tv.delegate = nil;
+}
+
+- (void)viewDidLoad {
+    BXBLLog(@"v88: page viewDidLoad begin");
+    @try {
+        [super viewDidLoad];
+        BXBLLog(@"v88: super viewDidLoad ok");
+    } @catch (NSException *e) {
+        /* 系统自己的 specifier 装载失败也不影响这一页：它那张表随后就被摘掉、被盖住。 */
+        BXBLLog([NSString stringWithFormat:@"v88: super viewDidLoad threw %@ / %@",
+                 [e name], [e reason]]);
+    }
+    self.title = [NSString stringWithFormat:@"黑名单 · %@", kBXBLBuild];
+    @try {
+        UIView *v = self.view;
+        [self bxDetachStockTable];
+        _bxHost = [[BXBLPageHost alloc] init];
+        [self addChildViewController:_bxHost];
+        UIView *hv = _bxHost.view;
+        hv.frame = v.bounds;
+        hv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [v addSubview:hv];
+        [_bxHost didMoveToParentViewController:self];
+        [_bxHost bxRebuild];
+        BXBLLog([NSString stringWithFormat:@"v88: host on top of %@ rows=%lu",
+                 NSStringFromClass([v class]), (unsigned long)[_bxHost bxRowCount]]);
+    } @catch (NSException *e) {
+        BXBLLog([NSString stringWithFormat:@"v88: host setup threw %@ / %@", [e name], [e reason]]);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    /* 不调 super：转场时只维护自己那张表的尺寸。 */
+    UIView *v = self.isViewLoaded ? self.view : nil;
+    if (v && _bxHost.view.superview == v) _bxHost.view.frame = v.bounds;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    @try { [super viewWillAppear:animated]; } @catch (NSException *e) {
+        BXBLLog([NSString stringWithFormat:@"v88: super viewWillAppear threw %@ / %@",
+                 [e name], [e reason]]);
+    }
+    /* 系统的列表基类会在 willAppear 里把自己重新设成数据源，这里再摘一次。 */
+    [self bxDetachStockTable];
+    [_bxHost bxRefreshLists];
+}
+
+@end
+
 
 __attribute__((constructor)) static void BXBLInit(void) {
     @autoreleasepool {

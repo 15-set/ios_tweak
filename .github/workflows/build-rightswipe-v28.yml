@@ -229,7 +229,8 @@ jobs:
           otool -hv "$B/BXBLPage" | grep -q arm64e || { echo "FATAL: BXBLPage 缺 arm64e"; exit 1; }
           otool -hv "$B/BXBLPage" | grep -qw arm64 || { echo "FATAL: BXBLPage 缺 arm64"; exit 1; }
           for s in "BXBLListController" "PSListController" "bxSwitchChanged:" "v87: blpage image build=" \
-                   "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]"; do
+                   "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]" \
+                   "BXBLPageHost" "v88: host on top of" "v88: host ready rows="; do
             grep -Fq "$s" "$B/BXBLPage" || { echo "FATAL: BXBLPage 缺字符串 $s"; exit 1; }
           done
           # 0.4.16.25 教训：基类不能是 UITableViewController，面板校验子页面类不过。
