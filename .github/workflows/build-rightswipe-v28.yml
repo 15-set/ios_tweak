@@ -113,6 +113,8 @@ jobs:
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v64.0.0" "v64: PROBE ctor entered bundle=" \
             "BackSpeed" "GestureRange" \
+            "v78: blocked=%d black=%lu white=%lu src=%ld" "v78: sileo fix gate installed gated=%d" \
+            "v78: applist install mightHostPrefs=%d" "v80: blbundle probe" "v80: blbundle dlopen ok=" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
@@ -184,8 +186,11 @@ jobs:
           rm -rf "$B"; mkdir -p "$B"
           # 不用 theos 的 bundle.mk：CI SDK 没有 Preferences 的 tbd，直接 clang 出
           # 一个动态库放进 .bundle 里，运行时由 PreferenceLoader dlopen。
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation -install_name '@rpath/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
+          # install_name 用绝对路径，和插件自带的 Bottom-xPrefs.bundle 保持一致。
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation -install_name '/Library/PreferenceBundles/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
           cp BXBlacklistPrefs.Info.plist "$B/Info.plist"
+          plutil -lint "$B/Info.plist" || { echo "FATAL: bundle Info.plist 不合法"; exit 1; }
+          otool -L "$B/BXBlacklistPrefs" | grep -q 'BXBlacklistPrefs.bundle/BXBlacklistPrefs' || { echo "FATAL: bundle install_name 不对"; otool -L "$B/BXBlacklistPrefs"; exit 1; }
           "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBlacklistPrefs"
           ldid -S "$B/BXBlacklistPrefs"
           otool -hv "$B/BXBlacklistPrefs" | grep -q arm64e || { echo "FATAL: bundle 缺 arm64e"; exit 1; }
