@@ -115,6 +115,7 @@ jobs:
             "BackSpeed" "GestureRange" \
             "v78: blocked=%d black=%lu white=%lu src=%ld" "v78: sileo fix gate installed gated=%d" \
             "v82: sileo fix scan classes=" "v82: gated " "v82: broadcast black=" \
+            "v82: popViewControllerAnimated gate installed" "v82: veto pop from sileo fix" \
             "v82: dist recv black=" "BXBLListController" "blacklist page in dylib build=" \
             "com.colorblack.bottomx.bl.set" "com.colorblack.bottomx.bl.req" \
             "v78: applist install mightHostPrefs=%d" "v80: blbundle probe" "v80: blbundle dlopen ok=" \

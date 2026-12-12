@@ -660,6 +660,39 @@ static int BXGateSileoClassesInImage(void) {
     return gated;
 }
 
+/* v82: 那份 dylib 真正的返回动作是它自己 hook -[UIWindow sendEvent:] 之后调
+ * -[UINavigationController popViewControllerAnimated:]（二进制里就有这个 selector），
+ * 光拦手势代理拦不住。这里给 pop 加一道「调用方是谁」的闸：本进程命中黑名单、
+ * 且这次 pop 是从 BXSileoPackageBackFix.dylib 里发出来的，直接吞掉；
+ * App 自己的返回按钮、系统侧滑都不受影响。 */
+static BOOL sBXNavPopGated = NO;
+
+static BOOL BXCallerFromSileoFix(void *ret) {
+    if (!ret) return NO;
+    Dl_info info;
+    if (!dladdr(ret, &info) || !info.dli_fname) return NO;
+    return strstr(info.dli_fname, "BXSileoPackageBackFix.dylib") != NULL;
+}
+
+static int BXGateSileoPop(void) {
+    if (sBXNavPopGated) return 1;
+    SEL sel = @selector(popViewControllerAnimated:);
+    Method m = class_getInstanceMethod([UINavigationController class], sel);
+    if (!m) return 0;
+    IMP orig = method_getImplementation(m);
+    IMP gate = imp_implementationWithBlock(^UIViewController *(id me, BOOL animated) {
+        if (BXAppBlocked() && BXCallerFromSileoFix(__builtin_return_address(0))) {
+            BXLog(@"v82: veto pop from sileo fix in blocked app");
+            return nil;
+        }
+        return ((UIViewController *(*)(id, SEL, BOOL))orig)(me, sel, animated);
+    });
+    method_setImplementation(m, gate);
+    sBXNavPopGated = YES;
+    BXLog(@"v82: popViewControllerAnimated gate installed");
+    return 1;
+}
+
 static void BXGateSileoFix(void) {
     if (sBXSileoFixGated) return;
     int n = BXGateSileoClassesInImage();
@@ -667,6 +700,7 @@ static void BXGateSileoFix(void) {
         n = BXGateOneSileoClass("BXSileoPackageBackDelegate") +
             BXGateOneSileoClass("BXEdgePanV3Delegate");
     }
+    if (BXGateSileoPop()) n++;
     if (n == 0) return;
     sBXSileoFixGated = YES;
     BXLog(@"v78: sileo fix gate installed gated=%d blocked=%d", n, sBXBlocked);
