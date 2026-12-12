@@ -90,7 +90,7 @@ jobs:
             "UIInputView" \
             "messages: suppress gesture" "com.apple.MobileSMS" \
             "init v64.0.0" "v64: PROBE ctor entered bundle=" \
-            "v69: cell-inner pan - not a back, skip yield on " "v69: app-native-back probe bid=" "UICollectionViewCell" "UITableViewCell" \
+            "BackSpeed" "GestureRange" \
             "v64: skip global back in photo viewer" "v64: photo-viewer scroll" \
             "v42: bilibili - skip app-native-back yield" \
             "tv.danmaku.bilianime" "v39: coexist with app edge pan" \
