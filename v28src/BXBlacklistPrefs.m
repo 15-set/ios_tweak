@@ -43,6 +43,7 @@
 
 @interface PSListController : UIViewController
 - (NSArray *)specifiers;
+- (void)setSpecifiers:(id)specifiers;
 - (void)reloadSpecifiers;
 - (void)loadSpecifiers;
 @end
@@ -50,7 +51,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.23";
+static NSString *const kBXBLBuild = @"0.4.16.24";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -508,6 +509,22 @@ static NSArray *BXBLInstalledApps(void) {
              (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count, sBXBLExpandSystem]);
     _bxRows = specs;
     return specs;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    /* 有些系统版本的 PSListController 内部直接读 _specifiers 实例变量，不走
+     * -specifiers 取值方法；只重写取值方法就会表现为「页面标题对、内容全空」。
+     * 这里主动把名单塞回去，两条路都能出内容。 */
+    @try {
+        NSArray *rows = [self specifiers];
+        if (rows.count) {
+            [self setSpecifiers:rows];
+        }
+        BXBLLog([NSString stringWithFormat:@"viewDidLoad rows=%lu", (unsigned long)rows.count]);
+    } @catch (NSException *e) {
+        BXBLLog([NSString stringWithFormat:@"viewDidLoad exception %@", e.name]);
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
