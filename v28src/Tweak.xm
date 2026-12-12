@@ -27,6 +27,9 @@
 #include <stdarg.h>
 #include <math.h>
 #include <dlfcn.h>
+#include <string.h>
+#include <stdlib.h>
+#include <mach-o/dyld.h>
 
 static const char kBXInstalledKey   = 'i';
 static const char kBXStartKey       = 's';
@@ -360,18 +363,148 @@ static NSString *BXIDListDump(NSArray *a) {
     return s.length > 200 ? [s substringToIndex:200] : s;
 }
 
-static BOOL BXComputeBlocked(void) {
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+/* ---------------- v82: 黑名单的第二条投递通道 ----------------
+ * 沙箱 App 经常读不到插件的偏好域（日志 src=-1 就是这种）：cfprefsd 不给非本域
+ * 的 App 返回，共享 plist 文件也在沙箱外。读不到就等于黑名单为空，那个 App 里
+ * 插件照旧生效——这就是「屏蔽了还能返回」的主因。
+ * 补一条不依赖偏好文件的通道：
+ *   App 启动 -> 发一次 .req；SpringBoard 收到就把手上的黑名单用 .set 广播出来；
+ *   设置里改动 -> 面板发 Darwin 通知，SpringBoard 收到立刻重播 .set；
+ *   App 收到 .set 就缓存在内存，判定时偏好读不到就用缓存。
+ * 全部由事件驱动：没有定时器、没有轮询、没有常驻线程，后台零开销。 */
+static NSString *const kBXBLReq     = @"com.colorblack.bottomx.bl.req";
+static NSString *const kBXBLSet     = @"com.colorblack.bottomx.bl.set";
+static NSString *const kBXBLDiag    = @"com.colorblack.bottomx.bl.diag";
+static NSString *const kBXBLChanged = @"com.colorblack.bottomx.settings.changed";
+
+static NSSet *sBXDistBlack = nil;
+static NSSet *sBXDistWhite = nil;
+static BOOL sBXDistBooted = NO;
+static BOOL sBXDistIsSB = NO;
+static int sBXDistAsks = 0;
+static CFAbsoluteTime sBXDistAskAt = 0;
+
+static NSString *BXTrimID(NSString *s) {
+    if (![s isKindOfClass:[NSString class]]) return nil;
+    NSString *t = [s stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return t.length ? t.lowercaseString : nil;
+}
+
+static NSSet *BXNormalizedIDSet(NSArray *a) {
+    NSMutableSet *out = [NSMutableSet set];
+    if (![a isKindOfClass:[NSArray class]]) return out;
+    for (id item in a) {
+        NSString *t = BXTrimID(item);
+        if (t) [out addObject:t];
+    }
+    return out;
+}
+
+static NSString *BXSelfBundle(void) {
+    return [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+}
+
+static void BXBLPost(NSString *name, NSDictionary *payload) {
+    CFNotificationCenterRef d = CFNotificationCenterGetDistributedCenter();
+    if (!d) return;
+    CFNotificationCenterPostNotification(d, (__bridge CFStringRef)name, NULL,
+                                         (__bridge CFDictionaryRef)(payload ?: @{}), true);
+}
+
+static void BXBLBroadcast(void) {
     NSDictionary *prefs = BXLoadBlockPrefs();
-    NSArray *white = prefs[@"UserWhitelist"] ?: @[];
     NSArray *black = prefs[@"UserBlocklist"] ?: @[];
-    sBXWhiteN = white.count;
-    sBXBlackN = black.count;
-    sBXBlackIDs = black;
-    sBXWhiteIDs = white;
-    if (bid.length && [white containsObject:bid]) return NO;
-    if (bid.length && [black containsObject:bid]) return YES;
-    return BXBundleLooksSystem(bid);
+    NSArray *white = prefs[@"UserWhitelist"] ?: @[];
+    if (black.count) sBXDistBlack = BXNormalizedIDSet(black);
+    if (white.count) sBXDistWhite = BXNormalizedIDSet(white);
+    BXBLPost(kBXBLSet, @{ @"black": black, @"white": white });
+    BXLog(@"v82: broadcast black=%lu white=%lu src=%ld ids=%@",
+          (unsigned long)black.count, (unsigned long)white.count,
+          (long)sBXBlackSrc, BXIDListDump(black));
+}
+
+static void BXBLAsk(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sBXDistAsks >= 3 || (now - sBXDistAskAt) < 2.0) return;
+    sBXDistAsks++;
+    sBXDistAskAt = now;
+    BXBLPost(kBXBLReq, @{ @"bundle": BXSelfBundle() });
+}
+
+static void BXBLDistRecv(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                         const void *object, CFDictionaryRef userInfo, CFOptionFlags flags) {
+    NSString *nm = (__bridge NSString *)name;
+    if (!nm) return;
+    NSDictionary *info = (__bridge NSDictionary *)userInfo;
+    if ([nm isEqualToString:kBXBLSet]) {
+        NSSet *b = BXNormalizedIDSet(info[@"black"]);
+        NSSet *w = BXNormalizedIDSet(info[@"white"]);
+        if (b.count || w.count) { sBXDistBlack = b; sBXDistWhite = w; }
+        BXLog(@"v82: dist recv black=%lu white=%lu",
+              (unsigned long)sBXDistBlack.count, (unsigned long)sBXDistWhite.count);
+    } else if ([nm isEqualToString:kBXBLReq]) {
+        if (sBXDistIsSB) BXBLBroadcast();
+    } else if ([nm isEqualToString:kBXBLDiag]) {
+        BXLog(@"v82: app diag bundle=%@ blocked=%@ black=%@ white=%@ src=%@ ids=%@",
+              info[@"bundle"], info[@"blocked"], info[@"black"], info[@"white"],
+              info[@"src"], info[@"ids"]);
+    }
+}
+
+static void BXBLChangedRecv(CFNotificationCenterRef center, void *observer, CFStringRef name,
+                            const void *object, CFDictionaryRef userInfo, CFOptionFlags flags) {
+    if (sBXDistIsSB) BXBLBroadcast();
+}
+
+static void BXBLDistBoot(BOOL isSB) {
+    if (sBXDistBooted) return;
+    sBXDistBooted = YES;
+    sBXDistIsSB = isSB;
+    CFNotificationCenterRef d = CFNotificationCenterGetDistributedCenter();
+    if (!d) return;
+    CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLSet,
+                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(d, NULL, &BXBLDistRecv, (__bridge CFStringRef)kBXBLReq,
+                                    NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    if (isSB) {
+        CFNotificationCenterRef dar = CFNotificationCenterGetDarwinNotifyCenter();
+        CFNotificationCenterAddObserver(dar, NULL, &BXBLChangedRecv,
+                                        (__bridge CFStringRef)kBXBLChanged, NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+        BXBLBroadcast();
+    } else {
+        BXLoadBlockPrefs();
+        BXBLAsk();
+    }
+}
+
+static BOOL BXComputeBlocked(void) {
+    NSString *raw = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+    NSString *bid = BXTrimID(raw) ?: @"";
+    NSDictionary *prefs = BXLoadBlockPrefs();
+    NSMutableArray *black = [NSMutableArray array];
+    NSMutableArray *white = [NSMutableArray array];
+    if ([prefs[@"UserBlocklist"] isKindOfClass:[NSArray class]])
+        [black addObjectsFromArray:prefs[@"UserBlocklist"]];
+    if ([prefs[@"UserWhitelist"] isKindOfClass:[NSArray class]])
+        [white addObjectsFromArray:prefs[@"UserWhitelist"]];
+    /* 偏好一条都没读到（沙箱拦的）就用 SpringBoard 广播来的缓存；缓存也空就再问一次 */
+    if (!black.count && !white.count) {
+        if (sBXDistBlack.count) [black addObjectsFromArray:[sBXDistBlack allObjects]];
+        if (sBXDistWhite.count) [white addObjectsFromArray:[sBXDistWhite allObjects]];
+        if (black.count) sBXBlackSrc = 2;
+        else BXBLAsk();
+    }
+    NSSet *blackSet = BXNormalizedIDSet(black);
+    NSSet *whiteSet = BXNormalizedIDSet(white);
+    sBXWhiteN = whiteSet.count;
+    sBXBlackN = blackSet.count;
+    sBXBlackIDs = [blackSet allObjects];
+    sBXWhiteIDs = [whiteSet allObjects];
+    if (bid.length && [whiteSet containsObject:bid]) return NO;
+    if (bid.length && [blackSet containsObject:bid]) return YES;
+    return BXBundleLooksSystem(raw);
 }
 
 static BOOL sBXBlocked = NO;
@@ -413,24 +546,90 @@ static BOOL sBXSileoShouldBeginGate(id me, SEL sel, UIGestureRecognizer *g, IMP 
     return YES;
 }
 
+/* v82: 两份 dylib 里都有叫 BXEdgePanV3Delegate 的类，objc_getClass 只会返回先注册的
+ * 那一个，按名字加闸很可能闸在自己类上，那份 dylib 反而没人管——这就是「黑名单里
+ * 屏蔽了还能返回」的直接原因：BXSileoPackageBackFix.dylib 自己完全不看黑名单
+ * （它的二进制里连 UserBlocklist 这个字符串都没有），横向返回是它做的。
+ * 改成按「实现落在哪个镜像」找闸：只要 gestureRecognizerShouldBegin: /
+ * gestureRecognizer:shouldReceiveTouch: 的当前 IMP 来自那份 dylib（它自己的代理类，
+ * 或者它替换掉的系统 delegate 实现），一律加闸；未屏蔽时原样转调，行为不变。 */
+static IMP sBXGatedIMPs[16];
+static int sBXGatedN = 0;
+
+static const char *BXSileoFixImageName(void) {
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (nm && strstr(nm, "BXSileoPackageBackFix.dylib")) return nm;
+    }
+    return NULL;
+}
+
+static BOOL BXImpFromSileoFix(IMP imp) {
+    if (!imp) return NO;
+    Dl_info info;
+    if (!dladdr((void *)imp, &info) || !info.dli_fname) return NO;
+    return strstr(info.dli_fname, "BXSileoPackageBackFix.dylib") != NULL;
+}
+
+static BOOL BXGateMethod(Class cls, SEL sel, BOOL twoArg) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    IMP orig = method_getImplementation(m);
+    if (!BXImpFromSileoFix(orig)) return NO;
+    for (int i = 0; i < sBXGatedN; i++) if (sBXGatedIMPs[i] == orig) return NO;
+    if (sBXGatedN >= (int)(sizeof(sBXGatedIMPs) / sizeof(sBXGatedIMPs[0]))) return NO;
+    IMP gate;
+    if (!twoArg) {
+        gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
+            return sBXSileoShouldBeginGate(me, sel, g, orig);
+        });
+    } else {
+        gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g, UITouch *touch) {
+            if (BXAppBlocked()) return NO;
+            return ((BOOL (*)(id, SEL, id, id))orig)(me, sel, g, touch);
+        });
+    }
+    method_setImplementation(m, gate);
+    sBXGatedIMPs[sBXGatedN++] = orig;
+    BXLog(@"v82: gated %s on %s", sel_getName(sel), class_getName(cls));
+    return YES;
+}
+
 static int BXGateOneSileoClass(const char *name) {
     Class cls = objc_getClass(name);
     if (!cls) return 0;
-    SEL sel = @selector(gestureRecognizerShouldBegin:);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return 0;
-    IMP orig = method_getImplementation(m);
-    IMP gate = imp_implementationWithBlock(^BOOL(id me, UIGestureRecognizer *g) {
-        return sBXSileoShouldBeginGate(me, sel, g, orig);
-    });
-    method_setImplementation(m, gate);
-    return 1;
+    int n = 0;
+    if (BXGateMethod(cls, @selector(gestureRecognizerShouldBegin:), NO)) n++;
+    if (BXGateMethod(cls, @selector(gestureRecognizer:shouldReceiveTouch:), YES)) n++;
+    return n;
+}
+
+static int BXGateSileoClassesInImage(void) {
+    if (!BXSileoFixImageName()) return 0;   /* 那份 dylib 没进本进程，什么都不做 */
+    unsigned int count = 0;
+    Class *list = objc_copyClassList(&count);
+    if (!list) return 0;
+    int gated = 0;
+    SEL sels[2] = { @selector(gestureRecognizerShouldBegin:),
+                    @selector(gestureRecognizer:shouldReceiveTouch:) };
+    for (unsigned int i = 0; i < count; i++) {
+        for (int s = 0; s < 2; s++) {
+            if (BXGateMethod(list[i], sels[s], s == 1)) gated++;
+        }
+    }
+    free(list);
+    BXLog(@"v82: sileo fix scan classes=%u gated=%d", count, gated);
+    return gated;
 }
 
 static void BXGateSileoFix(void) {
     if (sBXSileoFixGated) return;
-    int n = BXGateOneSileoClass("BXSileoPackageBackDelegate") +
+    int n = BXGateSileoClassesInImage();
+    if (n == 0) {
+        n = BXGateOneSileoClass("BXSileoPackageBackDelegate") +
             BXGateOneSileoClass("BXEdgePanV3Delegate");
+    }
     if (n == 0) return;
     sBXSileoFixGated = YES;
     BXLog(@"v78: sileo fix gate installed gated=%d blocked=%d", n, sBXBlocked);
@@ -1207,6 +1406,17 @@ static void BXPerformBack(BOOL isGlobal) {
     BXLog(@"v78: back request global=%d bundle=%@ blocked=%d black=%lu ids=%@",
           isGlobal, [[NSBundle mainBundle] bundleIdentifier] ?: @"?",
           BXAppBlocked(), (unsigned long)sBXBlackN, BXIDListDump(sBXBlackIDs));
+    /* v82: 沙箱 App 写不进日志文件，这里把第一次判定的原始数据用分布式通知丢给
+     * SpringBoard 代写，这样「屏蔽了还能返回」到底是被哪条路返回的、黑名单读到了
+     * 几个，能直接从同一份日志里看到。每个进程只发一次。 */
+    static BOOL sBXDiagSent = NO;
+    if (!sBXDiagSent) {
+        sBXDiagSent = YES;
+        BXBLPost(kBXBLDiag, @{ @"bundle": BXSelfBundle(),
+                               @"blocked": @(sBXBlocked ? 1 : 0),
+                               @"black": @(sBXBlackN), @"white": @(sBXWhiteN),
+                               @"src": @(sBXBlackSrc), @"ids": BXIDListDump(sBXBlackIDs) });
+    }
     /* v78: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
     if (BXAppBlocked()) {
         BXLog(@"v78: back skipped, app in blacklist bundle=%@",
@@ -1888,7 +2098,15 @@ extern void BXALInstallAppListHook(void);
 __attribute__((constructor)) static void BXInit(void) {
     @autoreleasepool {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.springboard"]) return;
+        if ([bid isEqualToString:@"com.apple.springboard"]) {
+            /* v82: SpringBoard 不装手势，只当黑名单的「广播源」：它没沙箱，
+             * 偏好一定读得到，App 侧一问就答。除此之外和以前一样直接返回。 */
+            BXBLDistBoot(YES);
+            return;
+        }
+
+        /* v82: 先挂上黑名单广播的收发，后面第一次判定才可能拿到缓存。 */
+        BXBLDistBoot(NO);
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof

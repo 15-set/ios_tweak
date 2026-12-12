@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = BXEdgeSwipeBack
 
-BXEdgeSwipeBack_FILES = Tweak.xm BXAppListHook.xm
+BXEdgeSwipeBack_FILES = Tweak.xm BXAppListHook.xm BXBlacklistPrefs.m
 BXEdgeSwipeBack_CFLAGS = -fobjc-arc -Wall -Wno-unused-parameter -Wno-unused-variable -Wno-deprecated-declarations
 BXEdgeSwipeBack_FRAMEWORKS = UIKit Foundation
 # v62: WebKit is intentionally NOT linked (resolved at runtime via objc_getClass)

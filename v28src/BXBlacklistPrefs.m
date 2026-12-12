@@ -50,7 +50,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.21";
+static NSString *const kBXBLBuild = @"0.4.16.23";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -520,7 +520,7 @@ static NSArray *BXBLInstalledApps(void) {
 
 __attribute__((constructor)) static void BXBLInit(void) {
     @autoreleasepool {
-        BXBLLog([NSString stringWithFormat:@"bundle loaded build=%@ pid=%d",
+        BXBLLog([NSString stringWithFormat:@"blacklist page in dylib build=%@ pid=%d",
                  kBXBLBuild, (int)getpid()]);
     }
 }
