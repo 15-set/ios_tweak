@@ -369,13 +369,34 @@ static BOOL BXWKWebGoBack(UIView *view, NSInteger depth) {
  * v18: use a cheap cross-fade instead of a full-layer push; the push snapshot
  * looked choppy when the device was forced to 120Hz. */
 static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype) {
-    if (!view || !view.layer) return;
     BXEnsureSliderPrefs();
+    NSTimeInterval duration = kBXPopDuration / sBXAnimScale;
+    BXLog(@"v72: back anim duration=%.3f animScale=%.2f", duration, sBXAnimScale);
+
+    /* v73: 统一成「整窗快照淡出」。原先给 nav.view / 呈现容器加 CATransition，时长
+     * 一样，但各层级被动画的图层不同，App 自己的布局动画会顶掉或提前结束它，看起来
+     * 就快慢不一。快照盖在窗口最上层按固定时长淡出，任何层级都一致；
+     * userInteractionEnabled=NO 让触摸穿透，不挡下一次返回手势。 */
+    UIWindow *window = BXKeyWindow() ?: view.window;
+    UIView *snap = window ? [window snapshotViewAfterScreenUpdates:NO] : nil;
+    if (snap) {
+        snap.frame = window.bounds;
+        snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        snap.userInteractionEnabled = NO;
+        [window addSubview:snap];
+        [UIView animateWithDuration:duration
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{ snap.alpha = 0.0; }
+                         completion:^(BOOL finished) { [snap removeFromSuperview]; }];
+        return;
+    }
+
+    if (!view || !view.layer) return;
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = kBXPopDuration / sBXAnimScale;
-    BXLog(@"v72: back anim duration=%.3f animScale=%.2f", tr.duration, sBXAnimScale);
+    tr.duration = duration;
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
