@@ -125,7 +125,7 @@ static void BXALSetBlocked(id ctrl, NSString *bid, BOOL blocked) {
         [black removeObject:bid];
     }
     /* 存数组而不是 NSSet：数组是标准 plist 类型，写进偏好域最稳；读取端
-     * （Tweak.xm 的 BXPrefArray 和上面的 BXALReadIDs）数组/集合都认。 */
+     * （Tweak.xm 的 BXLoadBlockPrefs 和上面的 BXALReadIDs）数组/集合都认。 */
     d[@"UserBlocklist"] = [black copy];
     d[@"UserWhitelist"] = [white copy];
     BXALSavePrefs(d);
@@ -402,7 +402,7 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         [NSString stringWithFormat:@"本页由插件构建 %@ 生成。数据来源：注册表 %lu 个、系统 App %lu 个、磁盘扫描 %lu 个。"
          @"如果这里显示的不是 %@，说明手机上运行的还是旧版本 dylib——装完 deb 必须 respring（或重启）才会生效。",
          kBXALBuildTag, (unsigned long)sBXALCountLS, (unsigned long)sBXALCountSys,
-         (unsigned long)sBXALCountScan, kBXALBuildTag)]);
+         (unsigned long)sBXALCountScan, kBXALBuildTag])];
 
     BXALLog([NSString stringWithFormat:@"specs key=%@ query=%@ shown=%lu/%lu",
              key, query, (unsigned long)shown, (unsigned long)apps.count]);

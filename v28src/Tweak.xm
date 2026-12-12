@@ -298,8 +298,8 @@ static NSDictionary *BXLoadBlockPrefs(void) {
             if (!keys[i]) continue;
             CFPropertyListRef value = CFPreferencesCopyAppValue(keys[i], cfDomain);
             if (value) {
-                id ids = BXIDsFromValue((__bridge id)value);
-                if ([ids count]) out[(__bridge NSString *)keys[i]] = ids;
+                NSArray *ids = BXIDsFromValue((__bridge id)value);
+                if (ids.count) out[(__bridge NSString *)keys[i]] = ids;
                 CFRelease(value);
             }
             CFRelease(keys[i]);
