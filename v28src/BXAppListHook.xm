@@ -224,19 +224,20 @@ static NSArray *BXALInstalledApps(void) {
             } @catch (NSException *e) { /* ignore this app */ }
         }
 
-        /* 系统 App：workspace 只给 bundle id 字符串，名字再从 proxy 取 */
+        /* 系统 App：workspace 只给 bundle id 字符串，名字再从 proxy 取。
+         * 注意 selector 一律写字面量：ARC 下变量 SEL 走 performSelector: 会触发
+         * -Warc-performSelector-leaks（CI 里是 error，v75 首推就栽在这）。 */
         Class proxyClass = objc_getClass("LSApplicationProxy");
-        SEL sysSel = @selector(systemApplications);
-        if ([ws respondsToSelector:sysSel]) {
+        if ([ws respondsToSelector:@selector(systemApplications)]) {
             @try {
-                NSArray *sysList = [ws performSelector:sysSel];
+                NSArray *sysList = [ws performSelector:@selector(systemApplications)];
                 for (NSString *bid in sysList) {
                     if (![bid isKindOfClass:[NSString class]]) continue;
                     NSString *name = nil;
                     @try {
-                        SEL proxySel = @selector(applicationProxyForIdentifier:);
-                        if ([proxyClass respondsToSelector:proxySel]) {
-                            id proxy = [proxyClass performSelector:proxySel withObject:bid];
+                        if ([proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+                            id proxy = [proxyClass performSelector:@selector(applicationProxyForIdentifier:)
+                                                        withObject:bid];
                             name = [proxy performSelector:@selector(localizedName)];
                         }
                     } @catch (NSException *e) { /* ignore */ }
