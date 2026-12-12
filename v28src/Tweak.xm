@@ -203,37 +203,66 @@ static BOOL BXDebugLog(void) {
     return BXPrefBool(@"DebugLog", NO);
 }
 
-/* v70: user-tunable sliders. Keep the exact v42/v64 default feel:
- * speed 1.0 -> 0.08s fade; range 1.0 -> 52px / 36px gates. Read live from
- * cfprefsd on each gesture (cheap, event driven, no timer/poll/daemon). */
+/* v70: 用户可调滑条，默认 1.0 完全复现 v64 手感。
+ *   BackSpeed    -> 滑动触发速度门限（220 pt/s × 系数）
+ *   GestureRange -> 需要滑动的距离门限（52 / 36 pt × 系数）
+ * 只在有手势时读取，事件驱动：没有定时器、没有轮询、没有常驻线程，
+ * App 空闲时零开销；并且最多每秒读一次。 */
 static double BXPrefDouble(NSString *key, double fallback) {
     if (!key.length) return fallback;
+
     CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
     CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
-    double d = fallback;
     if (cfKey && cfDomain) {
-        CFPropertyListRef v = CFPreferencesCopyAppValue(cfKey, cfDomain);
-        if (v && CFGetTypeID(v) == CFNumberGetTypeID())
-            CFNumberGetValue((CFNumberRef)v, kCFNumberDoubleType, &d);
-        if (v) CFRelease(v);
+        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (value) {
+            double result = fallback;
+            if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+                CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &result);
+            }
+            CFRelease(value);
+            CFRelease(cfKey);
+            CFRelease(cfDomain);
+            return result;
+        }
     }
     if (cfKey) CFRelease(cfKey);
     if (cfDomain) CFRelease(cfDomain);
-    return d;
+
+    /* 沙盒 App 读不到 cfprefsd 域时退回读共享 plist（路径同 BXPrefBool） */
+    for (NSString *path in @[
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (!dict) continue;
+        id obj = dict[key];
+        if ([obj isKindOfClass:[NSNumber class]]) return [obj doubleValue];
+    }
+    return fallback;
 }
 
-static double BXSpeedValue(void) {
-    double s = BXPrefDouble(@"BackSpeed", 1.0);
-    if (s < 0.3) s = 0.3;
-    if (s > 3.0) s = 3.0;
-    return s;
+static double sBXSpeedScale = 1.0;
+static double sBXRangeScale = 1.0;
+static CFAbsoluteTime sBXSliderReadAt = 0;
+
+static void BXReloadSliderPrefs(void) {
+    double speed = BXPrefDouble(@"BackSpeed", 1.0);
+    double range = BXPrefDouble(@"GestureRange", 1.0);
+    if (speed < 0.3) speed = 0.3;
+    if (speed > 3.0) speed = 3.0;
+    if (range < 0.5) range = 0.5;
+    if (range > 2.0) range = 2.0;
+    sBXSpeedScale = speed;
+    sBXRangeScale = range;
+    sBXSliderReadAt = CFAbsoluteTimeGetCurrent();
 }
 
-static double BXRangeScale(void) {
-    double s = BXPrefDouble(@"GestureRange", 1.0);
-    if (s < 0.5) s = 0.5;
-    if (s > 2.0) s = 2.0;
-    return s;
+static void BXEnsureSliderPrefs(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sBXSliderReadAt == 0 || (now - sBXSliderReadAt) > 1.0) BXReloadSliderPrefs();
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
@@ -344,7 +373,7 @@ static void BXQuickBackAnimation(UIView *view, NSString *type, NSString *subtype
     CATransition *tr = [CATransition animation];
     tr.type = type;
     tr.subtype = subtype;
-    tr.duration = kBXPopDuration * BXSpeedValue();
+    tr.duration = kBXPopDuration;
     tr.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     tr.removedOnCompletion = YES;
     [view.layer addAnimation:tr forKey:@"bxQuickBack"];
@@ -1392,13 +1421,12 @@ static void BXHandlePan(UIPanGestureRecognizer *pan) {
     /* Direction must be horizontal. On Changed use only the strict distance
      * gate (never the velocity shortcut) so a twitchy list scroll can't fire
      * mid-swipe; on Ended keep the original short-travel + speed feel. */
-    /* v70: gesture-range slider scales every distance gate together, so a
-     * small/large range is immediately felt. Defaults (scale 1.0) reproduce
-     * the exact v64 thresholds: 52 / 36 / 220. */
-    CGFloat rangeScale = BXRangeScale();
-    CGFloat trigDist = kBXTriggerDistance * rangeScale;
-    CGFloat changedDist = kBXChangedTriggerDist * rangeScale;
-    CGFloat velGate = kBXVelocityGate * rangeScale;
+    /* v70: 两个滑条各管一件事，默认 1.0 完全复现 v64 的 52 / 36 / 220。
+     * 返回范围只缩放滑动距离门限，返回速度只缩放速度门限。 */
+    BXEnsureSliderPrefs();
+    CGFloat trigDist = kBXTriggerDistance * sBXRangeScale;
+    CGFloat changedDist = kBXChangedTriggerDist * sBXRangeScale;
+    CGFloat velGate = kBXVelocityGate * sBXSpeedScale;
 
     CGPoint d = isGlobal ? sd : t;
     BOOL horizontal = (fabs(d.y) <= fabs(d.x) * kBXDirectionRatio + 8.0);
