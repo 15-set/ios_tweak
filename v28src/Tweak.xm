@@ -254,7 +254,7 @@ static void BXReloadSliderPrefs(void) {
     if (speed < 0.3) speed = 0.3;
     if (speed > 3.0) speed = 3.0;
     if (range < 0.5) range = 0.5;
-    if (range > 2.0) range = 2.0;
+    if (range > 4.0) range = 4.0;
     sBXAnimScale = speed;
     sBXRangeScale = range;
     sBXSliderReadAt = CFAbsoluteTimeGetCurrent();
