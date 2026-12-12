@@ -265,7 +265,7 @@ static void BXEnsureSliderPrefs(void) {
     if (sBXSliderReadAt == 0 || (now - sBXSliderReadAt) > 1.0) BXReloadSliderPrefs();
 }
 
-/* v76: 一次性把黑名单/白名单两个数组读出来（原来是两个键各读一遍，
+/* v77: 一次性把黑名单/白名单两个数组读出来（原来是两个键各读一遍，
  * 走文件回退时同一份 plist 要解析两次）。读取路径与 BXPrefBool /
  * BXPrefDouble 完全一致：先 cfprefsd 域，两个键都拿不到再退回共享 plist
  * 文件——沙箱 App 有时拿不到别的 App 的域。数组/集合都认。 */
@@ -281,6 +281,13 @@ static NSArray *BXIDsFromValue(id raw) {
     } else if ([raw isKindOfClass:[NSSet class]]) {
         for (id item in (NSSet *)raw) {
             if ([item isKindOfClass:[NSString class]]) [out addObject:item];
+        }
+    } else if ([raw isKindOfClass:[NSString class]]) {
+        /* 原版页面可能把黑名单存成一个逗号/分号/换行分隔的字符串 */
+        for (NSString *part in [(NSString *)raw
+                componentsSeparatedByCharactersInSet:
+                    [NSCharacterSet characterSetWithCharactersInString:@",;\n "]]) {
+            if (part.length) [out addObject:part];
         }
     }
     return out;
@@ -326,7 +333,7 @@ static NSDictionary *BXLoadBlockPrefs(void) {
     return out;
 }
 
-/* ---------------- v76: 黑名单（按 App 停用整个插件） ----------------
+/* ---------------- v77: 黑名单（按 App 停用整个插件） ----------------
  *
  * 判定优先级（与设置面板「黑名单」页面写入的键一致）：
  *   1. bid 在 UserWhitelist 里  -> 放行（用户手动恢复过的 App）
@@ -362,7 +369,7 @@ static BOOL BXAppBlocked(void) {
     if (sBXBlockReadAt == 0 || (now - sBXBlockReadAt) > 1.0) {
         BOOL blocked = BXComputeBlocked();
         if (blocked != sBXBlocked) {
-            BXLog(@"v76: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+            BXLog(@"v77: blacklist state changed blocked=%d black=%lu white=%lu src=%ld bundle=%@",
                   blocked, (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
                   (long)sBXBlackSrc, [[NSBundle mainBundle] bundleIdentifier] ?: @"?");
         }
@@ -372,7 +379,7 @@ static BOOL BXAppBlocked(void) {
     return sBXBlocked;
 }
 
-/* v76: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
+/* v77: Sileo 页面上的横向返回其实来自包里另一份独立 dylib
  * （BXSileoPackageBackFix.dylib），它自己往页面挂手势，不受本文件管。
  * 只挡 Tweak.xm 这条路的话，把 Sileo 加进黑名单它照样会返回，所以在这里给
  * 那个类的 gestureRecognizerShouldBegin: 加一道闸：黑名单命中直接 NO，
@@ -394,12 +401,12 @@ static void BXGateSileoFix(void) {
     });
     method_setImplementation(m, gate);
     sBXSileoFixGated = YES;
-    BXLog(@"v76: sileo fix gate installed blocked=%d", sBXBlocked);
+    BXLog(@"v77: sileo fix gate installed blocked=%d", sBXBlocked);
 }
 
 /* The master "启用 全局返回" switch was removed from the panel (v70). The
  * tweak is now always on; the two gesture sub-switches still work as before.
- * v76: "always on" now means "on outside the blacklist". */
+ * v77: "always on" now means "on outside the blacklist". */
 static BOOL BXMasterEnabled(void) {
     return !BXAppBlocked();
 }
@@ -900,7 +907,7 @@ static Class BXFilesNativePanDelegateClass(void) {
 
 static void BXInstallFilesNativePanOnTopVC(UINavigationController *nav) {
     if (!BXIsFilesApp()) return;
-    if (BXAppBlocked()) return;   /* v76: 黑名单里的 App 连原生返回也不装 */
+    if (BXAppBlocked()) return;   /* v77: 黑名单里的 App 连原生返回也不装 */
     if (![nav isKindOfClass:[UINavigationController class]]) return;
     UIViewController *top = nil;
     @try { top = [nav topViewController]; } @catch (NSException *e) { return; }
@@ -1129,9 +1136,9 @@ static BOOL BXIsKeyboardInputChain(UIView *v) {
  * pop animation and fires a second back, which is what skipped levels.
  */
 static void BXPerformBack(BOOL isGlobal) {
-    /* v76: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
+    /* v77: 最后一道闸——黑名单命中时任何路径都不执行返回。 */
     if (BXAppBlocked()) {
-        BXLog(@"v76: back skipped, app in blacklist");
+        BXLog(@"v77: back skipped, app in blacklist");
         return;
     }
     if (BXTransitionInFlight()) {
@@ -1733,7 +1740,7 @@ static void BXAddActionMethod(void) {
 
 static void BXInstallOnWindow(UIWindow *window) {
     if (![window isKindOfClass:[UIWindow class]]) return;
-    /* v76: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
+    /* v77: 黑名单命中就完全不挂识别器——该 App 里插件等于没安装，触摸也不会
      * 经过我们的手势。用户在设置页取消屏蔽后回到该 App，didBecomeActive 会再
      * 次扫描窗口并装上，不需要重启。 */
     if (BXAppBlocked()) return;
@@ -1791,7 +1798,7 @@ static void BXInstallOnWindow(UIWindow *window) {
 }
 
 static void BXSweepWindows(void) {
-    /* v76: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
+    /* v77: 被屏蔽时不挂自己的手势，但要把 Sileo 那份独立 dylib 也一起挡住。 */
     BXGateSileoFix();
     if (BXAppBlocked()) return;
     UIApplication *app = [UIApplication sharedApplication];
@@ -1818,10 +1825,10 @@ __attribute__((constructor)) static void BXInit(void) {
 
         BXAddActionMethod();
         BXLog(@"init v64.0.0 bundle=%@", bid ?: @"?");
-        /* v76: 记录本进程是否被黑名单屏蔽 + 读到的条目数和读取来源，
+        /* v77: 记录本进程是否被黑名单屏蔽 + 读到的条目数和读取来源，
          * src=0 走 cfprefsd，1 走共享 plist 文件，-1 两个都没读到（黑名单为空）。
          * 下次排查「屏蔽了没生效」时，这一行就能判断是版本没加载还是没读到配置。 */
-        BXLog(@"v76: blocked=%d black=%lu white=%lu src=%ld bundle=%@",
+        BXLog(@"v77: blocked=%d black=%lu white=%lu src=%ld bundle=%@",
               BXAppBlocked(), (unsigned long)sBXBlackN, (unsigned long)sBXWhiteN,
               (long)sBXBlackSrc, bid ?: @"?");
         BXLog(@"log file: %@", BXLogPath());

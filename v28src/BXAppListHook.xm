@@ -92,11 +92,19 @@ static NSArray *BXALReadIDs(NSString *key) {
     NSMutableArray *out = [NSMutableArray array];
     if ([raw isKindOfClass:[NSArray class]]) [out addObjectsFromArray:(NSArray *)raw];
     else if ([raw isKindOfClass:[NSSet class]]) [out addObjectsFromArray:[(NSSet *)raw allObjects]];
+    /* v77: 原版页面可能把列表存成逗号/换行分隔的字符串，一并认下来。 */
+    else if ([raw isKindOfClass:[NSString class]]) {
+        for (NSString *part in [(NSString *)raw
+                componentsSeparatedByCharactersInSet:
+                    [NSCharacterSet characterSetWithCharactersInString:@",;\n "]]) {
+            if (part.length) [out addObject:part];
+        }
+    }
     [out sortUsingSelector:@selector(compare:)];
     return out;
 }
 
-/* v76: 和 Tweak.xm 里 BXBundleLooksSystem / BXComputeBlocked 完全一致的判定，
+/* v77: 和 Tweak.xm 里 BXBundleLooksSystem / BXComputeBlocked 完全一致的判定，
  * 页面显示的状态就是手势真正生效的状态：
  *   UserWhitelist 有 -> 放行；UserBlocklist 有 -> 屏蔽；都没有 -> 系统 App 屏蔽。
  * 「插件自带默认配置屏蔽所有系统 App」就是这个默认分支，不依赖预置 plist。 */
@@ -143,7 +151,7 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
 }
 
 /* ---------- installed applications (Path A data source) ----------
- * v76: 列出机器上所有「有 bundle」的 App——系统 App、越狱装的、ipa 侧载的
+ * v77: 列出机器上所有「有 bundle」的 App——系统 App、越狱装的、ipa 侧载的
  * （Sideloadly / AltStore / TrollStore）都要出现，不再过滤 com.apple.*。
  * 四个来源合并去重：
  *   1. -allApplications：桌面有图标的用户 App（含侧载、巨魔）
@@ -154,7 +162,7 @@ static void BXALToggleBundle(id ctrl, NSString *bid) {
  * 沙箱里读不到目录就跳过，不影响前几个来源。扫描结果按进程缓存，页面顶部
  * 的「刷新列表」可以手动作废缓存重扫，新装的 App 不用重启设置。 */
 /* 运行时写进页面底部的构建标记：看到的面板是不是新 dylib 生成的，一眼可判。 */
-static NSString *const kBXALBuildTag = @"v76";
+static NSString *const kBXALBuildTag = @"v77";
 
 static NSUInteger sBXALCountLS = 0, sBXALCountSys = 0, sBXALCountScan = 0;
 
@@ -319,17 +327,19 @@ static PSSpecifier *BXALGroup(NSString *label, NSString *footer) {
     return g;
 }
 
+/* v77: 行样式改成和原版一样的「App 名 + 开关」，开关直接读写 UserBlocklist /
+ * UserWhitelist（get:/set: 走我们自己加在类上的方法，不依赖原版那套已删掉的
+ * HomeTapBackApp 逻辑）。标签里带上 Bundle ID，重签名/破解版一眼就能挑对。 */
 static PSSpecifier *BXALAppRow(id ctrl, NSString *name, NSString *bid, BOOL blocked) {
-    NSString *label = [NSString stringWithFormat:@"%@  ·  %@  ·  %@",
-                       blocked ? @"\u2713 已屏蔽" : @"启用中", name, bid];
-    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+    (void)blocked;
+    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:
+                            [NSString stringWithFormat:@"%@  ·  %@", name, bid]
                                                      target:ctrl
-                                                        set:NULL
-                                                        get:NULL
+                                                        set:sel_registerName("bxSetBlocked:forSpecifier:")
+                                                        get:sel_registerName("bxGetBlocked:")
                                                      detail:nil
-                                                       cell:PSButtonCell
+                                                       cell:PSSwitchCell
                                                        edit:nil];
-    [row setProperty:@"bxToggleApp:" forKey:@"action"];
     [row setProperty:bid forKey:@"bxBundleId"];
     return row;
 }
@@ -361,7 +371,7 @@ static NSArray *BXALBuildSpecs(id ctrl) {
 
     NSMutableArray *specs = [NSMutableArray array];
 
-    /* v76: 页面第一行是「刷新列表」，下面紧跟一行使用说明（PSGroupCell 的
+    /* v77: 页面第一行是「刷新列表」，下面紧跟一行使用说明（PSGroupCell 的
      * footerText 渲染在本组条目下方）。刚装的 App 没在列表里时点它重扫，
      * 不用重启设置进程。 */
     [specs addObject:BXALGroup(@"操作",
@@ -380,14 +390,14 @@ static NSArray *BXALBuildSpecs(id ctrl) {
         [specs addObject:BXALGroup(
             [NSString stringWithFormat:@"第三方 App（默认启用）· %lu 个",
              (unsigned long)third.count],
-            @"点一下条目就是把它加进黑名单：该 App 内本插件的全部功能立刻停用（边缘返回、全局返回、原生返回、动画全都不生效）；再点一下恢复。条目开头带 ✓ 表示当前已屏蔽。改动不用重启 App，切回去就生效。")];
+            @"开关打开＝加入黑名单：该 App 内本插件的全部功能立刻停用（边缘返回、全局返回、原生返回、动画全都不生效）；关掉恢复。每行名字后面带的是它的 Bundle ID——重签名/破解版的 ID 和正版不一样，要按你实际在用那一行来关。改动不用重启 App，切回去就生效。")];
         [specs addObjectsFromArray:third];
     }
     if (system.count > 0) {
         [specs addObject:BXALGroup(
             [NSString stringWithFormat:@"系统 App（默认已屏蔽）· %lu 个",
              (unsigned long)system.count],
-            @"插件自带默认配置：所有系统 App（com.apple.）一开始就在黑名单里，也就是在设置、备忘录、文件这类系统页面里滑动不返回。想让某个系统 App 也能用，点掉它前面的 ✓。")];
+            @"插件自带默认配置：所有系统 App（com.apple.）一开始就是开着的（已屏蔽），也就是在设置、备忘录、文件这类系统页面里滑动不返回。想让某个系统 App 也能用，把它那一行的开关关掉。")];
         [specs addObjectsFromArray:system];
     }
     if (third.count == 0 && system.count == 0) {
@@ -395,7 +405,7 @@ static NSArray *BXALBuildSpecs(id ctrl) {
             @"在上方搜索栏输入 App 名称或 Bundle ID 的一部分即可筛选；也可以点上面的「刷新列表」重新扫描。")];
     }
 
-    /* v76: 页尾的运行时自检行。这段文字由 dylib 现场生成，所以它显示的构建号
+    /* v77: 页尾的运行时自检行。这段文字由 dylib 现场生成，所以它显示的构建号
      * 就是手机上真正在跑的 dylib——装完 deb 没有 respring 时，面板是新的、
      * dylib 还是旧的，靠这一行一眼分辨。 */
     [specs addObject:BXALGroup(nil,
@@ -433,6 +443,13 @@ static void BXALPrepare(id ctrl) {
     } @catch (NSException *e) {
         BXALLog([NSString stringWithFormat:@"searchbar error %@", [e reason] ?: @"?"]);
     }
+
+    /* v77: 标题带上构建号。导航栏只要显示「· v77」，就说明这个页面是我们
+     * 这版 dylib 生成的；还是原版那句「黑名单 App」就是旧 dylib 没换过来。 */
+    @try {
+        [ctrl setValue:[NSString stringWithFormat:@"黑名单 App · %@", kBXALBuildTag]
+                forKey:@"title"];
+    } @catch (NSException *e) { /* ignore */ }
 
     objc_setAssociatedObject(ctrl, &kBXALReadyKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -474,7 +491,7 @@ static void BXALPatchTargetClass(void) {
     });
     class_addMethod(target, sel_registerName("bxToggleApp:"), toggleIMP, "v@:@");
 
-    /* v76: 手动刷新——作废磁盘扫描缓存并重建列表，新装的 App 立刻出现。 */
+    /* v77: 手动刷新——作废磁盘扫描缓存并重建列表，新装的 App 立刻出现。 */
     IMP refreshIMP = imp_implementationWithBlock(^void(id me, PSSpecifier *sp) {
         sBXALScanCache = nil;
         BXALLog(@"manual refresh");
@@ -482,6 +499,26 @@ static void BXALPatchTargetClass(void) {
         @catch (NSException *e) { /* ignore */ }
     });
     class_addMethod(target, sel_registerName("bxRefresh:"), refreshIMP, "v@:@");
+
+    /* v77: 开关行的读写。get 返回 @(是否已屏蔽)，set 收到 @(YES) 就写进
+     * UserBlocklist、@(NO) 写进 UserWhitelist，和 Tweak.xm 的判定完全一致。 */
+    IMP getIMP = imp_implementationWithBlock(^id(id me, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"];
+        BOOL blocked = BXALBlocked(bid ?: @"",
+                                   BXALReadIDs(@"UserBlocklist"),
+                                   BXALReadIDs(@"UserWhitelist"));
+        return @(blocked);
+    });
+    class_addMethod(target, sel_registerName("bxGetBlocked:"), getIMP, "@@:@");
+
+    IMP setIMP = imp_implementationWithBlock(^void(id me, id value, PSSpecifier *sp) {
+        NSString *bid = [sp propertyForKey:@"bxBundleId"];
+        if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
+        BXALLog([NSString stringWithFormat:@"switch %@ -> %@", bid,
+                 [value boolValue] ? @"blocked" : @"allowed"]);
+        BXALSetBlocked(me, bid, [value boolValue]);
+    });
+    class_addMethod(target, sel_registerName("bxSetBlocked:forSpecifier:"), setIMP, "v@:@@");
 
     IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
         return BXALOurSpecifiers(me);
@@ -572,6 +609,37 @@ static void BXALPatchTargetClass(void) {
 }
 
 /* ---------- hook PSListController.specifiers (fallback + trigger) ---------- */
+/* v77: 在设置主页那一列里，把指向黑名单页的入口改名 + 给它的说明开头加一句
+ * 「插件构建 vXX 正在运行」。这两处文字是本文件运行时写进去的，面板 plist 里
+ * 没有——所以只要看设置页面就能确定手机上加载的是哪版 dylib，不用导日志。 */
+static void BXALMarkPanelEntry(NSArray *list) {
+    if (![list isKindOfClass:[NSArray class]]) return;
+    for (PSSpecifier *sp in list) {
+        @try {
+            id detail = [sp propertyForKey:@"detail"];
+            if ([detail isKindOfClass:[NSString class]] &&
+                [detail isEqualToString:@"BottomxAppListController"]) {
+                NSString *want = [NSString stringWithFormat:@"黑名单 · 插件 %@ 已加载",
+                                  kBXALBuildTag];
+                /* 用 KVC 而不是 setName:：SDK 的 PSSpecifier.h 不一定声明了它，
+                 * 直接发消息会编译不过。 */
+                if (![[sp valueForKey:@"name"] isEqualToString:want]) {
+                    [sp setValue:want forKey:@"name"];
+                    BXALLog(@"panel 黑名单 entry relabelled");
+                }
+            }
+            id footer = [sp propertyForKey:@"footerText"];
+            if ([footer isKindOfClass:[NSString class]] &&
+                [(NSString *)footer hasPrefix:@"点进去列出这台手机上所有带 bundle 的 App"] &&
+                ![(NSString *)footer hasPrefix:@"【"]) {
+                [sp setProperty:[NSString stringWithFormat:@"【插件构建 %@ 正在运行】%@",
+                                 kBXALBuildTag, footer]
+                         forKey:@"footerText"];
+            }
+        } @catch (NSException *e) { /* 这个条目跳过 */ }
+    }
+}
+
 void BXALInstallAppListHook(void) {
     static BOOL installed = NO;
     if (installed) return;
@@ -591,7 +659,10 @@ void BXALInstallAppListHook(void) {
         } @catch (NSException *e) {
             BXALLog([NSString stringWithFormat:@"spec hook error %@", [e reason] ?: @"?"]);
         }
-        return ((NSArray *(*)(id, SEL))orig)(me, @selector(specifiers));
+        NSArray *list = ((NSArray *(*)(id, SEL))orig)(me, @selector(specifiers));
+        @try { BXALMarkPanelEntry(list); }
+        @catch (NSException *e) { /* ignore */ }
+        return list;
     });
     method_setImplementation(m, imp);
     installed = YES;
