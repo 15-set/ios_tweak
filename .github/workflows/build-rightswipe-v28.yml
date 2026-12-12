@@ -221,10 +221,16 @@ jobs:
           ldid -S "$B/BXBlacklistPrefs"
           otool -hv "$B/BXBlacklistPrefs" | grep -q arm64e || { echo "FATAL: bundle 缺 arm64e"; exit 1; }
           otool -hv "$B/BXBlacklistPrefs" | grep -qw arm64 || { echo "FATAL: bundle 缺 arm64"; exit 1; }
-          for s in "BXBLListController" "bxSwitchChanged:" "blacklist page in bundle build=" \
+          for s in "BXBLListController" "PSListController" "bxSwitchChanged:" "blacklist page in bundle build=" \
                    "UserBlocklist" "com.colorblack.bottomx" "[blacklist-page]"; do
             grep -Fq "$s" "$B/BXBlacklistPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
           done
+          # 0.4.16.25 教训：页面类继承 UITableViewController 时，bundle 能加载但
+          # PSBundleController 校验 detail 类不过，面板里点进去直接报
+          # "error loading the preference bundle …(null)"。基类必须是 PSListController。
+          if grep -Fq "UITableViewController" "$B/BXBlacklistPrefs"; then
+            echo "FATAL: bundle 页面类基类不对（UITableViewController 会让面板报加载偏好包失败）"; exit 1
+          fi
           echo "黑名单 PreferenceBundle 就绪: $(ls -l "$B")"
       - name: 上传 artifact
         uses: actions/upload-artifact@v4

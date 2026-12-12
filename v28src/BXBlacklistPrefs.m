@@ -12,8 +12,12 @@
  *   bundle = BXBlacklistPrefs, detail = BXBLListController, isController = 1
  * 指过来即可。
  *
- * 不 import <Preferences/...>：页面自己继承 UITableViewController，只用 UIKit，
- * 构建机上没有 Preferences 的 tbd，链接走 -undefined dynamic_lookup。
+ * 不 import <Preferences/...>：构建机上没有 Preferences 的 tbd，只用一份最小
+ * @interface 声明拿到 PSListController 这个基类，链接走 -undefined dynamic_lookup。
+ * 必须继承 PSListController：0.4.16.25 把它换成 UITableViewController 后，面板里点
+ * 「黑名单」直接报 "There was an error loading the preference bundle for 黑名单:
+ * (null)"——PSBundleController 加载完 bundle 还要校验 detail 类，不是它的列表基类
+ * 就当加载失败，类画得再对也进不去。表格内容仍然全部自己画（见页面一节）。
  */
 
 #import <UIKit/UIKit.h>
@@ -28,7 +32,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.25";
+static NSString *const kBXBLBuild = @"0.4.16.26";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -324,16 +328,25 @@ static NSArray *BXBLInstalledApps(void) {
     return out;
 }
 
-#pragma mark - 页面（自己建表，不走 PSListController 的 specifier 渲染）
+#pragma mark - 页面（基类用系统的 PSListController，表格内容全部自己画）
 
-/* 0.4.16.24 用 PSListController + PSSwitchCell 时，整页被渲染成一串分组标题：
- * 行文字全大写（连文案里写的 "App" 都变成 "APP"）、没有开关、按钮也不像按钮。
- * 那是 objc_getClass("PSSwitchCell") 在这个进程里拿到 nil，specifier 的单元格
- * 类型退化成 0 号（组）导致的。继续猜系统的兼容路径不如自己画：这里直接继承
- * UITableViewController，行、开关、大小写、搜索全部自己控制。
- * isController 那条入口只要求这是个 UIViewController，所以照旧能用。 */
+/* 两件事都要满足，缺一不可，现场各踩过一次：
+ * 1) 类必须是系统的列表基类。0.4.16.25 继承 UITableViewController，bundle 本身
+ *    能加载（二进制、链接、签名和 21/24 完全一致），但 PSBundleController 校验
+ *    detail 类不过，直接报 "error loading the preference bundle …(null)"。
+ * 2) 单元格不能交给系统的 specifier 渲染。0.4.16.24 用 PSListController +
+ *    程序造的 PSSwitchCell，结果整页变成一串大写分组标题、开关全无——
+ *    objc_getClass("PSSwitchCell") 在这个进程里是 nil，单元格类型退化成 0 号（组）。
+ * 所以这里继承 PSListController 拿到系统认可的基类和列表视图，
+ * 再把它的 dataSource/delegate 抢过来，行、开关、大小写、搜索全部自己控制。 */
 
-@interface BXBLListController : UITableViewController <UISearchBarDelegate> {
+@interface PSViewController : UIViewController
+@end
+
+@interface PSListController : PSViewController
+@end
+
+@interface BXBLListController : PSListController <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate> {
     NSArray *_bxBlack;
     NSArray *_bxWhite;
     NSArray *_bxAll;        /* 搜索过滤后的全部 App */
@@ -342,13 +355,14 @@ static NSArray *BXBLInstalledApps(void) {
     NSArray *_bxVisible;    /* _bxThird + _bxSysShown，开关 tag 就是它的下标 */
     NSUInteger _bxSysTotal;
     UISearchBar *_bxSearch;
+    UITableView *_bxTable;
 }
 @end
 
 @implementation BXBLListController
 
 - (instancetype)init {
-    self = [super initWithStyle:UITableViewStyleGrouped];
+    self = [super init];
     return self;
 }
 
@@ -357,9 +371,28 @@ static NSArray *BXBLInstalledApps(void) {
 
 - (id)bundle { return [NSBundle bundleForClass:[self class]]; }
 
-/* 万一系统仍按 PSListController 的协议问我们要东西，给空实现兜住，别崩。 */
+/* 系统的列表协议一律给空实现兜住：页面不靠 specifier，也不许它去 reload。 */
 - (NSArray *)specifiers { return nil; }
 - (void)reloadSpecifiers { [self bxRebuild]; }
+- (void)reloadData { [self bxRebuild]; }
+
+/* 复用 PSListController 自己建好的列表视图（它是 UITableView 的子类），
+ * 只在拿不到时才换成手建的；无论哪种都要把 dataSource/delegate 抢过来。 */
+- (UITableView *)bxBindTable {
+    if (!self.isViewLoaded) return _bxTable;
+    UIView *v = self.view;
+    UITableView *tv = [v isKindOfClass:[UITableView class]] ? (UITableView *)v : nil;
+    if (!tv) {
+        tv = [[UITableView alloc] initWithFrame:v.bounds style:UITableViewStyleGrouped];
+        tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        if (v) [v addSubview:tv];
+        else self.view = tv;
+    }
+    if (_bxTable != tv) _bxTable = tv;
+    _bxTable.dataSource = self;
+    _bxTable.delegate = self;
+    return _bxTable;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -368,18 +401,22 @@ static NSArray *BXBLInstalledApps(void) {
     _bxSearch.placeholder = @"搜索 App 名或 Bundle ID";
     _bxSearch.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     _bxSearch.delegate = self;
-    self.tableView.tableHeaderView = _bxSearch;
+    [self bxBindTable];
+    [_bxSearch sizeToFit];
+    _bxTable.tableHeaderView = _bxSearch;
     [self bxRebuild];
     BXBLLog([NSString stringWithFormat:@"viewDidLoad rows=%lu", (unsigned long)_bxVisible.count]);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    /* 系统的列表基类会在 willAppear 里按 specifier 重建数据源，这里再抢回来。 */
+    [self bxBindTable];
     /* 从别的 App 切回来时名单可能已被改动，重读一遍再刷新显示。 */
     _bxBlack = BXBLReadIDs(@"UserBlocklist");
     _bxWhite = BXBLReadIDs(@"UserWhitelist");
     if (!_bxAll) [self bxRebuild];
-    else [self.tableView reloadData];
+    else [_bxTable reloadData];
 }
 
 - (void)bxRebuild {
@@ -410,7 +447,7 @@ static NSArray *BXBLInstalledApps(void) {
     NSMutableArray *vis = [NSMutableArray arrayWithArray:third];
     [vis addObjectsFromArray:_bxSysShown];
     _bxVisible = vis;
-    [self.tableView reloadData];
+    [[self bxBindTable] reloadData];
     BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu",
              (unsigned long)third.count, (unsigned long)sys.count,
              (unsigned long)_bxSysShown.count, (unsigned long)_bxBlack.count,
@@ -546,7 +583,7 @@ static NSArray *BXBLInstalledApps(void) {
     BXBLWriteIDs(@"UserWhitelist", _bxWhite);
     BXBLLog([NSString stringWithFormat:@"switch %@ -> blocked=%d black=%lu white=%lu",
              bid, on, (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count]);
-    [self.tableView reloadData];
+    [_bxTable reloadData];
 }
 
 #pragma mark - UISearchBarDelegate
