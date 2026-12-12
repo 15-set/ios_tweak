@@ -21,6 +21,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <unistd.h>
+#import <dlfcn.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -49,7 +50,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.20";
+static NSString *const kBXBLBuild = @"0.4.16.21";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -150,7 +151,7 @@ static BOOL BXBLBlocked(NSString *bid, NSArray *black, NSArray *white) {
 
 #pragma mark - App 枚举（四个来源合并去重）
 
-static NSUInteger sBXBLCountLS = 0, sBXBLCountSys = 0, sBXBLCountScan = 0;
+static NSUInteger sBXBLCountLS = 0, sBXBLCountSys = 0, sBXBLCountScan = 0, sBXBLCountURL = 0;
 static NSDictionary *sBXBLScanCache = nil;
 
 static void BXBLAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
@@ -205,10 +206,79 @@ static NSDictionary *BXBLBundleDirScan(void) {
     return found;
 }
 
+/* 黑名单页跑在「设置」进程里，而设置默认并没有加载 LaunchServices 的私有类：
+ * objc_getClass("LSApplicationWorkspace") 直接返回 nil，于是 App 列表整个是空的
+ * （用户反馈：页面能打开，但一个 App 都不列）。先把框架 dlopen 进来再取类。 */
+static Class BXBLClass(NSString *name) {
+    Class cls = objc_getClass(name.UTF8String);
+    if (cls) return cls;
+    static const char *kFrameworks[] = {
+        "/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices",
+        "/System/Library/PrivateFrameworks/CoreServicesInternal.framework/CoreServicesInternal",
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices",
+        "/System/Library/Frameworks/CoreServices.framework/CoreServices",
+    };
+    for (NSUInteger i = 0; i < sizeof(kFrameworks) / sizeof(kFrameworks[0]); i++) {
+        if (!dlopen(kFrameworks[i], RTLD_NOW | RTLD_GLOBAL)) continue;
+        cls = objc_getClass(name.UTF8String);
+        if (cls) break;
+    }
+    return cls;
+}
+
+static void BXBLEnsureLaunchServices(void) {
+    static BOOL sDone = NO;
+    if (sDone) return;
+    sDone = YES;
+    BOOL ws = BXBLClass(@"LSApplicationWorkspace") != Nil;
+    BOOL proxy = BXBLClass(@"LSApplicationProxy") != Nil;
+    BXBLLog([NSString stringWithFormat:@"ls ready ws=%d proxy=%d", ws, proxy]);
+}
+
+/* 兜底：公共 LaunchServices 接口拿到全部 App 的 bundle URL，逐个读 Info.plist。
+ * 注册表那条路彻底不通（类拿不到 / 返回空）时才用，正常情况一次都不走。 */
+static void BXBLAddViaLSUrls(NSMutableDictionary *byId) {
+    void *handle = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",
+                          RTLD_NOW | RTLD_GLOBAL);
+    if (!handle) {
+        BXBLLog(@"lsurl dlopen fail %s", dlerror() ? dlerror() : "?");
+        return;
+    }
+    CFArrayRef (*copyURLs)(void) =
+        (CFArrayRef (*)(void))dlsym(handle, "LSCopyAllApplicationURLs");
+    if (!copyURLs) {
+        BXBLLog(@"lsurl symbol missing");
+        return;
+    }
+    CFArrayRef urls = copyURLs();
+    if (!urls) {
+        BXBLLog(@"lsurl null");
+        return;
+    }
+    CFIndex n = CFArrayGetCount(urls);
+    for (CFIndex i = 0; i < n; i++) {
+        NSURL *u = (__bridge NSURL *)CFArrayGetValueAtIndex(urls, i);
+        if (![u isKindOfClass:[NSURL class]]) continue;
+        @try {
+            NSBundle *bundle = [NSBundle bundleWithURL:u];
+            NSDictionary *info = [bundle infoDictionary];
+            NSString *disp = info[@"CFBundleDisplayName"];
+            if (![disp isKindOfClass:[NSString class]] || disp.length == 0)
+                disp = info[@"CFBundleName"];
+            BXBLAddApp(byId, [bundle bundleIdentifier], disp);
+        } @catch (NSException *e) { /* 这个 bundle 跳过 */ }
+    }
+    CFRelease(urls);
+    sBXBLCountURL = byId.count;
+    BXBLLog([NSString stringWithFormat:@"lsurl count=%ld total=%lu",
+             (long)n, (unsigned long)byId.count]);
+}
+
 static NSArray *BXBLInstalledApps(void) {
+    BXBLEnsureLaunchServices();
     NSMutableDictionary *byId = [NSMutableDictionary dictionary];
     @try {
-        Class wsClass = objc_getClass("LSApplicationWorkspace");
+        Class wsClass = BXBLClass(@"LSApplicationWorkspace");
         id ws = [wsClass performSelector:@selector(defaultWorkspace)];
         for (id app in [ws performSelector:@selector(allApplications)]) {
             @try {
@@ -234,7 +304,7 @@ static NSArray *BXBLInstalledApps(void) {
         }
         sBXBLCountLS = byId.count;
 
-        Class proxyClass = objc_getClass("LSApplicationProxy");
+        Class proxyClass = BXBLClass(@"LSApplicationProxy");
         if ([ws respondsToSelector:@selector(systemApplications)]) {
             @try {
                 for (NSString *bid in [ws performSelector:@selector(systemApplications)]) {
@@ -254,6 +324,11 @@ static NSArray *BXBLInstalledApps(void) {
         BXBLLog([NSString stringWithFormat:@"enumerate error %@", [e reason] ?: @"?"]);
     }
     NSUInteger afterLS = byId.count;
+    if (afterLS == 0) {
+        /* 注册表 / 系统接口一条都没拿到：走公共 LaunchServices 兜底。 */
+        BXBLAddViaLSUrls(byId);
+        afterLS = byId.count;
+    }
     NSDictionary *scanned = BXBLBundleDirScan();
     for (NSString *bid in scanned) BXBLAddApp(byId, bid, scanned[bid]);
     sBXBLCountSys = afterLS > sBXBLCountLS ? afterLS - sBXBLCountLS : 0;
@@ -419,11 +494,12 @@ static NSArray *BXBLInstalledApps(void) {
     [specs addObject:[self group:nil
         footer:[NSString stringWithFormat:
             @"当前黑名单 %lu 个、白名单 %lu 个，本机共列出 %lu 个 App"
-            @"（注册表 %lu、系统 %lu、磁盘扫描 %lu）。这一行由黑名单页面现场生成，"
+            @"（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu）。这一行由黑名单页面现场生成，"
             @"看到它说明页面就是新版；改完开关不用重启，1 秒内生效。",
             (unsigned long)_bxBlack.count, (unsigned long)_bxWhite.count,
             (unsigned long)apps.count, (unsigned long)sBXBLCountLS,
-            (unsigned long)sBXBLCountSys, (unsigned long)sBXBLCountScan]]];
+            (unsigned long)sBXBLCountSys, (unsigned long)sBXBLCountURL,
+            (unsigned long)sBXBLCountScan]]];
 
     BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu black=%lu white=%lu expand=%d",
              (unsigned long)third.count, (unsigned long)system.count,

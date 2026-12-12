@@ -184,13 +184,35 @@ jobs:
           set -e
           B="$RUNNER_TEMP/BXBlacklistPrefs.bundle"
           rm -rf "$B"; mkdir -p "$B"
-          # 不用 theos 的 bundle.mk：CI SDK 没有 Preferences 的 tbd，直接 clang 出
-          # 一个动态库放进 .bundle 里，运行时由 PreferenceLoader dlopen。
+          # v81：把 Preferences.framework 变成真正的 LC_LOAD_DYLIB 依赖。
+          # 现象：设置里点「黑名单」报 "There was an error loading the preference bundle …: (null)"，
+          # 即 PreferenceLoader 的 [bundle loadAndReturnError:] 失败。插件自带的 Bottom-xPrefs 能正常
+          # 加载，两者的差别就是它显式链接了 /System/Library/PrivateFrameworks/Preferences.framework，
+          # 而我们的 bundle 只有 UIKit/Foundation，PSListController 靠 -undefined dynamic_lookup
+          # 在扁平命名空间里现找——加载时序上找不到就直接失败。
+          # CI SDK 没有 Preferences 的 tbd，所以先造一个「桩 dylib」：只导出用到的那几个 ObjC 类符号，
+          # install_name 写系统私有框架的真实路径。桩文件不进包，运行时 dyld 从共享缓存加载真的 Preferences。
+          cat > "$RUNNER_TEMP/ps_stub.c" <<'CEOF'
+          void *_OBJC_CLASS_$_PSListController;
+          void *_OBJC_METACLASS_$_PSListController;
+          void *_OBJC_CLASS_$_PSSpecifier;
+          void *_OBJC_METACLASS_$_PSSpecifier;
+          CEOF
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -dynamiclib \
+            -Wno-dollar-in-identifier-extension \
+            -install_name '/System/Library/PrivateFrameworks/Preferences.framework/Preferences' \
+            -compatibility_version 1 -current_version 1 \
+            -o "$RUNNER_TEMP/PreferencesStub" "$RUNNER_TEMP/ps_stub.c"
+          for s in _OBJC_CLASS_$_PSListController _OBJC_METACLASS_$_PSListController _OBJC_CLASS_$_PSSpecifier; do
+            nm -gU "$RUNNER_TEMP/PreferencesStub" | grep -Fq "$s" || { echo "FATAL: 桩缺符号 $s"; nm -gU "$RUNNER_TEMP/PreferencesStub"; exit 1; }
+          done
           # install_name 用绝对路径，和插件自带的 Bottom-xPrefs.bundle 保持一致。
-          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation -install_name '/Library/PreferenceBundles/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
+          xcrun -sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -Oz -Wall -Wno-unused-variable -Wno-deprecated-declarations -dynamiclib -undefined dynamic_lookup -framework UIKit -framework Foundation "$RUNNER_TEMP/PreferencesStub" -install_name '/Library/PreferenceBundles/BXBlacklistPrefs.bundle/BXBlacklistPrefs' -o "$B/BXBlacklistPrefs" BXBlacklistPrefs.m
           cp BXBlacklistPrefs.Info.plist "$B/Info.plist"
           plutil -lint "$B/Info.plist" || { echo "FATAL: bundle Info.plist 不合法"; exit 1; }
+          plutil -extract NSPrincipalClass raw "$B/Info.plist" | grep -qx 'BXBLListController' || { echo "FATAL: bundle Info.plist 缺 NSPrincipalClass"; exit 1; }
           otool -L "$B/BXBlacklistPrefs" | grep -q 'BXBlacklistPrefs.bundle/BXBlacklistPrefs' || { echo "FATAL: bundle install_name 不对"; otool -L "$B/BXBlacklistPrefs"; exit 1; }
+          otool -L "$B/BXBlacklistPrefs" | grep -q 'PrivateFrameworks/Preferences.framework/Preferences' || { echo "FATAL: bundle 未链接 Preferences（页面会加载失败）"; otool -L "$B/BXBlacklistPrefs"; exit 1; }
           "$(xcrun -sdk iphoneos -f strip)" -x "$B/BXBlacklistPrefs"
           ldid -S "$B/BXBlacklistPrefs"
           otool -hv "$B/BXBlacklistPrefs" | grep -q arm64e || { echo "FATAL: bundle 缺 arm64e"; exit 1; }
