@@ -20,6 +20,11 @@
  * Bottom-xPrefs.bundle），但点开就闪退，所以 0.4.16.28 把渲染整段挪出 PSListController，
  * 见下面「页面」一节。表格内容全部自己画，不交给系统的 specifier 渲染。
  *
+ * 0.4.16.29：现场日志 apps ls=269 说明 LSApplicationWorkspace 的枚举把 Watch 伴侣包、
+ * App Clip、各种 Extension、纯后台组件都算进来了，列表比手机上的 App 数量多一大截。
+ * 所以「App 枚举」一节后面加了一层 BXBLAppWorthListing 筛选，只留真正能点进去的 App，
+ * 每条被丢掉的都写 v89: drop，汇总写 v89: app filter kept=… dropped=… reasons=…。
+ *
  * 不 import <Preferences/...>：构建机上没有 Preferences 的 tbd，只用一份最小
  * @interface 声明拿到 PSListController 这个基类，链接走 -undefined dynamic_lookup。
  */
@@ -36,7 +41,7 @@
 /* ---------- 常量 ---------- */
 
 static NSString *const kBXBLDomain = @"com.colorblack.bottomx";
-static NSString *const kBXBLBuild = @"0.4.16.28";
+static NSString *const kBXBLBuild = @"0.4.16.29";
 static NSString *const kBXBLNotify = @"com.colorblack.bottomx.settings.changed";
 /* 系统 App 分组默认折叠：一屏屏翻太累，先看第三方，要调系统 App 再展开。 */
 static const NSUInteger kBXBLSystemPreview = 40;
@@ -138,15 +143,181 @@ static BOOL BXBLBlocked(NSString *bid, NSArray *black, NSArray *white) {
 #pragma mark - App 枚举（四个来源合并去重）
 
 static NSUInteger sBXBLCountLS = 0, sBXBLCountSys = 0, sBXBLCountScan = 0, sBXBLCountURL = 0;
-static NSDictionary *sBXBLScanCache = nil;
+static NSUInteger sBXBLDropTotal = 0;
+static NSDictionary *sBXBLScanCache = nil;      /* bid -> @{n:name, p:path}（未过滤） */
+static NSArray *sBXBLAppCache = nil;            /* 过滤 + 排序后的最终列表 */
+static NSMutableDictionary *sBXBLProxyCache = nil;   /* bid -> LSApplicationProxy / NSNull */
+static NSMutableDictionary *sBXBLVerdict = nil;      /* bid -> @(0/1) */
+static NSMutableDictionary *sBXBLDropWhy = nil;      /* 原因 -> 条数 */
 
-static void BXBLAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
-    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
-    if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
-    if (!byId[bid]) byId[bid] = name;
+static Class BXBLClass(NSString *name);
+
+/* 黑名单只该列「点得进去、有界面能滑动」的 App。四个来源里混着大量不是 App 的东西：
+ * Watch 伴侣包、App Clip、各种 Extension、纯后台代理、系统内部界面壳——现场本机枚举
+ * 出 269 条，用户看到的「一堆不认识的名字」就是这些。下面四条规则逐条判，每条被丢掉
+ * 的都记原因写进日志，误删时一眼能看出是哪条规则干的。 */
+
+static id BXBLProxyFor(NSString *bid) {
+    if (!sBXBLProxyCache) sBXBLProxyCache = [NSMutableDictionary dictionary];
+    id hit = sBXBLProxyCache[bid];
+    if (hit) return hit == (id)[NSNull null] ? nil : hit;
+    id proxy = nil;
+    Class pc = BXBLClass(@"LSApplicationProxy");
+    if (pc) {
+        @try {
+            proxy = [pc performSelector:@selector(applicationProxyForIdentifier:) withObject:bid];
+        } @catch (NSException *e) { proxy = nil; }
+    }
+    sBXBLProxyCache[bid] = proxy ?: (id)[NSNull null];
+    return proxy;
 }
 
-static void BXBLAddFromPaths(NSMutableDictionary *byId, NSFileManager *fm, NSString *root) {
+static NSString *BXBLProxyType(id proxy) {
+    if (!proxy || ![proxy respondsToSelector:@selector(applicationType)]) return nil;
+    @try {
+        NSString *v = [proxy performSelector:@selector(applicationType)];
+        return [v isKindOfClass:[NSString class]] ? v : nil;
+    } @catch (NSException *e) { return nil; }
+}
+
+static NSString *BXBLProxyPath(id proxy) {
+    if (!proxy) return nil;
+    @try {
+        NSURL *u = [proxy performSelector:@selector(URL)];
+        return [u isKindOfClass:[NSURL class]] ? u.path : nil;
+    } @catch (NSException *e) { return nil; }
+}
+
+static BOOL BXBLProxyBackgroundOnly(id proxy, NSString *path) {
+    if (proxy && [proxy respondsToSelector:@selector(objectForInfoDictionaryKey:)]) {
+        @try {
+            id v = [proxy performSelector:@selector(objectForInfoDictionaryKey:)
+                               withObject:@"LSBackgroundOnly"];
+            if ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) return YES;
+        } @catch (NSException *e) { /* 这个版本没这属性 */ }
+    }
+    if (path.length) {
+        @try {
+            id v = [[NSBundle bundleWithPath:path] infoDictionary][@"LSBackgroundOnly"];
+            if ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) return YES;
+        } @catch (NSException *e) { /* ignore */ }
+    }
+    return NO;
+}
+
+/* Bundle ID 最后一段是这些词的，都是宿主 App 里的伴侣包，不是独立 App。 */
+static BOOL BXBLIdIsCompanion(NSString *bid) {
+    static NSSet *tokens;
+    if (!tokens) tokens = [NSSet setWithArray:@[
+        @"watchkitapp", @"watchapp", @"watchkitextension", @"watchapplication", @"container",
+        @"appclip", @"widget", @"widgets", @"widgetextension", @"extension", @"extensions",
+        @"appex", @"uiextension", @"avkitextension", @"quicklookextension", @"previewextension",
+        @"todayextension", @"todaywidget", @"keyboardextension", @"datadetector",
+        @"notificationservice", @"notificationcontent", @"notificationaction",
+        @"notificationextension", @"shareextension", @"intents", @"intentservice",
+        @"intentsextension", @"siriextension", @"siriintent", @"siriintentextension",
+        @"fileprovider", @"fileproviderextension", @"dataextension", @"photoeditor",
+        @"safariwebapp", @"spotlightsuggestion", @"suggestion", @"xpcservice", @"service",
+        @"services", @"daemon", @"agent"]];
+    NSString *last = [[bid componentsSeparatedByString:@"."] lastObject];
+    return last.length ? [tokens containsObject:[last lowercaseString]] : NO;
+}
+
+/* 结尾是 .app，并且这个 .app 不嵌在另一个 .app 里面（嵌在里面的是扩展/伴侣包）。 */
+static BOOL BXBLPathTopApp(NSString *p) {
+    if (![p isKindOfClass:[NSString class]] || !p.length) return NO;
+    NSRange last = [p rangeOfString:@".app" options:NSBackwardsSearch];
+    if (last.location == NSNotFound || last.location + last.length != p.length) return NO;
+    return [[p substringToIndex:last.location] rangeOfString:@".app/"].location == NSNotFound;
+}
+
+/* com.apple.* 只有装在这些目录的才是用户会点进去的界面；/System/Library/** 底下那些
+ * .app 是界面壳和工具。com.apple 之外不裁这条，免得把巨魔 / TrollStore 侧载的 App 误删。 */
+static BOOL BXBLSystemPathUserFacing(NSString *p) {
+    static NSArray *dirs;
+    if (!dirs) dirs = @[@"/Applications/", @"/System/Applications/",
+                        @"/var/jb/Applications/", @"/private/var/jb/Applications/",
+                        @"/var/containers/Bundle/Application/",
+                        @"/private/var/containers/Bundle/Application/",
+                        @"/var/containers/Shared/SystemApp/", @"/private/preboot/",
+                        @"/System/Library/CoreServices/", @"/System/Library/Input Methods/"];
+    for (NSString *d in dirs) if ([p containsString:d]) return YES;
+    return NO;
+}
+
+static void BXBLNoteDrop(NSString *bid, NSString *why) {
+    sBXBLDropTotal++;
+    if (!sBXBLDropWhy) sBXBLDropWhy = [NSMutableDictionary dictionary];
+    NSString *key = [why ?: @"?" substringToIndex:MIN((NSUInteger)24, (why ?: @"?").length)];
+    sBXBLDropWhy[key] = @([sBXBLDropWhy[key] integerValue] + 1);
+    /* 一次枚举可能丢掉上百条，日志只记前 60 条，够对照规则又不会刷屏。 */
+    if (sBXBLDropTotal <= 60)
+        BXBLLog([NSString stringWithFormat:@"v89: drop %@ (%@)", bid, why ?: @"?"]);
+}
+
+/* 判定结果按 id 缓存：搜索时每敲一个字都会重建列表，不缓存就要反复查注册表。 */
+static BOOL BXBLAppWorthListing(NSString *bid, NSString *name, NSString *path) {
+    if (!sBXBLVerdict) sBXBLVerdict = [NSMutableDictionary dictionary];
+    NSNumber *known = sBXBLVerdict[bid];
+    if (known) return known.boolValue;
+
+    BOOL keep = YES;
+    NSString *why = nil;
+    id proxy = BXBLProxyFor(bid);
+    NSString *ptype = BXBLProxyType(proxy);
+    if (![path isKindOfClass:[NSString class]]) path = nil;
+    if (!path.length) path = BXBLProxyPath(proxy);
+
+    do {
+        if (BXBLIdIsCompanion(bid)) { keep = NO; why = @"伴侣包"; break; }
+        if (ptype.length) {
+            static NSSet *bad;
+            if (!bad) bad = [NSSet setWithArray:@[@"daemon", @"agent", @"inapplication",
+                                                  @"placeholder", @"extension", @"framework",
+                                                  @"bundle", @"xpcservice", @"watchapp",
+                                                  @"watchkitapp", @"appclip"]];
+            if ([bad containsObject:[ptype lowercaseString]]) {
+                keep = NO; why = [NSString stringWithFormat:@"注册表类型:%@", ptype];
+                break;
+            }
+        }
+        if (path.length && [path rangeOfString:@".app"].location == NSNotFound &&
+            ![path hasPrefix:@"/"]) { keep = NO; why = @"没有app包"; break; }
+        if (path.length && [path hasSuffix:@".app"] && !BXBLPathTopApp(path)) {
+            keep = NO; why = @"内嵌在别的App里"; break;
+        }
+        if ([bid hasPrefix:@"com.apple."]) {
+            if (path.length && !BXBLSystemPathUserFacing(path)) {
+                keep = NO; why = @"系统内部件"; break;
+            }
+            if ([name isEqualToString:bid]) { keep = NO; why = @"系统项且无显示名"; break; }
+        }
+        if (BXBLProxyBackgroundOnly(proxy, path)) { keep = NO; why = @"纯后台无界面"; break; }
+    } while (0);
+
+    sBXBLVerdict[bid] = @(keep);
+    if (!keep) BXBLNoteDrop(bid, why);
+    return keep;
+}
+
+static void BXBLClearAppCache(void) {
+    sBXBLScanCache = nil;
+    sBXBLAppCache = nil;
+    sBXBLProxyCache = nil;
+    sBXBLVerdict = nil;
+    sBXBLDropWhy = nil;
+    sBXBLDropTotal = 0;
+}
+
+static void BXBLAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name, NSString *path) {
+    if (![bid isKindOfClass:[NSString class]] || bid.length == 0) return;
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
+    if (byId[bid]) return;
+    if (!BXBLAppWorthListing(bid, name, path)) return;
+    byId[bid] = name;
+}
+
+static void BXBLAddFromPaths(NSMutableDictionary *found, NSFileManager *fm, NSString *root) {
     NSArray *first = [fm contentsOfDirectoryAtPath:root error:NULL];
     for (NSString *name in first) {
         NSString *p = [root stringByAppendingPathComponent:name];
@@ -165,10 +336,14 @@ static void BXBLAddFromPaths(NSMutableDictionary *byId, NSFileManager *fm, NSStr
                 NSDictionary *info = [NSDictionary
                     dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:@"Info.plist"]];
                 if (![info isKindOfClass:[NSDictionary class]]) continue;
+                NSString *bid = info[@"CFBundleIdentifier"];
+                if (![bid isKindOfClass:[NSString class]] || !bid.length) continue;
+                if (found[bid]) continue;
                 NSString *disp = info[@"CFBundleDisplayName"];
                 if (![disp isKindOfClass:[NSString class]] || disp.length == 0)
                     disp = info[@"CFBundleName"];
-                BXBLAddApp(byId, info[@"CFBundleIdentifier"], disp);
+                /* 这里只记录，不做筛选：判定统一在 BXBLAddApp 里，缓存保持与规则无关。 */
+                found[bid] = @{ @"n": disp ?: @"", @"p": dir };
             } @catch (NSException *e) { /* 这个 bundle 跳过 */ }
         }
     }
@@ -252,7 +427,7 @@ static void BXBLAddViaLSUrls(NSMutableDictionary *byId) {
             NSString *disp = info[@"CFBundleDisplayName"];
             if (![disp isKindOfClass:[NSString class]] || disp.length == 0)
                 disp = info[@"CFBundleName"];
-            BXBLAddApp(byId, [bundle bundleIdentifier], disp);
+            BXBLAddApp(byId, [bundle bundleIdentifier], disp, u.path);
         } @catch (NSException *e) { /* 这个 bundle 跳过 */ }
     }
     CFRelease(urls);
@@ -262,6 +437,9 @@ static void BXBLAddViaLSUrls(NSMutableDictionary *byId) {
 }
 
 static NSArray *BXBLInstalledApps(void) {
+    /* 枚举 + 判定结果整份缓存：搜索时每敲一个字都会重建列表，不缓存就得反复查注册表。
+     * 页面第一组的「刷新列表」会清掉它，新装 App 点一下就能看到。 */
+    if (sBXBLAppCache) return sBXBLAppCache;
     BXBLEnsureLaunchServices();
     NSMutableDictionary *byId = [NSMutableDictionary dictionary];
     @try {
@@ -273,7 +451,7 @@ static NSArray *BXBLInstalledApps(void) {
                 NSString *name = nil;
                 @try { name = [app performSelector:@selector(localizedName)]; }
                 @catch (NSException *e) { /* ignore */ }
-                BXBLAddApp(byId, bid, name);
+                BXBLAddApp(byId, bid, name, BXBLProxyPath(app));
             } @catch (NSException *e) { /* ignore */ }
         }
         if ([ws respondsToSelector:@selector(allVisibleApplications)]) {
@@ -284,7 +462,7 @@ static NSArray *BXBLInstalledApps(void) {
                         NSString *name = nil;
                         @try { name = [app performSelector:@selector(localizedName)]; }
                         @catch (NSException *e) { /* ignore */ }
-                        BXBLAddApp(byId, bid, name);
+                        BXBLAddApp(byId, bid, name, BXBLProxyPath(app));
                     } @catch (NSException *e) { /* ignore */ }
                 }
             } @catch (NSException *e) { /* 该系统版本没有此接口 */ }
@@ -297,13 +475,15 @@ static NSArray *BXBLInstalledApps(void) {
                 for (NSString *bid in [ws performSelector:@selector(systemApplications)]) {
                     if (![bid isKindOfClass:[NSString class]]) continue;
                     NSString *name = nil;
+                    NSString *path = nil;
                     @try {
                         id proxy = [proxyClass
                             performSelector:@selector(applicationProxyForIdentifier:)
                                  withObject:bid];
                         name = [proxy performSelector:@selector(localizedName)];
+                        path = BXBLProxyPath(proxy);
                     } @catch (NSException *e) { /* ignore */ }
-                    BXBLAddApp(byId, bid, name);
+                    BXBLAddApp(byId, bid, name, path);
                 }
             } @catch (NSException *e) { /* ignore */ }
         }
@@ -317,19 +497,33 @@ static NSArray *BXBLInstalledApps(void) {
         afterLS = byId.count;
     }
     NSDictionary *scanned = BXBLBundleDirScan();
-    for (NSString *bid in scanned) BXBLAddApp(byId, bid, scanned[bid]);
+    NSUInteger beforeScan = byId.count;
+    for (NSString *bid in scanned) {
+        NSDictionary *e = scanned[bid];
+        if (![e isKindOfClass:[NSDictionary class]]) continue;
+        BXBLAddApp(byId, bid, e[@"n"], e[@"p"]);
+    }
     sBXBLCountSys = afterLS > sBXBLCountLS ? afterLS - sBXBLCountLS : 0;
-    sBXBLCountScan = byId.count > afterLS ? byId.count - afterLS : 0;
-    BXBLLog([NSString stringWithFormat:@"apps ls=%lu sys=%lu scan=%lu total=%lu",
+    sBXBLCountScan = byId.count > beforeScan ? byId.count - beforeScan : 0;
+
+    NSMutableArray *reasons = [NSMutableArray array];
+    for (NSString *k in sBXBLDropWhy)
+        [reasons addObject:[NSString stringWithFormat:@"%@×%@", k, sBXBLDropWhy[k]]];
+    [reasons sortUsingSelector:@selector(compare:)];
+    BXBLLog([NSString stringWithFormat:@"v89: app filter kept=%lu raw=%lu dropped=%lu reasons=%@ | "
+             @"ls=%lu sys=%lu scan=%lu url=%lu",
+             (unsigned long)byId.count, (unsigned long)(byId.count + sBXBLDropTotal),
+             (unsigned long)sBXBLDropTotal, [reasons componentsJoinedByString:@" "],
              (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
-             (unsigned long)sBXBLCountScan, (unsigned long)byId.count]);
+             (unsigned long)sBXBLCountScan, (unsigned long)sBXBLCountURL]);
 
     NSMutableArray *out = [NSMutableArray array];
     for (NSString *bid in byId) [out addObject:@{ @"id": bid, @"name": byId[bid] }];
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] caseInsensitiveCompare:b[@"name"]];
     }];
-    return out;
+    sBXBLAppCache = [out copy];
+    return sBXBLAppCache;
 }
 
 #pragma mark - 页面（外层只留 PSListController 这个「门牌」，渲染交给内部宿主）
@@ -441,10 +635,10 @@ static NSArray *BXBLInstalledApps(void) {
         [vis addObjectsFromArray:_bxSysShown];
         _bxVisible = vis;
         [_bxTable reloadData];
-        BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu",
+        BXBLLog([NSString stringWithFormat:@"page built third=%lu system=%lu shown=%lu black=%lu white=%lu dropped=%lu",
                  (unsigned long)third.count, (unsigned long)sys.count,
                  (unsigned long)_bxSysShown.count, (unsigned long)_bxBlack.count,
-                 (unsigned long)_bxWhite.count]);
+                 (unsigned long)_bxWhite.count, (unsigned long)sBXBLDropTotal]);
     } @catch (NSException *e) {
         BXBLLog([NSString stringWithFormat:@"v88: rebuild threw %@ / %@", [e name], [e reason]]);
     }
@@ -480,7 +674,8 @@ static NSArray *BXBLInstalledApps(void) {
         return [NSString stringWithFormat:
             @"开关打开＝把这个 App 加入黑名单，它里面本插件的全部功能（边缘返回、全局返回、原生返回、"
             @"返回动画，以及包里那份横向返回的补丁）立刻停用；关掉恢复。不用重启 App，切回去就生效。"
-            @"黑名单存的是 Bundle ID，重签名版和正版 ID 不一样，按你实际装的那一行来关。页面构建 %@。",
+            @"黑名单存的是 Bundle ID，重签名版和正版 ID 不一样，按你实际装的那一行来关。这里只列装成独立 App 的条目，"
+            @"Watch 伴侣包、App Clip、各种扩展、纯后台组件不列出（新装 App 点上面那一行刷新，列表也会重新筛一遍）。页面构建 %@。",
             kBXBLBuild];
     }
     if (section == 1) {
@@ -491,12 +686,14 @@ static NSArray *BXBLInstalledApps(void) {
         @"插件默认在所有 com.apple. 开头的系统 App 里不生效。想让某个系统 App 也能滑动返回，"
         @"把那一行开关关掉（关掉＝加入白名单）。这里先列前 %lu 个，点最后一行展开全部。"
         @"当前黑名单 %lu 个、白名单 %lu 个，按名单实际处于屏蔽状态的 App %lu 个，本机共列出 %lu 个"
-        @"（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu）。看到这一行说明页面就是新版 %@，"
-        @"改完开关不用重启，1 秒内生效。",
+        @"能进得去的 App（注册表 %lu、系统 %lu、LaunchServices %lu、磁盘扫描 %lu），"
+        @"另外过滤掉 %lu 条不是 App 的条目（Watch 伴侣包、App Clip、各种扩展、纯后台组件）。"
+        @"看到这一行说明页面就是新版 %@，改完开关不用重启，1 秒内生效。",
         (unsigned long)kBXBLSystemPreview, (unsigned long)_bxBlack.count,
         (unsigned long)_bxWhite.count, (unsigned long)[self bxBlockedNow],
         (unsigned long)_bxAll.count, (unsigned long)sBXBLCountLS, (unsigned long)sBXBLCountSys,
-        (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan, kBXBLBuild];
+        (unsigned long)sBXBLCountURL, (unsigned long)sBXBLCountScan,
+        (unsigned long)sBXBLDropTotal, kBXBLBuild];
 }
 
 - (UITableViewCell *)bxActionCell:(UITableView *)tv text:(NSString *)text {
@@ -550,7 +747,7 @@ static NSArray *BXBLInstalledApps(void) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 0) {
-        sBXBLScanCache = nil;
+        BXBLClearAppCache();
         BXBLLog(@"manual refresh");
         [self bxRebuild];
         return;
