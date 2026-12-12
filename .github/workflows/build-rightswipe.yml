@@ -1,8 +1,6 @@
 name: build-rightswipe-v2
 
 on:
-  push:
-    branches: [rightswipe-v2]
   workflow_dispatch:
 
 permissions:
