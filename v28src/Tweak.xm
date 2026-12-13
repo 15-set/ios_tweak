@@ -243,7 +243,11 @@ static BOOL BXMasterEnabled(void) {
 }
 
 static BOOL BXEdgeEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    /* v65: 右侧边缘左滑返回已从底层移除。保留偏好读取仅为兼容旧键
+     * （默认 NO=关闭），功能恒不启用；全局返回走 BXGlobalEnabled()，完全独立。 */
+    BOOL legacy = BXPrefBool(@"EdgeSwipeBackEnabled", NO);
+    (void)legacy;
+    return NO;
 }
 
 static BOOL BXGlobalEnabled(void) {
@@ -1581,26 +1585,7 @@ static void BXInstallOnWindow(UIWindow *window) {
         else hasEdge = YES;
     }
 
-    if (!hasEdge) {
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] init];
-        [pan addTarget:delegate action:@selector(bx_handlePanV3:)];
-        [pan setDelegate:delegate];
-        /* Cancel the underlying view's touches as soon as this pan recognizes.
-         * With NO, a swipe that starts on a button/cell let the button also
-         * receive touchesEnded -> it fired (e.g. opening the choicy plugin page)
-         * at the same time our back gesture popped a level. YES means the
-         * button gets touchesCancelled instead, so a swipe only goes back.
-         * A plain tap has no movement -> the pan never leaves Possible and the
-         * button still works; list scrolling is driven by the scroll view's
-         * OWN recognizer, which is unaffected by this flag. */
-        [pan setCancelsTouchesInView:YES];
-        [pan setDelaysTouchesBegan:NO];
-        [pan setDelaysTouchesEnded:NO];
-        objc_setAssociatedObject(pan, &kBXPanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(pan, &kBXModeKey, @(kBXModeEdge), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [window addGestureRecognizer:pan];
-    }
-
+    /* v65: 不再安装右侧边缘 edge pan（底层删除），只装全局返回 pan。 */
     if (!hasGlobal) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] init];
         [pan addTarget:delegate action:@selector(bx_handlePanV3:)];
