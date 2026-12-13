@@ -161,6 +161,7 @@ jobs:
             "updateSearchResultsForSearchController:" "UserBlocklist" "UserWhitelist" \
             "v70: dlopen AltList OK" \
             "BXIntegratedAppListController" "v74: BXIntegratedAppListController registered" \
+            "compile-time, isolated" \
             "v70: fallback wrote" \
             "bxFBGet:" "bxFBSet:forSpecifier:" "v70: fallback specs" \
             "v73: app list kept=" "com.apple.webapp" "correspondingApplicationRecord" \
