@@ -163,6 +163,43 @@ static void BXLog(NSString *fmt, ...) {
 
 /* ---------------- preferences ---------------- */
 
+/* v69-switch: 开关权威读取。
+ * 沙盒 App 里 CFPreferencesCopyAppValue 拿到的是 cfprefsd 的空/旧缓存，
+ * 而设置页写入端已把值落盘到共享 plist。故开关一律文件优先：
+ * 逐路径找 key，命中即用；全部没有才回落到 cfprefsd（先强制 synchronize）。
+ * 只读这两个布尔开关，黑名单读取路径完全不碰。 */
+static BOOL BXSwitchBool(NSString *key, BOOL defaultValue) {
+    if (!key.length) return defaultValue;
+    for (NSString *path in @[
+        @"/var/jb/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/jb/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/var/mobile/Library/Preferences/com.colorblack.bottomx.plist",
+        @"/private/var/mobile/Library/Preferences/com.colorblack.bottomx.plist"
+    ]) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        id obj = dict[key];
+        if (obj) return [obj boolValue];
+    }
+    CFStringRef cfKey = CFStringCreateWithCString(NULL, key.UTF8String, kCFStringEncodingUTF8);
+    CFStringRef cfDomain = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+    BOOL result = defaultValue;
+    if (cfKey && cfDomain) {
+        CFPreferencesAppSynchronize(cfDomain);
+        CFPropertyListRef value = CFPreferencesCopyAppValue(cfKey, cfDomain);
+        if (value) {
+            if (CFGetTypeID(value) == CFBooleanGetTypeID()) result = CFBooleanGetValue((CFBooleanRef)value);
+            else if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+                int32_t n = 0;
+                if (CFNumberGetValue((CFNumberRef)value, kCFNumberSInt32Type, &n)) result = (n != 0);
+            }
+            CFRelease(value);
+        }
+    }
+    if (cfKey) CFRelease(cfKey);
+    if (cfDomain) CFRelease(cfDomain);
+    return result;
+}
+
 static BOOL BXPrefBool(NSString *key, BOOL defaultValue) {
     if (!key.length) return defaultValue;
 
@@ -548,6 +585,10 @@ static void BXBLNotifyWatch(void) {
                              dispatch_get_main_queue(), ^(int token) {
         sBXBlockReadAt = 0;
         sBXDistAskAt = 0;
+        {   /* v69-switch: 作废开关的 cfprefsd 缓存，使关/开即时生效 */
+            CFStringRef d = CFStringCreateWithCString(NULL, kBXDomain.UTF8String, kCFStringEncodingUTF8);
+            if (d) { CFPreferencesAppSynchronize(d); CFRelease(d); }
+        }
         if (sBXDistIsSB) {
             BXBLBroadcast();
         } else {
@@ -748,11 +789,11 @@ static BOOL BXMasterEnabled(void) {
 }
 
 static BOOL BXEdgeEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"EdgeSwipeBackEnabled", YES);
+    return BXMasterEnabled() && BXSwitchBool(@"EdgeSwipeBackEnabled", YES);
 }
 
 static BOOL BXGlobalEnabled(void) {
-    return BXMasterEnabled() && BXPrefBool(@"GlobalSwipeBackEnabled", YES);
+    return BXMasterEnabled() && BXSwitchBool(@"GlobalSwipeBackEnabled", YES);
 }
 
 /* ---------------- helpers ---------------- */
@@ -2179,6 +2220,17 @@ __attribute__((constructor)) static void BXInit(void) {
 
         /* v82: 先挂上黑名单广播的收发，后面第一次判定才可能拿到缓存。 */
         BXBLDistBoot(NO);
+
+        /* v87-optout: 被屏蔽的第三方 App 里彻底不注入——constructor 直接返回，
+         * 不装任何 hook / 识别器 / observer / probe。这才是「屏蔽=插件不作用」：
+         * 之前运行时门控虽然不返回，但信息 App 的手势抑制 hook、微博的转场
+         * hook 依旧装着，才会卡屏 / 标题栏重影。名单走和运行时门控完全相同的
+         * BXComputeBlocked()（偏好域 ∪ 共享 plist ∪ SB 广播，沙盒可见），名单一致。
+         * 系统 App（含 SpringBoard）不受此限，避免影响名单广播与系统手势。 */
+        if (bid.length > 0 && BXComputeBlocked()) {
+            BXLog(@"v87: LOAD OPT-OUT bid=%@ - zero hooks installed (no gesture/nav/transition hook)", bid);
+            return;
+        }
 
         /* v61: earliest possible probe. Written before ANY other call so that
          * even if a later hook crashes in a given process we still get proof
