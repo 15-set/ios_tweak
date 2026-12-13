@@ -24,6 +24,7 @@
 
 #import <UIKit/UIKit.h>
 #import <Preferences/PSSpecifier.h>
+#import <Preferences/PSListController.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
@@ -574,89 +575,92 @@ static void BXALFBWriteIDs(id me, NSArray *ids) {
              domain, key, (unsigned long)ids.count]);
 }
 
-void BXALEnsureATLClass(void) {
-    /* v74: NEVER register a class named ATLApplicationListMultiSelectionController.
-     * That name belongs to AltList.framework, which AppList (the "Tweaks"
-     * Settings organiser the user installed) also uses. Our look-alike class
-     * collided with AppList's navigation controller and left the large title
-     * ("Tweaks" / "全局返回") STUCK at the top of Settings after returning —
-     * exactly the bug reported after the integrated package was installed.
-     * Use a private, unique class name so we never touch AltList's namespace.
-     * The two blacklist cells now point at BXIntegratedAppListController. */
-    BXALForceLoadAltList();  /* harmless: real AltList is useful to AppList */
-    Class ps = objc_getClass("PSListController");
-    if (!ps) { BXALLog(@"v70: PSListController not ready for fallback"); return; }
-    if (objc_getClass("BXIntegratedAppListController")) {
-        BXALLog(@"v74: BXIntegratedAppListController already present");
-        return;
+/* ================= v75: compile-time detail class =================
+ * The two integrated blacklist cells point detail=BXIntegratedAppListController.
+ * It used to be registered at runtime with objc_allocateClassPair inside a
+ * dispatch_after. Preferences resolves & caches the detail controller class
+ * from Root.plist while loading the bundle; at that moment the runtime class
+ * did not exist yet, so tapping the cell pushed NOTHING (blank page). Field
+ * evidence: "registered"/"already present" appeared, but never one
+ * "fallback specs" line -- -specifiers was never called.
+ *
+ * Fix: make it a REAL compile-time class. dyld registers it when the tweak
+ * dylib loads, before any plist parsing, so detail resolution always finds it.
+ * The class is only instantiated in the Preferences process; in other UIKit
+ * processes PSListController may be unresolved but the class is never touched.
+ * No gesture logic changed.
+ */
+@interface BXIntegratedAppListController : PSListController
+- (NSNumber *)bxFBGet:(PSSpecifier *)sp;
+- (void)bxFBSet:(id)val forSpecifier:(PSSpecifier *)sp;
+@end
+
+@implementation BXIntegratedAppListController
+
+- (NSArray *)specifiers {
+    NSMutableArray *specs = [NSMutableArray array];
+    @try {
+        BXALPrepare(self);
+        NSString *query = objc_getAssociatedObject(self, &kBXALQueryKey) ?: @"";
+        NSString *q = [query lowercaseString];
+        NSArray *ids = BXALFBReadIDs(self);
+        NSArray *apps = BXALInstalledApps();
+        PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（搜索 / 开关）"];
+        [group setProperty:@"打开=加入黑名单，关闭=移出黑名单。" forKey:@"footerText"];
+        [specs addObject:group];
+        NSUInteger shown = 0;
+        for (NSDictionary *app in apps) {
+            NSString *bid = app[@"id"];
+            NSString *name = app[@"name"];
+            if (q.length > 0 &&
+                ![[name lowercaseString] containsString:q] &&
+                ![[bid lowercaseString] containsString:q]) continue;
+            BOOL on = [ids containsObject:bid];
+            NSString *label = [NSString stringWithFormat:@"%@%@  ·  %@",
+                               on ? @"\u2713 " : @"", name, bid];
+            PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
+                                                             target:self
+                                                                set:@selector(bxFBSet:forSpecifier:)
+                                                                get:@selector(bxFBGet:)
+                                                             detail:nil
+                                                               cell:PSSwitchCell
+                                                               edit:nil];
+            [row setProperty:bid forKey:@"bxBundleId"];
+            [specs addObject:row];
+            shown++;
+        }
+        BXALLog([NSString stringWithFormat:@"v70: fallback specs %@/%@ shown=%lu/%lu",
+                 BXALFBDomain(self), BXALFBKey(self), (unsigned long)shown, (unsigned long)apps.count]);
+    } @catch (NSException *e) {
+        BXALLog([NSString stringWithFormat:@"v70: fallback specs error %@", [e reason] ?: @"?"]);
     }
-    Class cls = objc_allocateClassPair(ps, "BXIntegratedAppListController", 0);
-    if (!cls) { BXALLog(@"v74: fallback allocate failed"); return; }
-    objc_registerClassPair(cls);
+    return specs;
+}
 
-    IMP specIMP = imp_implementationWithBlock(^NSArray *(id me) {
-        NSMutableArray *specs = [NSMutableArray array];
-        @try {
-            BXALPrepare(me);
-            NSString *query = objc_getAssociatedObject(me, &kBXALQueryKey) ?: @"";
-            NSString *q = [query lowercaseString];
-            NSArray *ids = BXALFBReadIDs(me);
-            NSArray *apps = BXALInstalledApps();
-            PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"已安装应用（搜索 / 开关）"];
-            [group setProperty:@"打开=加入黑名单，关闭=移出黑名单。" forKey:@"footerText"];
-            [specs addObject:group];
-            NSUInteger shown = 0;
-            for (NSDictionary *app in apps) {
-                NSString *bid = app[@"id"];
-                NSString *name = app[@"name"];
-                if (q.length > 0 &&
-                    ![[name lowercaseString] containsString:q] &&
-                    ![[bid lowercaseString] containsString:q]) continue;
-                BOOL on = [ids containsObject:bid];
-                NSString *label = [NSString stringWithFormat:@"%@%@  ·  %@",
-                                   on ? @"\u2713 " : @"", name, bid];
-                PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:label
-                                                                 target:me
-                                                                    set:@selector(bxFBSet:forSpecifier:)
-                                                                    get:@selector(bxFBGet:)
-                                                                 detail:nil
-                                                                   cell:PSSwitchCell
-                                                                   edit:nil];
-                [row setProperty:bid forKey:@"bxBundleId"];
-                [specs addObject:row];
-                shown++;
-            }
-            @try { [me performSelector:@selector(setSpecifiers:) withObject:specs]; }
-            @catch (NSException *e) { /* ignore */ }
-            BXALLog([NSString stringWithFormat:@"v70: fallback specs %@/%@ shown=%lu/%lu",
-                     BXALFBDomain(me), BXALFBKey(me), (unsigned long)shown, (unsigned long)apps.count]);
-        } @catch (NSException *e) {
-            BXALLog([NSString stringWithFormat:@"v70: fallback specs error %@", [e reason] ?: @"?"]);
-        }
-        return specs;
-    });
-    class_addMethod(cls, @selector(specifiers), specIMP, "@@:");
+- (NSNumber *)bxFBGet:(PSSpecifier *)sp {
+    NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+    return @([BXALFBReadIDs(self) containsObject:bid]);
+}
 
-    IMP getIMP = imp_implementationWithBlock(^NSNumber *(id me, PSSpecifier *sp) {
-        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
-        return @([BXALFBReadIDs(me) containsObject:bid]);
-    });
-    class_addMethod(cls, sel_registerName("bxFBGet:"), getIMP, "@@:@");
+- (void)bxFBSet:(id)val forSpecifier:(PSSpecifier *)sp {
+    NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
+    if (bid.length == 0) return;
+    NSMutableArray *ids = BXALFBReadIDs(self);
+    if ([val boolValue]) {
+        if (![ids containsObject:bid]) [ids addObject:bid];
+    } else {
+        [ids removeObject:bid];
+    }
+    BXALFBWriteIDs(self, [ids sortedArrayUsingSelector:@selector(compare:)]);
+    @try { [self performSelector:@selector(reloadSpecifiers)]; }
+    @catch (NSException *e) { /* ignore */ }
+}
 
-    IMP setIMP = imp_implementationWithBlock(^void(id me, NSNumber *val, PSSpecifier *sp) {
-        NSString *bid = [sp propertyForKey:@"bxBundleId"] ?: @"";
-        if (bid.length == 0) return;
-        NSMutableArray *ids = BXALFBReadIDs(me);
-        if ([val boolValue]) {
-            if (![ids containsObject:bid]) [ids addObject:bid];
-        } else {
-            [ids removeObject:bid];
-        }
-        BXALFBWriteIDs(me, [ids sortedArrayUsingSelector:@selector(compare:)]);
-        @try { [me performSelector:@selector(reloadSpecifiers)]; }
-        @catch (NSException *e) { /* ignore */ }
-    });
-    class_addMethod(cls, sel_registerName("bxFBSet:forSpecifier:"), setIMP, "v@:@@");
+@end
 
-    BXALLog(@"v74: BXIntegratedAppListController registered (isolated from AltList)");
+void BXALEnsureATLClass(void) {
+    BXALForceLoadAltList();
+    Class cls = objc_getClass("BXIntegratedAppListController");
+    BXALLog(cls ? @"v74: BXIntegratedAppListController registered (compile-time, isolated)"
+                : @"v74: BXIntegratedAppListController missing");
 }
