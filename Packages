@@ -37,6 +37,47 @@ Name: HotspotPro (简体中文)
 Author: DangKhoa (汉化: King)
 icon: https://huayuarc.github.io/icon/HotspotPro.jpg
 
+Package: byg.iosios.net.smartbatteryios15
+Architecture: iphoneos-arm64
+Version: 1.6
+Maintainer: 搬运工
+Depends: ws.hbang.common
+Conflicts: com.idevicelover.smartbattery2
+Filename: debs/SmartBattery_1.6-zh_iphoneos-arm64.deb
+Size: 885448
+MD5sum: 9cd779ac13bcc8a7ffccd9767b210380
+SHA1: 403cf37dabcc0c476b834f3fd4d0fd1e4971cbdc
+SHA256: 412f1229a9664784d6d9363b4c65732419da269404322e6ec6f1d94a15c41bce
+SHA512: 29faeb6cf2d7af4bfc9fb3d947defcd6597321041af90c52516bca4b1db312c06f0c203b2a38e440575e749c55f58bf448fd293869ab76d067acb953ea624902
+Section: King
+Description: An awesome MobileSubstrate tweak!省电插件，现破解使用，各项省电优化，锁屏低电量，WiFi功耗等等，喜欢省电的小伙伴们有福气啦，搬运工源搬你所想！
+Name: SmartBattery省电插件-Rootless
+Author: EliasSfeir, King
+Sponsor: 搬运工
+Icon: https://chinesebuilding.club/pic/cydia.png
+
+Package: com.netskao.batterycycletime
+Architecture: iphoneos-arm64e
+Version: 0.2.4
+Maintainer: Huayuarc, King
+Installed-Size: 436
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Filename: debs/com.netskao.batterycycletime_0.2.4_iphoneos-arm64e_1.deb
+Size: 49316
+MD5sum: 13c5efe210720a59075a2a39d730a618
+SHA1: 080815bfe4bcbbde917d3842b6716fd69edd50cf
+SHA256: 8b2e486712376bde9ee680261b83cc4aace138fbd9bafa5e9808e6b6c8bd3268
+SHA512: 857e573838682088bbb7919b8698258e113947fabe0e440eeee7545e76a49a998274ccbba42e37b02495316430318b4b1b882de1b3f462f0ad2f0f64b75eed69
+Section: King
+Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
+ 插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
+ 亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
+ 插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
+ 状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
+Name: 电池周期
+Author: Ntonia, King
+Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
+
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
 Version: 2.5.1-18
@@ -360,28 +401,6 @@ Name: Hammer It
 Author: lclrc(SquidForce)
 Icon: file:///var/jb/Library/PreferenceBundles/HammerItPrefs.bundle/HammerIt@3x.png
 
-Package: com.netskao.batterycycletime
-Architecture: iphoneos-arm64e
-Version: 0.2.4
-Maintainer: Huayuarc, King
-Installed-Size: 436
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
-Filename: debs/com.netskao.batterycycletime_0.2.4_iphoneos-arm64e_1.deb
-Size: 49316
-MD5sum: 13c5efe210720a59075a2a39d730a618
-SHA1: 080815bfe4bcbbde917d3842b6716fd69edd50cf
-SHA256: 8b2e486712376bde9ee680261b83cc4aace138fbd9bafa5e9808e6b6c8bd3268
-SHA512: 857e573838682088bbb7919b8698258e113947fabe0e440eeee7545e76a49a998274ccbba42e37b02495316430318b4b1b882de1b3f462f0ad2f0f64b75eed69
-Section: Tweaks
-Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开始计时，不再要求首次充满至 100%。
- 插上充电器即冻结本轮并保留数值，拔掉充电器后重新开始计时。
- 亮屏与熄屏分开累计；每 5 秒采样屏幕亮灭，设置页每秒刷新并按最近采样外推。
- 插件停机超过 10 分钟的空档不补，单次最多补 1 小时。
- 状态文件缺失/损坏自动初始化，运行期被删会自动重建，保留完整日志与手动重置。
-Name: 电池周期
-Author: Ntonia, King
-Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
-
 Package: com.opa334.ccsupport
 Architecture: iphoneos-arm64e
 Version: 1.3.13-2-15+debug
@@ -581,25 +600,6 @@ Author: zhuifeng
 Icon: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn/icon.png
 SileoDepiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.json
 Depiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.html
-
-Package: byg.iosios.net.smartbatteryios15
-Architecture: iphoneos-arm64
-Version: 1.6
-Maintainer: 搬运工
-Depends: ws.hbang.common
-Conflicts: com.idevicelover.smartbattery2
-Filename: debs/SmartBattery_1.6-zh_iphoneos-arm64.deb
-Size: 885448
-MD5sum: 9cd779ac13bcc8a7ffccd9767b210380
-SHA1: 403cf37dabcc0c476b834f3fd4d0fd1e4971cbdc
-SHA256: 412f1229a9664784d6d9363b4c65732419da269404322e6ec6f1d94a15c41bce
-SHA512: 29faeb6cf2d7af4bfc9fb3d947defcd6597321041af90c52516bca4b1db312c06f0c203b2a38e440575e749c55f58bf448fd293869ab76d067acb953ea624902
-Section: 插件
-Description: An awesome MobileSubstrate tweak!省电插件，现破解使用，各项省电优化，锁屏低电量，WiFi功耗等等，喜欢省电的小伙伴们有福气啦，搬运工源搬你所想！
-Name: SmartBattery省电插件-Rootless
-Author: EliasSfeir, King
-Sponsor: 搬运工
-Icon: https://chinesebuilding.club/pic/cydia.png
 
 Package: byg.iosios.net.events
 Architecture: iphoneos-arm64
