@@ -4,11 +4,13 @@
       "name": "King",
       "orig": "",
       "pkgs": [
-        "com.king.globalback",
         "com.chargelimiter.mod",
         "com.dangkhoa.hotspotpro",
+        "org.coolstar.sileo",
+        "com.king.globalback",
         "com.netskao.batterycycleembedded",
-        "org.coolstar.sileo"
+        "com.netskao.batterycycletime",
+        "byg.iosios.net.smartbatteryios15"
       ]
     },
     {
