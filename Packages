@@ -307,21 +307,21 @@ Icon: https://axs66.github.io/pro/icon/ips.png
 
 Package: com.be-huge.insulation
 Architecture: iphoneos-arm64e
-Version: 0.1.38.1
-Maintainer: doimty
+Version: 0.1.38.2
+Maintainer: King
 Installed-Size: 780
-Depends: firmware (>= 15.0)
-Filename: debs/com.be-huge.insulation_0.1.38.1_iphoneos-arm64e.deb
-Size: 57096
-MD5sum: 3a7e3d94795ffd6e82e88a56ca5a729a
-SHA1: 031eb53a22da073dfb5ce32e9d536a47a73ac909
-SHA256: b3bb8dc73e926d0ee785002f05b84cc92baf9be07a1e92c25cf56a44a95ea8c9
-SHA512: fb49e12f9acc4941537d48043a24bae7f9804e1f0dbb3ec52745c9c46ce9e96d3a1cf6122db9a8445d41f238cdcac396fbd998017345123c9931e6f6b1af219c
+Depends: ellekit
+Recommends: preferenceloader
+Filename: debs/com.be-huge.insulation_0.1.38.2_iphoneos-arm64e-注释规范版_2.deb
+Size: 58092
+MD5sum: 79529029d30e11918277018adda34133
+SHA1: 98085db73279158b9a751f2978a0c1a759b43ed7
+SHA256: 2827482953743087664d39fc0cd252962ca7091f07954aeb26eba38133114181
+SHA512: ac1ced3c877425c3ec21a93455b0a01d504938d62f11d239921fd6027f35be8b79b63aca6a0a75e460a441cad48a8b404017f5f8bd6871240c9a4162a6b02684
 Section: Tweaks
-Description: 解除温控，一切从简即可。支持命令行切换模式：ins off（原生温控）/ ins low（低功耗）/ ins max（全性能）/ ins status（查看当前模式）
-Name: insulation
-Author: be-huge & doimty
-icon: https://huayuarc.github.io/icon/Insulation.png
+Description: 增加注释版本
+Name: insulation 添加注释隐根版
+Author: be-huge & doimty, King
 
 Package: com.dvntm.cc18s
 Architecture: iphoneos-arm64e
