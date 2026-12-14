@@ -38,5 +38,9 @@
   "com.chargelimiter.mod_1.17.5_ios15.deb": {
     "name": "",
     "desc": "优化了一些细节"
+  },
+  "com.be-huge.insulation_0.1.38.2_iphoneos-arm64e-注释规范版_2.deb": {
+    "name": "",
+    "desc": "增加注释版本"
   }
 }
