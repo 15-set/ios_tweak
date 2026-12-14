@@ -42,5 +42,9 @@
   "com.be-huge.insulation_0.1.38.2_iphoneos-arm64e-注释规范版_2.deb": {
     "name": "",
     "desc": "增加注释版本"
+  },
+  "PanCake-2.3.1-默认屏蔽非系统App.deb": {
+    "name": "",
+    "desc": "默认屏蔽第三方 app"
   }
 }
