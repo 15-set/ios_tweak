@@ -34,5 +34,9 @@
   "insulation_0.1.49_iphoneos-arm64.deb": {
     "name": "",
     "desc": "解除温控。CPU模式可选原生温控/模拟低电/ 防止降频;充电组开关选择充电时是否让位苹果原生温控(默认开)。"
+  },
+  "com.chargelimiter.mod_1.17.5_ios15.deb": {
+    "name": "",
+    "desc": "优化了一些细节"
   }
 }
