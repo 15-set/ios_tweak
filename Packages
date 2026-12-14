@@ -123,6 +123,28 @@ Author: Huayuarc
 Icon: https://raw.githubusercontent.com/qq391160/cputhermal-assets/main/IMG_1132.png
 Sileodepiction: https://huayuarc.github.io/sileodepiction/CPUthermal/js.json
 
+Package: com.anthopak.pancake-rootless
+Architecture: iphoneos-arm64e
+Version: 2.3.1
+Maintainer: AnthoPak <anthopakdev@gmail.com>
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: firmware (>=11.0), mobilesubstrate, ws.hbang.common (>= 1.14), com.opa334.altlist, firmware (>= 11.0)
+Filename: debs/PanCake-2.3.1-默认屏蔽非系统App.deb
+Size: 116892
+MD5sum: b2fb906ffc1176ad1643115bd07df1cf
+SHA1: 0c12488d591b4c9c701140b31c64d260f217896f
+SHA256: 9798efb53c8da2a7bbba22751b240d08fbd645f9f138ee2f1ac354a7f8df321d
+SHA512: 7cdcfb7502a6a931c6b221e61d5284743d3f46ce83d7a4e9d58e24535857eccbf5ea2fb10f16678b73f8f03672fe9f827da25e32d5a97236afc3a9c719ee8ab5
+Homepage: https://repo.anthopak.dev
+Section: Tweaks
+Description: 默认屏蔽第三方 app
+Name: PanCake (简体中文版)
+Depiction: https://repo.anthopak.dev/depiction/web/com.anthopak.pancake-rootless.php
+SileoDepiction: https://repo.anthopak.dev/depiction/native/com.anthopak.pancake-rootless.json
+ModernDepiction: https://repo.anthopak.dev/depiction/native/com.anthopak.pancake-rootless.json
+Icon: https://repo.anthopak.dev/assets/com.anthopak.pancake-rootless/icon.png
+Author: AnthoPak <anthopakdev@gmail.com>
+
 Package: cn.llld.biaoji
 Architecture: iphoneos-arm64e
 Version: 2.0-1+debug
