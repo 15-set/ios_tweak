@@ -1,20 +1,3 @@
-Package: com.chargelimiter.mod
-Architecture: iphoneos-arm64
-Version: 1.17.3
-Maintainer: bswbw
-Installed-Size: 1293
-Depends: firmware (>= 15.0)
-Filename: debs/ChargeLimiter_1.17.3_iphoneos-arm64_targettemp3.deb
-Size: 198528
-MD5sum: 3b3bdad5ba9426f2cc74fac10673d354
-SHA1: 574254143aaa6908e10e8d76a4e59c0a5bb71471
-SHA256: 9bb74825b5f5975e80c04a7c51b70b6aeb0ad6d3e534c21933ecfbba0de59407
-SHA512: 075e86eb79c59d34245c0a197ad7a0aa435f76c05b4339a7a27a2be2777889d394eaf780ec6332761ee853f400cc669481b49eb44ba8cd83fca9f18a9ac9a44c
-Section: King
-Description: 充电上限/下限、电池温控、定时满充。全部在「设置」里配置，由后台守护进程执行，无桌面图标。作者 bswbw
-Name: ChargeLimiter
-Author: bswbw, King
-
 Package: com.dangkhoa.hotspotpro
 Architecture: iphoneos-arm64e
 Version: 0.7.0-cn4
@@ -55,6 +38,23 @@ Name: SmartBattery省电插件-Rootless
 Author: EliasSfeir, King
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
+
+Package: com.chargelimiter.mod
+Architecture: iphoneos-arm64
+Version: 1.17.5
+Maintainer: bswbw
+Installed-Size: 1293
+Depends: firmware (>= 15.0)
+Filename: debs/com.chargelimiter.mod_1.17.5_ios15.deb
+Size: 198828
+MD5sum: 59928eee5222a67322661e2560c31034
+SHA1: b447e58fa45326ff87ad8ecb6220f9ed4d232630
+SHA256: d8a24f834222ac1da16f4d7fb7694702570946f38a2213cf9dcab31a3c9a1e99
+SHA512: 26ba7b58ac4d010c03b01d703f1d605db27c12ec995811606ad8e2d8d62d31afe141186711be8b543a8e619b8ab2b7816f35ffb5365a924d40ebc55d634b1423
+Section: King
+Description: 优化了一些细节
+Name: ChargeLimiter
+Author: bswbw, King
 
 Package: com.netskao.batterycycletime
 Architecture: iphoneos-arm64e
@@ -123,21 +123,19 @@ Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-
 
 Package: com.netskao.batterycycleembedded
 Architecture: iphoneos-arm64e
-Version: 0.6.0
+Version: 0.6.1
 Maintainer: Huayuarc, King
 Installed-Size: 240
 Pre-Depends: rootless-compat (>= 0.9)
 Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v29.deb
-Size: 30590
-MD5sum: 3c295349decc7d96ccac38520dedcb63
-SHA1: ff0a8fe387608636c83b29a4b8d545139dbdfd6e
-SHA256: dcaf6fc9b5231ec106cf5cb7195835b33ef9567173c259827ac184888d944b2d
-SHA512: 18af48beaf9739538ab83779fbb3d9c234395a19a087fd6d50719dc71f07bd4ab88038c914817acac0296e44e60c27cc7d046b065641e0807dede8d09cb03048
+Filename: debs/手机亮屏-v30.deb
+Size: 30606
+MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
+SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
+SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
+SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
 Section: King
-Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
- 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
- SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
+Description: 进行了一些细节上的优化
 Name: 手机亮屏
 Author: Ntonia, King
 
