@@ -121,24 +121,6 @@ Name: 全局返回
 Author: King
 Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
 
-Package: com.netskao.batterycycleembedded
-Architecture: iphoneos-arm64e
-Version: 0.6.1
-Maintainer: Huayuarc, King
-Installed-Size: 240
-Pre-Depends: rootless-compat (>= 0.9)
-Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v30.deb
-Size: 30606
-MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
-SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
-SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
-SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
-Section: King
-Description: 进行了一些细节上的优化
-Name: 手机亮屏
-Author: Ntonia, King
-
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
 Version: 1.6.2-286

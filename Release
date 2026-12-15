@@ -9,8 +9,8 @@ Description: 15
 Support: https://15-set.github.io/ios_tweak/
 Icon: https://15-set.github.io/ios_tweak/CydiaIcon.png
 MD5Sum:
- b0b4d59f149cf4a8825cb21699ffb959  48724 Packages
- 30a80a8d11e0a8c3d650e5fc96632101  20572 Packages.gz
+ bc3cb696eb9247cde0a86a9b84d1db60  48059 Packages
+ 1736b6e280d085602d7ed2a007ab8d62  20324 Packages.gz
 SHA256:
- c7eb09e50a5bc552e0ab73f4a634eab4e48b44b752178cb58e8d1dccc1aca365  48724 Packages
- b54db87889c59762ba547916922082d3e7f1e9a26ebe33b7c00f95e26fe36ab4  20572 Packages.gz
+ 79e2caafa56d6dd5ab29fcd259239737286e70230d2686bb957b86b61ff47eac  48059 Packages
+ 118cf8499baa9f5db19eafd2f7aa69ef76fb6e03ca9bb8b02d16a403e1ed566f  20324 Packages.gz
