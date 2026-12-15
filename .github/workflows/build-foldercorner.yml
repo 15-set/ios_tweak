@@ -98,8 +98,12 @@ jobs:
           for s in "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" "ForceCustomCornerRadius" "FolderCornerRootListController" "com.spark.snowboardprefs/reload"; do
             grep -q "$s" "$RUNNER_TEMP/FolderCornerPrefs" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
-          # Root.plist / 图标 / PL entry 由本地组包脚本精确放入，CI 只校验二进制本体。
-          echo "校验通过（bundle 二进制）"
+          # 空白修复校验：新二进制必须没有旧的错误 ivar _fcSpecifiers，且必须有 KVC 键 _specifiers
+          if grep -q "_fcSpecifiers" "$RUNNER_TEMP/FolderCornerPrefs"; then
+            echo "FATAL: 仍是旧二进制（含 _fcSpecifiers），继承链未修复"; exit 1
+          fi
+          grep -q "_specifiers" "$RUNNER_TEMP/FolderCornerPrefs" || { echo "FATAL: 缺 KVC _specifiers（修复未编进）"; exit 1; }
+          echo "校验通过（bundle 二进制，继承链已修复）"
 
       - name: 上传产物到构建分支
         if: github.event_name == 'push'
