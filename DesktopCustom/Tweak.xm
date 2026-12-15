@@ -45,6 +45,14 @@ typedef struct {
 #define DC_LOG      @"/var/mobile/Library/Logs/DesktopCustom.log"
 #define DC_LOG_JB   @"/var/jb/var/mobile/Library/Logs/DesktopCustom.log"
 
+// 前向声明 SpringBoard 私有方法（Theos SDK 无 SpringBoard 头文件）。
+// 用 NSObject category 让编译器认识 selector，纯声明不改任何实现类。
+@interface NSObject (DCExt)
++ (id)sharedInstance;
+- (id)iconManager;
+- (void)layoutIconListsWithAnimationType:(NSInteger)type forceRelayout:(BOOL)force;
+@end
+
 // ---- 偏好（事件驱动读入）----
 static BOOL     dcEnabled      = YES;   // 总开关
 static BOOL     dcSizeOn       = NO;    // 图标大小
@@ -171,9 +179,9 @@ static BOOL dcGetNative(id cfg, SBIconImageInfo *out) {
 
 // ---- 强制立即重绘图标（面板改值收到通知时调用）----
 static void dcRefreshIcons(void) {
-    Class icCls = objc_getClass("SBIconController");
+    id icCls = objc_getClass("SBIconController");
     if (!icCls) return;
-    id ctrl = [icCls sharedInstance];
+    id ctrl = [(id)icCls respondsToSelector:@selector(sharedInstance)] ? [(id)icCls sharedInstance] : nil;
     if (!ctrl) return;
     id mgr = [ctrl respondsToSelector:@selector(iconManager)] ? [ctrl iconManager] : nil;
     if (!mgr) return;
@@ -212,8 +220,8 @@ static void dcApplyFolderCorner(id obj) {
 - (double)cornerRadius {
     double orig = %orig;
     if (!dcEnabled || !dcFolderFollow) return orig;
-    if (![self respondsToSelector:@selector(bounds)]) return orig;
-    CGRect b = [(UIView *)self bounds];
+    if (![(id)self respondsToSelector:@selector(bounds)]) return orig;
+    CGRect b = [(id)self bounds];
     CGFloat side = MIN(b.size.width, b.size.height);
     if (side <= 0) return orig;
     CGFloat baseRatio = dcCornerOn ? (dcCorner / 13.3) : 1.0;
