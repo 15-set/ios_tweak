@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>entry</key>
+	<dict>
+		<key>cell</key><string>PSLinkCell</string>
+		<key>label</key><string>桌面自定义</string>
+		<key>icon</key><string>icon.png</string>
+		<key>bundle</key><string>DesktopCustomPrefs</string>
+		<key>detail</key><string>DesktopCustomRootListController</string>
+		<key>isController</key><true/>
+	</dict>
+</dict>
+</plist>
