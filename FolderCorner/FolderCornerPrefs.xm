@@ -14,9 +14,13 @@
 //   CustomCornerRadiusEnabled   : bool   自定义圆角总开关（本面板确保 YES）
 //   ForceCustomCornerRadius     : bool   强制覆盖系统默认圆角（本面板确保 YES）
 
-#import <Preferences/PSListController.h>
-#import <Preferences/PSSpecifier.h>
+#import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+
+// Theos SDK 无 Preferences.framework 头文件：前向声明所需类，运行时由设置进程解析。
+@interface PSListController : UITableViewController
+- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+@end
 
 #define SB_DOMAIN   @"com.spark.snowboardprefs"
 #define SB_KEY_R    @"CustomCornerRadius"
@@ -26,13 +30,15 @@
 @interface FolderCornerRootListController : PSListController
 @end
 
-@implementation FolderCornerRootListController
+@implementation FolderCornerRootListController {
+    NSArray *_fcSpecifiers;  // 自有 ivar，不依赖 PSListController 私有 ivar 布局
+}
 
 - (NSArray *)specifiers {
-    if (!_specifiers) {
-        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!_fcSpecifiers) {
+        _fcSpecifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
-    return _specifiers;
+    return _fcSpecifiers;
 }
 
 // 面板一出现就确保 SnowBoard 的自定义圆角三个开关打开，
