@@ -63,7 +63,11 @@ jobs:
         run: |
           set -o pipefail
           export PATH="$HOME/theos/bin:$PATH"
-          unset THEOS_PACKAGE_SCHEME
+          # RootHide 是 rootless：必须用 rootless scheme，dylib 的 LC_ID_DYLIB 与
+          # Substrate 依赖才会是 @loader_path/.jbroot/...（设备上可加载的正确形式）。
+          # 若用 rootful（unset），dylib 会链到 /Library/Frameworks/CydiaSubstrate...
+          # 在 rootless 系统里找不到 -> 加载失败 -> 全部 hook 不生效（桌面零变化）。
+          export THEOS_PACKAGE_SCHEME=rootless
           set +e
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
           rc=${PIPESTATUS[0]}
@@ -79,7 +83,7 @@ jobs:
           set -e
           export PATH="$HOME/theos/bin:$PATH"
           LIPO=$(xcrun -f lipo)
-          unset THEOS_PACKAGE_SCHEME
+          export THEOS_PACKAGE_SCHEME=rootless
           rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
           deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
@@ -92,30 +96,12 @@ jobs:
           TW=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustom.dylib' | head -1)
           test -n "$TW" || { echo "FATAL: 缺 DesktopCustom.dylib"; exit 1; }
           cp "$TW" "$RUNNER_TEMP/DesktopCustom.dylib"
-
-          # 【致命修复】Theos 默认把 tweak 链到 rootful 老路径
-          #   /Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
-          # RootHide 是 rootless，系统里没有这个路径 -> dyld 加载 dylib 失败 -> 全部 hook 不生效
-          # （现象：设置页能写，桌面零变化）。改成设备上已验证可工作的 rootless 路径：
-          #   @loader_path/.jbroot/usr/lib/libsubstrate.dylib
-          SOLD="/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"
-          SNEW="@loader_path/.jbroot/usr/lib/libsubstrate.dylib"
-          IDOLD="/Library/MobileSubstrate/DynamicLibraries/DesktopCustom.dylib"
-          IDNEW="@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/DesktopCustom.dylib"
-          rm -rf "$RUNNER_TEMP/thin" && mkdir -p "$RUNNER_TEMP/thin"
-          xcrun lipo "$TW" -thin arm64  -output "$RUNNER_TEMP/thin/arm64.dylib"
-          xcrun lipo "$TW" -thin arm64e -output "$RUNNER_TEMP/thin/arm64e.dylib"
-          for a in arm64 arm64e; do
-            xcrun install_name_tool -change "$SOLD" "$SNEW" "$RUNNER_TEMP/thin/$a.dylib" \
-              || { echo "::error::install_name_tool substrate 失败 $a"; exit 1; }
-            xcrun install_name_tool -id "$IDNEW" "$RUNNER_TEMP/thin/$a.dylib" \
-              || { echo "::error::install_name_tool id 失败 $a"; exit 1; }
-            ldid -S "$RUNNER_TEMP/thin/$a.dylib"
-          done
-          xcrun lipo -create -output "$RUNNER_TEMP/DesktopCustom.dylib" \
-            "$RUNNER_TEMP/thin/arm64.dylib" "$RUNNER_TEMP/thin/arm64e.dylib"
-          echo "=== patch 后的 substrate 依赖 ==="
-          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -i substrate || true
+          echo "=== dylib 加载路径（必须为 @loader_path/.jbroot/...）==="
+          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'DesktopCustom.dylib|substrate' || true
+          # 铁律：rootless 加载路径实证，防止 rootful 绝对路径导致加载失败
+          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" \
+            | grep -q '@loader_path/.jbroot/usr/lib/libsubstrate.dylib' \
+            || { echo "::error::dylib 未使用 rootless Substrate 路径"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib"
 
           B=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustomPrefs' | head -1)
@@ -169,4 +155,3 @@ jobs:
             DesktopCustom/packages/*.deb
             DesktopCustom/.theos/obj/debug/DesktopCustom.dylib
           if-no-files-found: ignore
-# retrigger: rootless load-path fix
