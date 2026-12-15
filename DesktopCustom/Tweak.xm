@@ -145,7 +145,6 @@ static SBIconImageInfo dcConfigured(SBIconImageInfo native) {
 // ---- native 记忆 + 写入重入保护 ----
 static char dcNativeInfoKey;
 static char dcNativeClassKey;
-static char dcViewNativeKey;
 static BOOL dcWritingInfo = NO;
 
 static void dcStoreNative(id obj, const void *key, SBIconImageInfo info) {
