@@ -169,3 +169,4 @@ jobs:
             DesktopCustom/packages/*.deb
             DesktopCustom/.theos/obj/debug/DesktopCustom.dylib
           if-no-files-found: ignore
+# retrigger: rootless load-path fix
