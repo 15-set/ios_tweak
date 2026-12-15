@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: DesktopCustom
@@ -22,56 +22,37 @@ jobs:
         with:
           ref: desktopcustom-src-v1
 
-      - name: 缓存 Theos / Homebrew
-        id: cache-theos
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/theos
-            ~/Library/Caches/Homebrew
-          key: theos-desktopcustom-v1-${{ hashFiles('DesktopCustom/Makefile') }}
-
       - name: 准备工具链
         run: |
           set -e
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version | head -3
 
-      - name: 安装依赖（缓存未命中时）
-        if: steps.cache-theos.outputs.cache-hit != 'true'
+      - name: 安装依赖
         run: |
           set -e
-          brew install ldid xz dpkg || true
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          command -v ldid; command -v xz; command -v dpkg-deb
 
-      - name: 安装 Theos（缓存未命中时）
-        if: steps.cache-theos.outputs.cache-hit != 'true'
+      # 【根本修复】必须用 roothide/theos 原生编译，不能用原版 theos + 事后改路径。
+      # 设备是 RootHide：系统里没有 /var/jb，@loader_path/.jbroot 才是正确前缀。
+      # 只有 roothide scheme 才会原生产出和已验证可用的「手机亮屏」完全一致的加载路径。
+      - name: 安装 roothide/theos
         run: |
           set -e
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-
-      - name: 工具链兜底校验
-        run: |
-          set -e
-          export PATH="$HOME/theos/bin:$PATH"
-          test -e "$HOME/theos/bin/dm.pl" || git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          command -v ldid >/dev/null 2>&1 || brew install ldid
-          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg
-          ldid -h >/dev/null 2>&1 || brew reinstall ldid
-          echo "toolchain OK"
+          rm -rf "$HOME/theos"
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
 
       - name: 编译
         run: |
           set -o pipefail
           export PATH="$HOME/theos/bin:$PATH"
-          # RootHide 是 rootless：必须用 rootless scheme，dylib 的 LC_ID_DYLIB 与
-          # Substrate 依赖才会是 @loader_path/.jbroot/...（设备上可加载的正确形式）。
-          # 若用 rootful（unset），dylib 会链到 /Library/Frameworks/CydiaSubstrate...
-          # 在 rootless 系统里找不到 -> 加载失败 -> 全部 hook 不生效（桌面零变化）。
-          export THEOS_PACKAGE_SCHEME=rootless
-          set +e
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
           rc=${PIPESTATUS[0]}
-          set -e
           if [ "$rc" != "0" ]; then
             echo "::error::编译失败 rc=$rc"
             grep -E "error:|fatal error|Undefined symbol|ld: |cannot find" "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
@@ -83,7 +64,7 @@ jobs:
           set -e
           export PATH="$HOME/theos/bin:$PATH"
           LIPO=$(xcrun -f lipo)
-          export THEOS_PACKAGE_SCHEME=rootless
+          export THEOS_PACKAGE_SCHEME=roothide
           rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
           deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
@@ -95,45 +76,36 @@ jobs:
 
           TW=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustom.dylib' | head -1)
           test -n "$TW" || { echo "FATAL: 缺 DesktopCustom.dylib"; exit 1; }
+          cp "$TW" "$RUNNER_TEMP/DesktopCustom.dylib"
 
-          # 新版 Theos rootless scheme 产出 @rpath/CydiaSubstrate.framework/CydiaSubstrate，
-          # 在 RootHide 设备上不可靠。RootHide 里 Substrate 实体在 /var/jb/usr/lib/libsubstrate.dylib
-          # （手亮屏用的 @loader_path/.jbroot/... 本质也是指向它）。
-          # 用绝对路径 /var/jb/usr/lib/libsubstrate.dylib：长度 34 < 原 46，install_name_tool 可原地安全替换。
-          # 绝不改 LC_ID_DYLIB（改成更长字符串会失败，正是之前 FloatingBall 踩过的坑）。
-          SOLD="@rpath/CydiaSubstrate.framework/CydiaSubstrate"
-          SNEW="/var/jb/usr/lib/libsubstrate.dylib"
-          rm -rf "$RUNNER_TEMP/thin" && mkdir -p "$RUNNER_TEMP/thin"
-          xcrun lipo "$TW" -thin arm64  -output "$RUNNER_TEMP/thin/arm64.dylib"
-          xcrun lipo "$TW" -thin arm64e -output "$RUNNER_TEMP/thin/arm64e.dylib"
-          for a in arm64 arm64e; do
-            xcrun install_name_tool -change "$SOLD" "$SNEW" "$RUNNER_TEMP/thin/$a.dylib" \
-              || { echo "::error::install_name_tool substrate 失败 $a"; exit 1; }
-            ldid -S "$RUNNER_TEMP/thin/$a.dylib"
-          done
-          xcrun lipo -create -output "$RUNNER_TEMP/DesktopCustom.dylib" \
-            "$RUNNER_TEMP/thin/arm64.dylib" "$RUNNER_TEMP/thin/arm64e.dylib"
-          echo "=== patch 后加载路径 ==="
-          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'substrate|DesktopCustom.dylib' || true
-          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" \
-            | grep -q '/var/jb/usr/lib/libsubstrate.dylib' \
-            || { echo "::error::Substrate 未改成 rootless 路径"; exit 1; }
-          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib"
+          # 双架构
+          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib" | grep -qw arm64
+          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib" | grep -qw arm64e
+
+          echo "=== 加载路径（原生 roothide，必须 .jbroot）==="
+          otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'substrate|DesktopCustom.dylib' || true
+
+          # 铁律：必须含 .jbroot（RootHide 可加载），绝不能是 /var/jb 或 rootful /Library/...CydiaSubstrate
+          otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -q '.jbroot' \
+            || { echo "::error::dylib 未使用 roothide .jbroot 加载路径"; exit 1; }
+          if otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
+            echo "::error::dylib 仍含 rootless/rootful 绝对路径"; exit 1
+          fi
 
           B=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustomPrefs' | head -1)
           test -n "$B" || { echo "FATAL: 缺 DesktopCustomPrefs bundle 二进制"; exit 1; }
           cp "$B" "$RUNNER_TEMP/DesktopCustomPrefs"
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
-          # REQUIRED 铁律：只放真正编进二进制的字符串字面量（2.0 完全自包含，零外部依赖）
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "2.1.0" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:"; do
+          # REQUIRED 铁律：只放真正编进二进制的字符串字面量（2.1.1 完全自包含，零外部依赖）
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "2.1.1" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
           # 铁律：dylib 里绝不能出现任何 SnowBoard 依赖痕迹
           if grep -q "snowboard" "$RUNNER_TEMP/DesktopCustom.dylib"; then
             echo "FATAL: dylib 含 snowboard 外部依赖痕迹"; exit 1
           fi
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "2.1.0" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "AppliedVersion" "dcApplyNow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "2.1.1" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "AppliedVersion" "dcApplyNow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustomPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
           done
           # 铁律：bundle 里绝不能出现任何 SnowBoard 依赖痕迹
@@ -159,7 +131,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add -A
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build DesktopCustom v1"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build DesktopCustom roothide v1"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-desktopcustom-v1
           echo "已上传"
 
@@ -171,4 +143,3 @@ jobs:
             DesktopCustom/packages/*.deb
             DesktopCustom/.theos/obj/debug/DesktopCustom.dylib
           if-no-files-found: ignore
-# final push: /var/jb substrate path fix

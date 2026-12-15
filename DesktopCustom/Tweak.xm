@@ -1,6 +1,6 @@
-// DesktopCustom 2.1.0 —— 完全自包含的桌面图标大小 / 圆角 / 文件夹动画圆角跟随 tweak
+// DesktopCustom 2.1.1 —— 完全自包含的桌面图标大小 / 圆角 / 文件夹动画圆角跟随 tweak
 //
-// 【2.1.0 关键修复】
+// 【2.1.1 关键修复】
 //  1) 2.0 定义了自己的 %ctor 却没有调用 %init; —— Logos hook 根本没有安装，
 //     所以设置页写得进偏好，但 SpringBoard 侧一个 hook 都不生效（桌面零变化）。
 //  2) iOS 15 真正决定图标图片尺寸/圆角的不是单一的 iconImageInfo，而是
@@ -118,7 +118,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.1.0 prefs reloaded");
+    dcLog("DesktopCustom 2.1.1 prefs reloaded");
 }
 
 static BOOL dcWantChange(void) {
@@ -455,7 +455,7 @@ static void dcRefreshIcons(void) {
                 if ([fv respondsToSelector:@selector(setNeedsLayout)]) [fv setNeedsLayout];
             }
         }
-        dcLog("DesktopCustom 2.1.0 refresh applied");
+        dcLog("DesktopCustom 2.1.1 refresh applied");
     }
 }
 
@@ -482,6 +482,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.1.0 ctor (hooks installed, iOS15 size-class + cache fix)");
+        dcLog("DesktopCustom 2.1.1 ctor (hooks installed, iOS15 size-class + cache fix)");
     }
 }
