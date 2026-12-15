@@ -6,8 +6,8 @@
 	<array>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>桌面自定义 · 图标大小与文件夹圆角</string>
-			<key>footerText</key><string>完全独立实现，无需任何第三方插件。图标大小通过原生 squircle 等比缩放；文件夹外框与开合动画背景圆角连续过渡，不会出现圆/方跳变。改完返回桌面查看。</string>
+			<key>label</key><string>桌面自定义 · 图标大小与圆角</string>
+			<key>footerText</key><string>完全独立实现，无需任何第三方插件。图标大小与圆角均作用于主屏幕桌面图标；文件夹外框背景与开合动画圆角连续过渡。改完返回桌面查看。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
@@ -40,19 +40,19 @@
 		</dict>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>文件夹圆角（外框与动画）</string>
-			<key>footerText</key><string>只改变文件夹外框背景与开合动画的圆角，不影响图标本身形状。拖动滑块会自动打开此开关。</string>
+			<key>label</key><string>图标圆角</string>
+			<key>footerText</key><string>桌面图标与文件夹外框背景同时变圆角，文件夹开合动画中圆角连续跟随。拖动滑块会自动打开此开关。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>启用文件夹圆角</string>
+			<key>label</key><string>启用图标圆角</string>
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>CornerEnabled</string>
 			<key>default</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSliderCell</string>
-			<key>label</key><string>外框圆弧度</string>
+			<key>label</key><string>圆弧度</string>
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>CornerRadius</string>
 			<key>min</key><real>0</real>
