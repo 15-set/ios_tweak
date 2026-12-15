@@ -1,0 +1,133 @@
+name: build-foldercorner
+
+on:
+  push:
+    branches: [foldercorner-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: FolderCorner
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 缓存 Theos / Homebrew
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/theos
+            ~/Library/Caches/Homebrew
+          key: theos-foldercorner-${{ hashFiles('FolderCorner/Makefile') }}
+
+      - name: 准备工具链（Xcode SDK / Apple clang）
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== xcode =="; xcodebuild -version | head -3
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-path
+          echo "== SDK 版本 =="; xcrun --sdk iphoneos --show-sdk-version
+
+      - name: 安装依赖（缓存未命中时）
+        if: steps.cache-theos.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          brew install ldid xz dpkg || true
+
+      - name: 安装 Theos（缓存未命中时）
+        if: steps.cache-theos.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+
+      - name: 工具链兜底校验 / 即时补装
+        run: |
+          set -e
+          export PATH="$HOME/theos/bin:$PATH"
+          test -e "$HOME/theos/bin/dm.pl" || git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          command -v ldid >/dev/null 2>&1 || brew install ldid
+          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg
+          ldid -h >/dev/null 2>&1 || brew reinstall ldid
+          echo "toolchain OK: $(command -v ldid) / $(command -v dpkg-deb)"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export PATH="$HOME/theos/bin:$PATH"
+          unset THEOS_PACKAGE_SCHEME
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: " "$RUNNER_TEMP/build.log" | tail -50 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包并校验
+        run: |
+          set -e
+          export PATH="$HOME/theos/bin:$PATH"
+          LIPO=$(xcrun -f lipo)
+          unset THEOS_PACKAGE_SCHEME
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
+          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
+          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
+          dpkg-deb -I "$deb"
+          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
+          DL=$(find "$RUNNER_TEMP/chk" -type f -name 'FolderCorner.dylib' | head -1)
+          test -n "$DL" || { echo "FATAL: deb 内未找到 dylib"; exit 1; }
+          cp "$DL" "$RUNNER_TEMP/FolderCorner.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/FolderCorner.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/FolderCorner.dylib" | grep -qw arm64 || { echo "FATAL: 缺 arm64"; exit 1; }
+          "$LIPO" -info "$RUNNER_TEMP/FolderCorner.dylib" | grep -qw arm64e || { echo "FATAL: 缺 arm64e"; exit 1; }
+          install_name_tool -id '@rpath/FolderCorner.dylib' "$RUNNER_TEMP/FolderCorner.dylib"
+          ldid -S "$RUNNER_TEMP/FolderCorner.dylib"
+          echo "=== otool -L ==="
+          otool -L "$RUNNER_TEMP/FolderCorner.dylib"
+          if otool -L "$RUNNER_TEMP/FolderCorner.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
+            echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
+          fi
+          for s in "com.king.foldercorner" "CornerRadius" "sb_folderBackgroundLayer" "sparkFolderBackgroundLayer" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView" "layoutSubviews" "FolderCorner BUILD v1" "kCACornerCurveContinuous"; do
+            grep -q "$s" "$RUNNER_TEMP/FolderCorner.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
+          done
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        if: github.event_name == 'push'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/FolderCorner.dylib" "$RUNNER_TEMP/art/FolderCorner.dylib"
+          deb=$(ls -t FolderCorner/packages/*.deb | head -1)
+          cp "$deb" "$RUNNER_TEMP/art/$(basename "$deb")"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add -A
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build FolderCorner"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-foldercorner
+          echo "已上传 FolderCorner"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foldercorner
+          path: |
+            ${{ runner.temp }}/FolderCorner.dylib
+            FolderCorner/packages/*.deb
+          if-no-files-found: error
