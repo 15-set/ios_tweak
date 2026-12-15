@@ -116,16 +116,33 @@
     NSString *key = [specifier propertyForKey:@"key"];
     if (key == nil) return;
     [self dcWriteKey:key value:value];
-    [self dcPostChanged];  // dylib 收到后重绘图标 / 更新文件夹圆角，无需注销
+    // 拖滑块即自动打开对应子开关，避免“滑块动了但没效果”的坑
+    if ([key isEqualToString:@"IconSize"]) {
+        [self dcWriteKey:@"IconSizeEnabled" value:@YES];
+    } else if ([key isEqualToString:@"CornerRadius"]) {
+        [self dcWriteKey:@"CornerEnabled" value:@YES];
+    }
+    [self dcPostChanged];  // dylib 收到后清缓存重绘图标 / 更新文件夹圆角
+    [self performSelector:@selector(reload) withObject:nil afterDelay:0.1];
 }
 
-// 首次进入写入默认值（只在缺失时写，不覆盖用户已设的值）
+// 立即应用按钮：强制发一次变更通知，让 dylib 重新读偏好并清缓存重绘
+- (void)dcApplyNow {
+    [self dcPostChanged];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"已应用"
+        message:@"返回桌面查看效果；若桌面仍在后台，请切换一次页面。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+// 首次进入写默认值；2.1.0 一次性迁移把两个子开关打开（滑块直接可用）
 - (void)dcEnsureDefaults {
     NSDictionary *defaults = @{
         @"Enabled":         @YES,
-        @"IconSizeEnabled": @NO,
+        @"IconSizeEnabled": @YES,
         @"IconSize":        @1.0,
-        @"CornerEnabled":   @NO,
+        @"CornerEnabled":   @YES,
         @"CornerRadius":    @13.0,
         @"FolderFollow":    @YES
     };
@@ -135,6 +152,13 @@
             [self dcWriteKey:k value:[defaults objectForKey:k]];
             wrote = YES;
         }
+    }
+    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"2.1.0"]) {
+        [self dcWriteKey:@"IconSizeEnabled" value:@YES];
+        [self dcWriteKey:@"CornerEnabled" value:@YES];
+        [self dcWriteKey:@"FolderFollow" value:@YES];
+        [self dcWriteKey:@"AppliedVersion" value:@"2.1.0"];
+        wrote = YES;
     }
     if (wrote) [self dcPostChanged];
 }
