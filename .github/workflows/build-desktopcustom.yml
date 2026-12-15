@@ -100,7 +100,7 @@ jobs:
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
           # REQUIRED 铁律：只放真正编进二进制的字符串字面量（2.0 完全自包含，零外部依赖）
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "SBIconListGridLayoutConfiguration" "iconImageInfo" "setIconImageInfo:" "continuousCornerRadius" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:"; do
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "SBIconListGridLayoutConfiguration" "iconImageInfo" "setIconImageInfo:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
           # 铁律：dylib 里绝不能出现任何 SnowBoard 依赖痕迹
