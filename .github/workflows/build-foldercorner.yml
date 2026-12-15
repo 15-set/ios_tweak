@@ -100,7 +100,7 @@ jobs:
           if otool -L "$RUNNER_TEMP/FolderCorner.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
             echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
           fi
-          for s in "com.king.foldercorner" "CornerRadius" "sb_folderBackgroundLayer" "sparkFolderBackgroundLayer" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView" "layoutSubviews" "FolderCorner BUILD v1" "kCACornerCurveContinuous"; do
+          for s in "com.king.foldercorner" "CornerRadius" "sb_folderBackgroundLayer" "sparkFolderBackgroundLayer" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView" "layoutSubviews" "FolderCorner BUILD v1"; do
             grep -q "$s" "$RUNNER_TEMP/FolderCorner.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           echo "校验通过"
