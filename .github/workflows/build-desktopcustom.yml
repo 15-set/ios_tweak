@@ -138,3 +138,4 @@ jobs:
             DesktopCustom/packages/*.deb
             DesktopCustom/.theos/obj/debug/DesktopCustom.dylib
           if-no-files-found: ignore
+# clean rebuild: macos-15, roothide scheme, no brew
