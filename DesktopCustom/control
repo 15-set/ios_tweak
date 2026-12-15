@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
-Name: 桌面自定义（图标大小·圆角）
-Version: 2.1.1
+Name: 桌面自定义（图标大小·文件夹圆角）
+Version: 2.2.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -9,10 +9,10 @@ Depends: mobilesubstrate, firmware (>= 15.0)
 Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
 Description: 完全独立、自包含的桌面美化插件，不依赖任何第三方主题引擎或插件。
- 直接 hook SpringBoard 原生方法实现：桌面图标大小可调、图标与文件夹圆角可调（连续 squircle 曲线，圆角画进图片像素）。
- 文件夹收起/展开时背景圆角按当前尺寸逐帧计算，动画连续顺滑，不会出现圆形/方形跳变或卡顿。
+ 直接 hook SpringBoard 原生方法实现：桌面图标大小等比可调；文件夹外框背景与开合动画的圆角可调（连续 squircle 曲线，圆角画在外框 layer 上，不改图标本身形状）。
+ 图标大小改变时圆角半径同步等比，保持 iOS 原生 squircle 观感；文件夹收起/展开时外框背景圆角按当前尺寸逐帧计算，动画连续顺滑，不会出现圆形/方形跳变或卡顿。
  .
- 2.1.1 改用 roothide 原生编译，修复 dylib 在 RootHide 下因加载路径错误而无法加载的问题。
+ 2.2.0 修复：①去掉改图标本身圆角（此前连文件夹内图标一起变圆）；②移除改设置时导致 SpringBoard 崩溃进安全模式的私有方法调用。
  设置页位于「设置 > 桌面自定义」。
  .
  总开关关闭时插件完全还原 SpringBoard 原生值，不残留。

@@ -1,22 +1,19 @@
-// DesktopCustom 2.1.1 —— 完全自包含的桌面图标大小 / 圆角 / 文件夹动画圆角跟随 tweak
+// DesktopCustom 2.2.0 —— 完全自包含的桌面图标大小 / 文件夹外框与动画圆角 tweak
 //
-// 【2.1.1 关键修复】
-//  1) 2.0 定义了自己的 %ctor 却没有调用 %init; —— Logos hook 根本没有安装，
-//     所以设置页写得进偏好，但 SpringBoard 侧一个 hook 都不生效（桌面零变化）。
-//  2) iOS 15 真正决定图标图片尺寸/圆角的不是单一的 iconImageInfo，而是
-//     SBIconListGridLayoutConfiguration 的 -iconImageInfoForGridSizeClass: / -setIconImageInfo:forGridSizeClass:
-//     （底层 ivar _iconGridSizeClassIconImageInfos 里按 size class 存了 6 组 SBIconImageInfo）。
-//  3) SBHIconImageCache 自己持有 iconImageInfo 并缓存生成的图片，只改配置不 purge 缓存也不会变。
-//  4) SBIconImageView 自己持有 _iconImageInfo；必须同时 hook 它的 setter/getter，并在改值时清缓存重绘。
+// 【2.2.0 关键修复 —— 针对真机反馈】
+//  1) 安全模式根因：2.1.1 的 dcRefreshIcons() 调用了签名不确定的 SpringBoard 私有方法
+//     （layoutIconListsWithAnimationType:forceRelayout: / setNeedsRelayout: / setIconsNeedLayout /
+//     layoutIconsNow / rootIconListAtIndex:）。真机日志出现 ctor + 两次 prefs reloaded，
+//     却始终没有 refresh applied —— 说明改设置后 SpringBoard 在这些调用中崩溃重启进安全模式。
+//     2.2.0 只调用签名确定的方法（清缓存 + UIView 公开 setNeedsLayout），并全程 @try/@catch。
+//  2) 圆角改错地方根因：2.1.1 把圆角写进 SBIconImageInfo.continuousCornerRadius，
+//     那改变的是【图标图片本身的 squircle 形状】，所以连文件夹里的小图标都变圆了。
+//     2.2.0 不再改图标圆角 —— 图标只按原生 squircle（大小等比时圆角同步等比）；
+//     圆角滑块只作用于【文件夹外框背景 layer】与【开合动画逐帧圆角】，正是用户要的“外面和动画”。
 //
 // 【铁律：零外部依赖】不依赖任何第三方插件/引擎；不写别家 plist、不发别家通知。
-// 全部功能由本 dylib 自己 hook SpringBoard 原生方法实现。
-//
-// 【安全】所有 hook 都是 Objective-C 方法级（MSHookMessageEx），不改任何 __TEXT 机器码 /
-// PAC / chained fixups / 签名。每个写入路径有开关保护，关闭时返回 SpringBoard 原生值。
-//
-// 【耗电】纯事件驱动：仅 ctor 与 settings.changed 通知时读偏好；无 NSTimer / CFRunLoopTimer /
-// dispatch_source 轮询。
+// 【安全】全部 Objective-C 方法级 hook（MSHookMessageEx），不改 __TEXT/PAC/chained fixups/签名。
+// 【耗电】纯事件驱动：仅 ctor 与 settings.changed 通知时读偏好；无 NSTimer/CFRunLoopTimer/dispatch_source。
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -44,26 +41,14 @@ typedef struct {
 @interface NSObject (DCExt)
 + (id)sharedInstance;
 - (id)iconManager;
-- (void)layoutIconListsWithAnimationType:(NSInteger)type forceRelayout:(BOOL)force;
-- (void)setNeedsRelayout:(BOOL)need;
 - (id)iconImageCache;
-- (id)folderIconImageCache;
-- (id)rootIconListAtIndex:(long long)index;
-- (id)dockListView;
-- (id)floatingDockListView;
-- (void)setIconsNeedLayout;
-- (void)layoutIconsNow;
-- (void)setNeedsLayout;
+- (double)cornerRadius;
+- (void)setCornerRadius:(double)radius;
+- (id)backgroundView;
 - (SBIconImageInfo)iconImageInfo;
 - (void)setIconImageInfo:(SBIconImageInfo)info;
 - (SBIconImageInfo)iconImageInfoForGridSizeClass:(NSUInteger)cls;
 - (void)setIconImageInfo:(SBIconImageInfo)info forGridSizeClass:(NSUInteger)cls;
-- (id)initWithName:(id)name iconImageInfo:(SBIconImageInfo)info;
-- (void)purgeAllCachedImages;
-- (void)clearCachedImages;
-- (void)clearIconImageInfo;
-- (void)updateImageAnimated:(BOOL)animated;
-- (double)continuousCornerRadius;
 - (id)initWithFrame:(CGRect)frame;
 - (id)initWithConfiguration:(id)configuration;
 - (CGRect)bounds;
@@ -118,11 +103,11 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.1.1 prefs reloaded");
+    dcLog("DesktopCustom 2.2.0 prefs reloaded");
 }
 
-static BOOL dcWantChange(void) {
-    return dcEnabled && (dcSizeOn || dcCornerOn);
+static BOOL dcWantSizeChange(void) {
+    return dcEnabled && dcSizeOn;
 }
 
 static BOOL dcInfoValid(SBIconImageInfo info) {
@@ -136,22 +121,19 @@ static BOOL dcInfoClose(SBIconImageInfo a, SBIconImageInfo b) {
            fabs(a.continuousCornerRadius - b.continuousCornerRadius) < 0.05;
 }
 
-// 按用户设定缩放：size 与 continuousCornerRadius 一起缩放，scale 像素比不变。
+// 只缩放图标尺寸；2.2.0 起【不再用圆角滑块改图标形状】。
+// size 放大时圆角半径同步等比，仅为保持 iOS 原生 squircle 观感，与圆角滑块无关。
 static SBIconImageInfo dcConfiguredInfo(SBIconImageInfo native) {
     SBIconImageInfo info = native;
     if (!dcInfoValid(native)) return native;
-    if (dcEnabled && dcSizeOn) {
+    if (dcWantSizeChange()) {
         info.size = CGSizeMake(native.size.width * dcScale, native.size.height * dcScale);
-    }
-    if (dcEnabled && dcCornerOn) {
-        CGFloat ratio = dcCorner / 13.3;
-        info.continuousCornerRadius = native.continuousCornerRadius * ratio;
-        if (dcEnabled && dcSizeOn) info.continuousCornerRadius *= dcScale;
+        info.continuousCornerRadius = native.continuousCornerRadius * dcScale;
     }
     return info;
 }
 
-// ---- 原生值记忆：associated object（不用自定义 ivar，规避设置页空白坑）----
+// ---- 原生 size 记忆：associated object（不用自定义 ivar，规避设置页空白坑）----
 static char dcNativeInfoKey;
 static char dcNativeClassKey;
 static char dcViewNativeKey;
@@ -189,7 +171,7 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
     [d setObject:[NSValue valueWithBytes:&info objCType:@encode(SBIconImageInfo)] forKey:@(cls)];
 }
 
-// ---- iOS 15 真正的源头：按 size class 的 iconImageInfo ----
+// ---- iOS 15 图标尺寸源头：按 size class 的 iconImageInfo（只改 size）----
 %hook SBIconListGridLayoutConfiguration
 
 - (id)copyWithZone:(NSZone *)zone {
@@ -211,7 +193,7 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
         native = orig;
         dcStoreNative(self, &dcNativeInfoKey, native);
     }
-    return dcWantChange() ? dcConfiguredInfo(native) : native;
+    return dcWantSizeChange() ? dcConfiguredInfo(native) : native;
 }
 
 - (void)setIconImageInfo:(SBIconImageInfo)info {
@@ -222,14 +204,12 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
             dcStoreNative(self, &dcNativeInfoKey, native);
         }
     }
-    %orig(dcWantChange() ? dcConfiguredInfo(native) : native);
+    %orig(dcWantSizeChange() ? dcConfiguredInfo(native) : native);
 }
 
 - (SBIconImageInfo)iconImageInfoForGridSizeClass:(NSUInteger)cls {
     SBIconImageInfo orig = %orig;
     SBIconImageInfo native = dcNativeForClass(self, cls, orig);
-    // 防御：如果 Apple 只写通用 setter，我们写回的配置值可能被当成这里的“原生值”，
-    // 此时回退到已经记录的通用原生值，避免二次缩放。
     SBIconImageInfo generic;
     if (dcLoadNative(self, &dcNativeInfoKey, &generic) && dcInfoClose(native, dcConfiguredInfo(generic))) {
         native = generic;
@@ -239,7 +219,7 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
         native = orig;
         dcSetNativeForClass(self, cls, native);
     }
-    return dcWantChange() ? dcConfiguredInfo(native) : native;
+    return dcWantSizeChange() ? dcConfiguredInfo(native) : native;
 }
 
 - (void)setIconImageInfo:(SBIconImageInfo)info forGridSizeClass:(NSUInteger)cls {
@@ -252,18 +232,18 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
         native = info;
         dcSetNativeForClass(self, cls, native);
     }
-    SBIconImageInfo use = dcWantChange() ? dcConfiguredInfo(native) : native;
+    SBIconImageInfo use = dcWantSizeChange() ? dcConfiguredInfo(native) : native;
     %orig(use, cls);
 }
 
 %end
 
-// ---- 图片缓存自己持有 iconImageInfo，必须一起改 + purge ----
+// ---- 图片缓存自身持有 iconImageInfo，需同步 size 并 purge ----
 %hook SBHIconImageCache
 
 - (id)initWithName:(id)name iconImageInfo:(SBIconImageInfo)info {
     if (!dcInfoValid(info)) return %orig;
-    id inst = %orig(name, dcWantChange() ? dcConfiguredInfo(info) : info);
+    id inst = %orig(name, dcWantSizeChange() ? dcConfiguredInfo(info) : info);
     if (inst) dcStoreNative(inst, &dcNativeInfoKey, info);
     return inst;
 }
@@ -276,12 +256,12 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
         native = orig;
         dcStoreNative(self, &dcNativeInfoKey, native);
     }
-    return dcWantChange() ? dcConfiguredInfo(native) : native;
+    return dcWantSizeChange() ? dcConfiguredInfo(native) : native;
 }
 
 %end
 
-// ---- 图标视图自己持有 _iconImageInfo：setter/getter 都要改 ----
+// ---- 图标视图自身持有 _iconImageInfo（只改 size；圆角不再碰图标本身）----
 static NSHashTable *dcImageViews = nil;
 static NSHashTable *dcFolderViews = nil;
 
@@ -301,7 +281,7 @@ static NSHashTable *dcFolderViews = nil;
         native = orig;
         dcStoreNative(self, &dcViewNativeKey, native);
     }
-    return dcWantChange() ? dcConfiguredInfo(native) : native;
+    return dcWantSizeChange() ? dcConfiguredInfo(native) : native;
 }
 
 - (void)setIconImageInfo:(SBIconImageInfo)info {
@@ -312,38 +292,30 @@ static NSHashTable *dcFolderViews = nil;
             dcStoreNative(self, &dcViewNativeKey, native);
         }
     }
-    %orig(dcWantChange() ? dcConfiguredInfo(native) : native);
-}
-
-- (double)continuousCornerRadius {
-    double orig = %orig;
-    if (!dcEnabled || !dcCornerOn) return orig;
-    SBIconImageInfo native;
-    if (dcLoadNative(self, &dcViewNativeKey, &native) && dcInfoValid(native)) {
-        return dcConfiguredInfo(native).continuousCornerRadius;
-    }
-    return orig * (dcCorner / 13.3);
+    %orig(dcWantSizeChange() ? dcConfiguredInfo(native) : native);
 }
 
 %end
 
-// ---- 文件夹背景圆角：continuous 曲线 + 按 bounds 实时算 ----
+// ---- 文件夹【外框】圆角：continuous 曲线 + 按 bounds 实时算（用户要的“外面”）----
 static void dcApplyFolderCorner(id obj) {
-    if (!dcEnabled || obj == nil) return;
+    if (!dcEnabled || !dcCornerOn || obj == nil) return;   // 关闭时完全不干预，交还原生
     if (![obj respondsToSelector:@selector(bounds)] || ![obj respondsToSelector:@selector(layer)]) return;
     UIView *v = (UIView *)obj;
     CALayer *layer = v.layer;
     if (!layer) return;
-    CGFloat side = MIN(v.bounds.size.width, v.bounds.size.height);
-    if (side <= 0) return;
-    CGFloat ratio = dcCornerOn ? (dcCorner / 13.3) : 1.0;
-    CGFloat rad = side * 0.22 * ratio;
-    if (rad < 1) rad = 1;
-    if (rad > side / 2.0) rad = side / 2.0;
-    if ([layer respondsToSelector:@selector(setCornerCurve:)]) {
-        layer.cornerCurve = kCACornerCurveContinuous;
-    }
-    layer.cornerRadius = rad;
+    @try {
+        CGFloat side = MIN(v.bounds.size.width, v.bounds.size.height);
+        if (side <= 0) return;
+        CGFloat rad = side * 0.22 * (dcCorner / 13.3);
+        if (rad < 1) rad = 1;
+        if (rad > side / 2.0) rad = side / 2.0;
+        if ([layer respondsToSelector:@selector(setCornerCurve:)]) {
+            layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        layer.masksToBounds = YES;
+        layer.cornerRadius = rad;
+    } @catch (NSException *e) {}
 }
 
 %hook SBFloatyFolderView
@@ -356,12 +328,11 @@ static void dcApplyFolderCorner(id obj) {
 
 - (double)cornerRadius {
     double orig = %orig;
-    if (!dcEnabled || ![(id)self respondsToSelector:@selector(bounds)]) return orig;
+    if (!dcEnabled || !dcCornerOn || ![(id)self respondsToSelector:@selector(bounds)]) return orig;
     CGRect b = [(id)self bounds];
     CGFloat side = MIN(b.size.width, b.size.height);
     if (side <= 0) return orig;
-    CGFloat ratio = dcCornerOn ? (dcCorner / 13.3) : 1.0;
-    double rad = side * 0.22 * ratio;
+    double rad = side * 0.22 * (dcCorner / 13.3);
     return rad > 0 ? rad : orig;
 }
 
@@ -377,11 +348,12 @@ static void dcApplyFolderCorner(id obj) {
 
 %end
 
+// 开合动画逐帧跟随：fraction 每帧变化时按当前 bounds 重算外框圆角（用户要的“动画”）
 %hook SBFolderIconImageView
 
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    if (!dcEnabled || !dcFolderFollow) return;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
     UIView *bg = nil;
     if ([(id)self respondsToSelector:@selector(backgroundView)]) bg = [(id)self backgroundView];
     if (bg) dcApplyFolderCorner(bg);
@@ -390,7 +362,7 @@ static void dcApplyFolderCorner(id obj) {
 
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
     %orig;
-    if (dcEnabled && dcFolderFollow) dcApplyFolderCorner(view);
+    if (dcEnabled && dcCornerOn && dcFolderFollow) dcApplyFolderCorner(view);
 }
 
 - (void)layoutSubviews {
@@ -408,54 +380,49 @@ static void dcApplyFolderCorner(id obj) {
 - (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
 %end
 
-// ---- 设置变更后：清缓存 + 重新布局 + 重绘，纯事件驱动 ----
+// FolderCorner 真机验证过的类：桌面文件夹图标外框，布局后落笔
+%hook SBFolderIconView
+- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+%end
+
+// ---- 设置变更后：只做签名确定的安全调用；绝不调用会崩 SpringBoard 的私有方法 ----
 static void dcRefreshIcons(void) {
     @autoreleasepool {
-        id icCls = objc_getClass("SBIconController");
-        id ctrl = (icCls && [icCls respondsToSelector:@selector(sharedInstance)]) ? [icCls sharedInstance] : nil;
-        id mgr = (ctrl && [ctrl respondsToSelector:@selector(iconManager)]) ? [ctrl iconManager] : nil;
-        if (!mgr) return;
-
-        if ([mgr respondsToSelector:@selector(iconImageCache)]) {
-            id cache = [mgr iconImageCache];
-            if ([cache respondsToSelector:@selector(purgeAllCachedImages)]) [cache purgeAllCachedImages];
-        }
-
-        void (^layoutList)(id) = ^(id list) {
-            if (!list) return;
-            if ([list respondsToSelector:@selector(setIconsNeedLayout)]) [list setIconsNeedLayout];
-            if ([list respondsToSelector:@selector(layoutIconsNow)]) [list layoutIconsNow];
-            if ([list respondsToSelector:@selector(setNeedsLayout)]) [list setNeedsLayout];
-        };
-        if ([mgr respondsToSelector:@selector(rootIconListAtIndex:)]) {
-            for (long long i = 0; i < 20; i++) {
-                id list = [mgr rootIconListAtIndex:i];
-                if (!list) break;
-                layoutList(list);
-            }
-        }
-        if ([mgr respondsToSelector:@selector(dockListView)]) layoutList([mgr dockListView]);
-        if ([mgr respondsToSelector:@selector(floatingDockListView)]) layoutList([mgr floatingDockListView]);
-
-        if ([mgr respondsToSelector:@selector(setNeedsRelayout:)]) [mgr setNeedsRelayout:YES];
-        if ([mgr respondsToSelector:@selector(layoutIconListsWithAnimationType:forceRelayout:)]) {
-            [mgr layoutIconListsWithAnimationType:0 forceRelayout:YES];
-        }
-
+        // 2.1.1 崩溃链：这里调用了 layoutIconListsWithAnimationType:forceRelayout: /
+        // setNeedsRelayout: / setIconsNeedLayout / layoutIconsNow / rootIconListAtIndex:，
+        // 真机 iOS15.3.1 上签名不符导致 SpringBoard 崩溃。2.2.0 全部移除。
         if (dcImageViews) {
             for (id iv in dcImageViews) {
-                if ([iv respondsToSelector:@selector(clearCachedImages)]) [iv clearCachedImages];
-                if ([iv respondsToSelector:@selector(clearIconImageInfo)]) [iv clearIconImageInfo];
-                if ([iv respondsToSelector:@selector(updateImageAnimated:)]) [iv updateImageAnimated:NO];
+                @try {
+                    if ([iv respondsToSelector:@selector(clearCachedImages)]) [iv clearCachedImages];
+                    if ([iv respondsToSelector:@selector(clearIconImageInfo)]) [iv clearIconImageInfo];
+                    if ([iv respondsToSelector:@selector(updateImageAnimated:)]) [iv updateImageAnimated:NO];
+                    if ([iv respondsToSelector:@selector(setNeedsLayout)]) [iv setNeedsLayout];
+                } @catch (NSException *e) {}
             }
         }
         if (dcFolderViews) {
             for (id fv in dcFolderViews) {
-                dcApplyFolderCorner(fv);
-                if ([fv respondsToSelector:@selector(setNeedsLayout)]) [fv setNeedsLayout];
+                @try {
+                    dcApplyFolderCorner(fv);
+                    if ([fv respondsToSelector:@selector(setNeedsLayout)]) [fv setNeedsLayout];
+                } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 2.1.1 refresh applied");
+        // 清 SpringBoard 图标缓存（无参方法，签名确定；仍加 try 保护）
+        @try {
+            Class ic = objc_getClass("SBIconController");
+            if (ic && [ic respondsToSelector:@selector(sharedInstance)]) {
+                id ctrl = [ic sharedInstance];
+                id mgr = (ctrl && [ctrl respondsToSelector:@selector(iconManager)]) ? [ctrl iconManager] : nil;
+                if (mgr && [mgr respondsToSelector:@selector(iconImageCache)]) {
+                    id cache = [mgr iconImageCache];
+                    if (cache && [cache respondsToSelector:@selector(purgeAllCachedImages)])
+                        [cache purgeAllCachedImages];
+                }
+            }
+        } @catch (NSException *e) {}
+        dcLog("DesktopCustom 2.2.0 refresh applied");
     }
 }
 
@@ -470,7 +437,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
 
 %ctor {
     @autoreleasepool {
-        // 2.0 致命 bug：自定义 %ctor 但漏了 %init，所有 hook 都没装上。2.1 必须显式 %init。
         %init;
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
@@ -482,6 +448,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.1.1 ctor (hooks installed, iOS15 size-class + cache fix)");
+        dcLog("DesktopCustom 2.2.0 ctor (hooks installed; icon size via Info, folder outer+animation corner)");
     }
 }
