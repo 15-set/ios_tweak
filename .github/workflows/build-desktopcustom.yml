@@ -99,13 +99,21 @@ jobs:
           cp "$B" "$RUNNER_TEMP/DesktopCustomPrefs"
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
-          # REQUIRED 铁律：只放真正编进二进制的字符串字面量
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView"; do
+          # REQUIRED 铁律：只放真正编进二进制的字符串字面量（2.0 完全自包含，零外部依赖）
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "SBIconListGridLayoutConfiguration" "iconImageInfo" "setIconImageInfo:" "continuousCornerRadius" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
-          for s in "com.spark.snowboardprefs" "com.spark.snowboard.refresh" "CustomIconSize" "CustomCornerRadius" "CustomIconSizeEnabled" "ForceCustomCornerRadius" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
+          # 铁律：dylib 里绝不能出现任何 SnowBoard 依赖痕迹
+          if grep -q "snowboard" "$RUNNER_TEMP/DesktopCustom.dylib"; then
+            echo "FATAL: dylib 含 snowboard 外部依赖痕迹"; exit 1
+          fi
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustomPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
           done
+          # 铁律：bundle 里绝不能出现任何 SnowBoard 依赖痕迹
+          if grep -q "snowboard" "$RUNNER_TEMP/DesktopCustomPrefs"; then
+            echo "FATAL: bundle 含 snowboard 外部依赖痕迹"; exit 1
+          fi
           if grep -q "_fcSpecifiers" "$RUNNER_TEMP/DesktopCustomPrefs"; then
             echo "FATAL: 含旧错误 ivar _fcSpecifiers"; exit 1
           fi
