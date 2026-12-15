@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>entry</key>
+	<dict>
+		<key>cell</key>
+		<string>PSSliderCell</string>
+		<key>label</key>
+		<string>文件夹圆弧度</string>
+		<key>defaults</key>
+		<string>com.king.foldercorner</string>
+		<key>key</key>
+		<string>CornerRadius</string>
+		<key>default</key>
+		<real>27</real>
+		<key>min</key>
+		<real>0</real>
+		<key>max</key>
+		<real>60</real>
+		<key>showValue</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
