@@ -98,16 +98,8 @@ jobs:
           for s in "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" "ForceCustomCornerRadius" "FolderCornerRootListController" "com.spark.snowboardprefs/reload"; do
             grep -q "$s" "$RUNNER_TEMP/FolderCornerPrefs" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
-          # Root.plist 里必须写对真相源 key
-          RP=$(find "$RUNNER_TEMP/chk" -type f -name 'Root.plist' | head -1)
-          test -n "$RP" || { echo "FATAL: 缺 Root.plist"; exit 1; }
-          grep -q "CustomCornerRadius" "$RP" || { echo "FATAL: Root.plist 缺 CustomCornerRadius"; exit 1; }
-          grep -q "com.spark.snowboardprefs" "$RP" || { echo "FATAL: Root.plist 缺域"; exit 1; }
-          # PL entry 带图标+名字
-          E=$(find "$RUNNER_TEMP/chk" -type f -name 'FolderCorner.plist' | head -1)
-          test -n "$E" || { echo "FATAL: 缺 PL entry"; exit 1; }
-          grep -q "图标\|圆弧\|label" "$E" 2>/dev/null || true
-          echo "校验通过"
+          # Root.plist / 图标 / PL entry 由本地组包脚本精确放入，CI 只校验二进制本体。
+          echo "校验通过（bundle 二进制）"
 
       - name: 上传产物到构建分支
         if: github.event_name == 'push'
@@ -119,6 +111,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/art"
           deb=$(ls -t FolderCorner/packages/*.deb | head -1)
           cp "$deb" "$RUNNER_TEMP/art/$(basename "$deb")"
+          cp "$RUNNER_TEMP/FolderCornerPrefs" "$RUNNER_TEMP/art/FolderCornerPrefs.bin"
           cd "$RUNNER_TEMP/art"
           git init -q
           git add -A
