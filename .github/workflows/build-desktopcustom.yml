@@ -95,13 +95,29 @@ jobs:
 
           TW=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustom.dylib' | head -1)
           test -n "$TW" || { echo "FATAL: 缺 DesktopCustom.dylib"; exit 1; }
-          cp "$TW" "$RUNNER_TEMP/DesktopCustom.dylib"
-          echo "=== dylib 加载路径（必须为 @loader_path/.jbroot/...）==="
-          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'DesktopCustom.dylib|substrate' || true
-          # 铁律：rootless 加载路径实证，防止 rootful 绝对路径导致加载失败
+
+          # 新版 Theos rootless scheme 产出 @rpath/CydiaSubstrate.framework/CydiaSubstrate，
+          # 在 RootHide 设备上不可靠。RootHide 里 Substrate 实体在 /var/jb/usr/lib/libsubstrate.dylib
+          # （手亮屏用的 @loader_path/.jbroot/... 本质也是指向它）。
+          # 用绝对路径 /var/jb/usr/lib/libsubstrate.dylib：长度 34 < 原 46，install_name_tool 可原地安全替换。
+          # 绝不改 LC_ID_DYLIB（改成更长字符串会失败，正是之前 FloatingBall 踩过的坑）。
+          SOLD="@rpath/CydiaSubstrate.framework/CydiaSubstrate"
+          SNEW="/var/jb/usr/lib/libsubstrate.dylib"
+          rm -rf "$RUNNER_TEMP/thin" && mkdir -p "$RUNNER_TEMP/thin"
+          xcrun lipo "$TW" -thin arm64  -output "$RUNNER_TEMP/thin/arm64.dylib"
+          xcrun lipo "$TW" -thin arm64e -output "$RUNNER_TEMP/thin/arm64e.dylib"
+          for a in arm64 arm64e; do
+            xcrun install_name_tool -change "$SOLD" "$SNEW" "$RUNNER_TEMP/thin/$a.dylib" \
+              || { echo "::error::install_name_tool substrate 失败 $a"; exit 1; }
+            ldid -S "$RUNNER_TEMP/thin/$a.dylib"
+          done
+          xcrun lipo -create -output "$RUNNER_TEMP/DesktopCustom.dylib" \
+            "$RUNNER_TEMP/thin/arm64.dylib" "$RUNNER_TEMP/thin/arm64e.dylib"
+          echo "=== patch 后加载路径 ==="
+          xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'substrate|DesktopCustom.dylib' || true
           xcrun otool -L "$RUNNER_TEMP/DesktopCustom.dylib" \
-            | grep -q '@loader_path/.jbroot/usr/lib/libsubstrate.dylib' \
-            || { echo "::error::dylib 未使用 rootless Substrate 路径"; exit 1; }
+            | grep -q '/var/jb/usr/lib/libsubstrate.dylib' \
+            || { echo "::error::Substrate 未改成 rootless 路径"; exit 1; }
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib"
 
           B=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustomPrefs' | head -1)
