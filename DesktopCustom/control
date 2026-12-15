@@ -1,15 +1,16 @@
 Package: com.king.desktopcustom
 Name: 桌面自定义（图标大小·圆角）
-Version: 1.0.1
+Version: 2.0.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
 Section: Tweaks
 Depends: mobilesubstrate
-Recommends: preferenceloader, com.spark.snowboard
-Description: 一个设置面板搞定桌面图标大小、圆角与文件夹背景动画跟随。
- 改完立即生效（发 com.spark.snowboard.refresh 让引擎重绘），无需注销。文件夹收起/展开时背景圆角随动画连续过渡。
+Recommends: preferenceloader
+Description: 完全独立、自包含的桌面美化插件，不依赖 SnowBoard 或任何第三方插件。
+ 直接 hook SpringBoard 原生方法实现：桌面图标大小可调、图标与文件夹圆角可调（连续 squircle 曲线，圆角画进图片像素）。
+ 文件夹收起/展开时背景圆角按当前尺寸逐帧计算，动画连续顺滑，不会出现圆形/方形跳变或卡顿。
  .
- 设置页位于「设置 > 桌面自定义」。
+ 改完立即生效，无需注销。设置页位于「设置 > 桌面自定义」。
  .
- 图标大小/圆角/文件夹动画圆角由设备上已安装的 SnowBoard 引擎绘制；本插件零注入 SpringBoard、零后台。
+ 总开关关闭时插件完全还原 SpringBoard 原生值，不残留。
