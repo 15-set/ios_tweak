@@ -7,7 +7,7 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>桌面自定义 · 图标大小与圆角</string>
-			<key>footerText</key><string>完全独立实现，无需 SnowBoard。改完立即生效；文件夹收起/展开时背景圆角随动画连续过渡，不会出现圆/方跳变。</string>
+			<key>footerText</key><string>完全独立实现，无需任何第三方插件。改完立即生效；文件夹收起/展开时背景圆角随动画连续过渡，不会出现圆/方跳变。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
@@ -19,14 +19,14 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>图标大小</string>
-			<key>footerText</key><string>开启后拖动滑块调整桌面图标大小。</string>
+			<key>footerText</key><string>拖动滑块会自动打开此开关，桌面图标立即改变。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
 			<key>label</key><string>启用图标大小</string>
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>IconSizeEnabled</string>
-			<key>default</key><false/>
+			<key>default</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSliderCell</string>
@@ -41,14 +41,14 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>圆角</string>
-			<key>footerText</key><string>开启后调整图标与文件夹背景圆角（连续 squircle 曲线）。</string>
+			<key>footerText</key><string>拖动圆弧度会自动打开此开关，图标与文件夹背景圆角立即改变。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
 			<key>label</key><string>启用圆角</string>
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>CornerEnabled</string>
-			<key>default</key><false/>
+			<key>default</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSliderCell</string>
@@ -71,6 +71,16 @@
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>FolderFollow</string>
 			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>手动应用</string>
+			<key>footerText</key><string>一般改完会立即生效；如桌面在后台没刷新，点下面的按钮再回桌面。安装后仍需手动注销一次。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSButtonCell</string>
+			<key>label</key><string>立即应用到桌面</string>
+			<key>action</key><string>dcApplyNow</string>
 		</dict>
 	</array>
 </dict>
