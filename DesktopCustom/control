@@ -1,5 +1,5 @@
 Package: com.king.desktopcustom
-Name: 桌面自定义（图标大小·圆角·随意摆）
+Name: 桌面自定义（图标大小·圆角）
 Version: 1.0.0
 Architecture: iphoneos-arm64e
 Maintainer: King
@@ -7,8 +7,8 @@ Author: King
 Section: Tweaks
 Depends: mobilesubstrate
 Recommends: preferenceloader
-Description: 一个插件搞定桌面图标大小、圆角、文件夹背景动画跟随与图标随意摆放。
- 图标大小与圆角由系统已验证引擎绘制（改完立即生效，无需注销）；文件夹收起/展开时背景圆角随动画连续过渡；内置 Griddy 随意摆，桌面长按图标即可任意摆放。
+Description: 一个插件搞定桌面图标大小、圆角与文件夹背景动画跟随。
+ 图标大小与圆角由系统已验证引擎绘制（改完立即生效，无需注销）；文件夹收起/展开时背景圆角随动画连续过渡。
  .
  设置页位于「设置 > 桌面自定义」。
  .
