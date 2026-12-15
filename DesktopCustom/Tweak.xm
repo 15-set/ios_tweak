@@ -40,6 +40,8 @@ typedef struct {
 @interface NSObject (DCExt)
 + (id)sharedInstance;
 - (id)iconManager;
+- (id)iconImageCache;
+- (id)dockListView;
 - (id)listLayoutProvider;
 - (id)layoutForIconLocation:(id)location;
 - (id)layoutConfiguration;
