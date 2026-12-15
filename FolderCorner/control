@@ -1,0 +1,11 @@
+Package: com.king.foldercorner
+Name: 文件夹圆弧度
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: 独立控制桌面文件夹图标背景的圆弧度，不依赖 SnowBoard、优先级更高。
+ 在「设置」中拖动「文件夹圆弧度」滑块即可调整（0-60，默认 27），调完注销生效。
+ 圆角值实时读取，清缓存后仍有 plist 文件回退。
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader
