@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="0.9">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>桌面文件夹与图标圆弧度</string>
+			<key>footerText</key>
+			<string>直接调整 SnowBoard 绘制圆角时使用的弧度值（0-60，默认27）。调完注销一次生效。此面板优先级高于 SnowBoard 自带设置。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>label</key>
+			<string>圆弧度</string>
+			<key>defaults</key>
+			<string>com.spark.snowboardprefs</string>
+			<key>key</key>
+			<string>CustomCornerRadius</string>
+			<key>min</key>
+			<real>0</real>
+			<key>max</key>
+			<real>60</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>强制启用（覆盖系统圆角）</string>
+			<key>defaults</key>
+			<string>com.spark.snowboardprefs</string>
+			<key>key</key>
+			<string>ForceCustomCornerRadius</string>
+			<key>default</key>
+			<true/>
+		</dict>
+	</array>
+</dict>
+</plist>

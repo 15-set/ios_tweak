@@ -1,0 +1,13 @@
+Package: com.king.foldercorner
+Name: 文件夹圆弧度
+Version: 1.0.1
+Architecture: iphoneos-arm64e
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate
+Recommends: preferenceloader
+Description: 独立调整桌面文件夹与图标的圆弧度，直接写入 SnowBoard 绘制圆角所用的弧度值，优先级高于其自带设置。
+ 设置页提供滑块（0-60，默认27）与强制启用开关，点开带图标的「文件夹圆弧度」条目调整，调完注销生效。
+ .
+ 1.0.1 重写：圆角是 SnowBoard 画进图片像素的，上一版改 layer.cornerRadius 无效；本版改为直接写真相源 CustomCornerRadius，真正生效且不注入 SpringBoard。
