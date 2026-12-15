@@ -103,7 +103,7 @@ jobs:
           for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
-          for s in "com.spark.snowboardprefs" "CustomIconSize" "CustomCornerRadius" "CustomIconSizeEnabled" "ForceCustomCornerRadius" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController" "com.spark.snowboardprefs/reload"; do
+          for s in "com.spark.snowboardprefs" "com.spark.snowboard.refresh" "CustomIconSize" "CustomCornerRadius" "CustomIconSizeEnabled" "ForceCustomCornerRadius" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustomPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
           done
           if grep -q "_fcSpecifiers" "$RUNNER_TEMP/DesktopCustomPrefs"; then
