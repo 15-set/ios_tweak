@@ -228,6 +228,12 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
 - (SBIconImageInfo)iconImageInfoForGridSizeClass:(NSUInteger)cls {
     SBIconImageInfo orig = %orig;
     SBIconImageInfo native = dcNativeForClass(self, cls, orig);
+    // 防御：如果 Apple 只写通用 setter，我们写回的配置值可能被当成这里的“原生值”，
+    // 此时回退到已经记录的通用原生值，避免二次缩放。
+    SBIconImageInfo generic;
+    if (dcLoadNative(self, &dcNativeInfoKey, &generic) && dcInfoClose(native, dcConfiguredInfo(generic))) {
+        native = generic;
+    }
     if (!dcInfoValid(native)) {
         if (!dcInfoValid(orig)) return orig;
         native = orig;
@@ -238,6 +244,10 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
 
 - (void)setIconImageInfo:(SBIconImageInfo)info forGridSizeClass:(NSUInteger)cls {
     SBIconImageInfo native = dcNativeForClass(self, cls, info);
+    SBIconImageInfo generic;
+    if (dcLoadNative(self, &dcNativeInfoKey, &generic) && dcInfoClose(native, dcConfiguredInfo(generic))) {
+        native = generic;
+    }
     if (!dcInfoClose(info, dcConfiguredInfo(native)) && dcInfoValid(info)) {
         native = info;
         dcSetNativeForClass(self, cls, native);
