@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>桌面图标大小与圆角 · 随意摆</string>
+			<key>footerText</key><string>改完立即生效。收起/展开文件夹时背景圆角会跟随动画连续过渡。图标圆角与大小由系统已验证引擎绘制；"随意摆"在桌面长按图标拖动即可任意摆放。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>总开关</string>
+			<key>defaults</key><string>com.king.desktopcustom</string>
+			<key>key</key><string>Enabled</string>
+			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>图标</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSliderCell</string>
+			<key>label</key><string>图标大小</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomIconSize</string>
+			<key>min</key><real>0.3</real>
+			<key>max</key><real>1.5</real>
+			<key>default</key><real>1.0</real>
+			<key>showValue</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>启用图标大小</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomIconSizeEnabled</string>
+			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>圆角</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSliderCell</string>
+			<key>label</key><string>圆弧度</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomCornerRadius</string>
+			<key>min</key><real>0</real>
+			<key>max</key><real>30</real>
+			<key>default</key><real>13</real>
+			<key>showValue</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>强制覆盖圆角</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>ForceCustomCornerRadius</string>
+			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>文件夹动画</string>
+			<key>footerText</key><string>开启后文件夹背景圆角在开合动画中跟随尺寸连续过渡，避免方形突变。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>背景圆角跟随动画</string>
+			<key>defaults</key><string>com.king.desktopcustom</string>
+			<key>key</key><string>FolderFollow</string>
+			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>随意摆</string>
+			<key>footerText</key><string>已内置 Griddy 随意摆引擎。在桌面长按任意图标即可拖到任意位置摆放，无需额外设置。若需重置布局，卸载本插件会清理布局偏好。</string>
+		</dict>
+	</array>
+</dict>
+</plist>
