@@ -87,7 +87,8 @@ jobs:
           dpkg-deb -I "$deb"
           rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          B=$(find "$RUNNER_TEMP/chk" -type f -path '*FolderCornerPrefs.bundle/FolderCornerPrefs' | head -1)
+          echo "=== deb 内容清单 ==="; find "$RUNNER_TEMP/chk" -type f | sed "s|$RUNNER_TEMP/chk/||"
+          B=$(find "$RUNNER_TEMP/chk" -type f -name 'FolderCornerPrefs' | head -1)
           test -n "$B" || { echo "FATAL: deb 内未找到 FolderCornerPrefs bundle 二进制"; exit 1; }
           cp "$B" "$RUNNER_TEMP/FolderCornerPrefs"
           "$LIPO" -info "$RUNNER_TEMP/FolderCornerPrefs"
@@ -98,12 +99,12 @@ jobs:
             grep -q "$s" "$RUNNER_TEMP/FolderCornerPrefs" || { echo "FATAL: 缺字符串 $s"; exit 1; }
           done
           # Root.plist 里必须写对真相源 key
-          RP=$(find "$RUNNER_TEMP/chk" -type f -path '*FolderCornerPrefs.bundle/Root.plist' | head -1)
+          RP=$(find "$RUNNER_TEMP/chk" -type f -name 'Root.plist' | head -1)
           test -n "$RP" || { echo "FATAL: 缺 Root.plist"; exit 1; }
           grep -q "CustomCornerRadius" "$RP" || { echo "FATAL: Root.plist 缺 CustomCornerRadius"; exit 1; }
           grep -q "com.spark.snowboardprefs" "$RP" || { echo "FATAL: Root.plist 缺域"; exit 1; }
           # PL entry 带图标+名字
-          E=$(find "$RUNNER_TEMP/chk" -type f -path '*PreferenceLoader/Preferences/FolderCorner.plist' | head -1)
+          E=$(find "$RUNNER_TEMP/chk" -type f -name 'FolderCorner.plist' | head -1)
           test -n "$E" || { echo "FATAL: 缺 PL entry"; exit 1; }
           grep -q "图标\|圆弧\|label" "$E" 2>/dev/null || true
           echo "校验通过"
