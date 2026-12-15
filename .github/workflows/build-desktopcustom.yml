@@ -27,6 +27,20 @@ jobs:
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
           xcodebuild -version | head -3
 
+      - name: 安装 ldid / dpkg（签名与打包必需）
+        run: |
+          set -e
+          # 分开逐个装 + timeout，避免 brew 一次性编译多个包卡死
+          if ! command -v ldid >/dev/null 2>&1; then
+            timeout 300 brew install ldid || brew link --overwrite ldid || true
+          fi
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            timeout 300 brew install dpkg || true
+          fi
+          command -v ldid >/dev/null 2>&1 || { echo "::error::ldid 安装失败"; exit 1; }
+          command -v dpkg-deb >/dev/null 2>&1 || { echo "::error::dpkg-deb 安装失败"; exit 1; }
+          echo "ldid + dpkg-deb OK"
+
       # 【根本修复】必须用 roothide/theos 原生编译，不能用原版 theos + 事后改路径。
       # 设备是 RootHide：系统里没有 /var/jb，@loader_path/.jbroot 才是正确前缀。
       # 只有 roothide scheme 才会原生产出和已验证可用的「手机亮屏」完全一致的加载路径。
@@ -138,4 +152,3 @@ jobs:
             DesktopCustom/packages/*.deb
             DesktopCustom/.theos/obj/debug/DesktopCustom.dylib
           if-no-files-found: ignore
-# clean rebuild: macos-15, roothide scheme, no brew
