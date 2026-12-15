@@ -39,22 +39,23 @@ Author: EliasSfeir, King
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
 
-Package: com.chargelimiter.mod
-Architecture: iphoneos-arm64
-Version: 1.17.5
-Maintainer: bswbw
-Installed-Size: 1293
-Depends: firmware (>= 15.0)
-Filename: debs/com.chargelimiter.mod_1.17.5_ios15.deb
-Size: 198828
-MD5sum: 59928eee5222a67322661e2560c31034
-SHA1: b447e58fa45326ff87ad8ecb6220f9ed4d232630
-SHA256: d8a24f834222ac1da16f4d7fb7694702570946f38a2213cf9dcab31a3c9a1e99
-SHA512: 26ba7b58ac4d010c03b01d703f1d605db27c12ec995811606ad8e2d8d62d31afe141186711be8b543a8e619b8ab2b7816f35ffb5365a924d40ebc55d634b1423
+Package: com.be-huge.insulation
+Architecture: iphoneos-arm64e
+Version: 0.1.38.2
+Maintainer: King
+Installed-Size: 780
+Depends: ellekit
+Recommends: preferenceloader
+Filename: debs/com.be-huge.insulation_0.1.38.2_iphoneos-arm64e-注释规范版_2.deb
+Size: 58092
+MD5sum: 79529029d30e11918277018adda34133
+SHA1: 98085db73279158b9a751f2978a0c1a759b43ed7
+SHA256: 2827482953743087664d39fc0cd252962ca7091f07954aeb26eba38133114181
+SHA512: ac1ced3c877425c3ec21a93455b0a01d504938d62f11d239921fd6027f35be8b79b63aca6a0a75e460a441cad48a8b404017f5f8bd6871240c9a4162a6b02684
 Section: King
-Description: 优化了一些细节
-Name: ChargeLimiter
-Author: bswbw, King
+Description: 增加注释版本
+Name: insulation 添加注释隐根版
+Author: be-huge & doimty, King
 
 Package: com.netskao.batterycycletime
 Architecture: iphoneos-arm64e
@@ -120,24 +121,6 @@ Description: 基于 Color Black 的 Bottom-x 增强修改，作者 King。
 Name: 全局返回
 Author: King
 Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
-
-Package: com.netskao.batterycycleembedded
-Architecture: iphoneos-arm64e
-Version: 0.6.1
-Maintainer: Huayuarc, King
-Installed-Size: 240
-Pre-Depends: rootless-compat (>= 0.9)
-Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v30.deb
-Size: 30606
-MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
-SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
-SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
-SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
-Section: King
-Description: 进行了一些细节上的优化
-Name: 手机亮屏
-Author: Ntonia, King
 
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
@@ -303,23 +286,22 @@ Name: IPSLog
 Author: Axs <qiaozhani000@163.com>
 Icon: https://axs66.github.io/pro/icon/ips.png
 
-Package: com.be-huge.insulation
-Architecture: iphoneos-arm64e
-Version: 0.1.38.2
-Maintainer: King
-Installed-Size: 780
-Depends: ellekit
-Recommends: preferenceloader
-Filename: debs/com.be-huge.insulation_0.1.38.2_iphoneos-arm64e-注释规范版_2.deb
-Size: 58092
-MD5sum: 79529029d30e11918277018adda34133
-SHA1: 98085db73279158b9a751f2978a0c1a759b43ed7
-SHA256: 2827482953743087664d39fc0cd252962ca7091f07954aeb26eba38133114181
-SHA512: ac1ced3c877425c3ec21a93455b0a01d504938d62f11d239921fd6027f35be8b79b63aca6a0a75e460a441cad48a8b404017f5f8bd6871240c9a4162a6b02684
+Package: com.chargelimiter.mod
+Architecture: iphoneos-arm64
+Version: 1.17.5
+Maintainer: bswbw
+Installed-Size: 1293
+Depends: firmware (>= 15.0)
+Filename: debs/com.chargelimiter.mod_1.17.5_ios15.deb
+Size: 198828
+MD5sum: 59928eee5222a67322661e2560c31034
+SHA1: b447e58fa45326ff87ad8ecb6220f9ed4d232630
+SHA256: d8a24f834222ac1da16f4d7fb7694702570946f38a2213cf9dcab31a3c9a1e99
+SHA512: 26ba7b58ac4d010c03b01d703f1d605db27c12ec995811606ad8e2d8d62d31afe141186711be8b543a8e619b8ab2b7816f35ffb5365a924d40ebc55d634b1423
 Section: Tweaks
-Description: 增加注释版本
-Name: insulation 添加注释隐根版
-Author: be-huge & doimty, King
+Description: 优化了一些细节
+Name: ChargeLimiter
+Author: bswbw, King
 
 Package: com.dvntm.cc18s
 Architecture: iphoneos-arm64e
@@ -578,6 +560,24 @@ Section: Tweaks
 Description: 屏蔽快捷指令自动化通知!
 Name: 屏蔽快捷指令自动化通知
 Author: zqbb
+
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.6.1
+Maintainer: Huayuarc, King
+Installed-Size: 240
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-v30.deb
+Size: 30606
+MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
+SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
+SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
+SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
+Section: Tweaks
+Description: 进行了一些细节上的优化
+Name: 手机亮屏
+Author: Ntonia, King
 
 Package: com.sharehotspotvpn.tweak
 Architecture: iphoneos-arm64e
