@@ -97,8 +97,10 @@ jobs:
           ldid -S "$RUNNER_TEMP/FolderCorner.dylib"
           echo "=== otool -L ==="
           otool -L "$RUNNER_TEMP/FolderCorner.dylib"
-          if otool -L "$RUNNER_TEMP/FolderCorner.dylib" | tail -n +2 | grep -qiE 'substrate|jbroot|ellekit'; then
-            echo "FATAL: dylib 依赖了 substrate/越狱路径"; exit 1
+          # CydiaSubstrate 是 Theos tweak 用 MSHookMessageEx 的合法依赖（RootHide/ElleKit 提供重映射），
+          # 允许它；其余 jbroot / 越狱绝对路径才是真正的 FATAL。
+          if otool -L "$RUNNER_TEMP/FolderCorner.dylib" | tail -n +2 | grep -v 'CydiaSubstrate' | grep -qiE 'substrate|jbroot|ellekit|/var/'; then
+            echo "FATAL: dylib 依赖了非法越狱路径"; exit 1
           fi
           for s in "com.king.foldercorner" "CornerRadius" "sb_folderBackgroundLayer" "sparkFolderBackgroundLayer" "SBFolderIconBackgroundView" "SBFloatyFolderBackgroundClipView" "layoutSubviews" "FolderCorner BUILD v1"; do
             grep -q "$s" "$RUNNER_TEMP/FolderCorner.dylib" || { echo "FATAL: 缺字符串 $s"; exit 1; }

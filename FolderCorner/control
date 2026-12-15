@@ -8,4 +8,5 @@ Description: 独立控制桌面文件夹图标背景的圆弧度，不依赖 Sno
 Maintainer: King
 Author: King
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
+Depends: mobilesubstrate
+Recommends: preferenceloader
