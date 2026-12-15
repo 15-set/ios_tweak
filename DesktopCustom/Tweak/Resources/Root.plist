@@ -6,8 +6,8 @@
 	<array>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>桌面图标大小与圆角 · 随意摆</string>
-			<key>footerText</key><string>改完立即生效。收起/展开文件夹时背景圆角会跟随动画连续过渡。图标圆角与大小由系统已验证引擎绘制；"随意摆"在桌面长按图标拖动即可任意摆放。</string>
+			<key>label</key><string>桌面图标大小与圆角</string>
+			<key>footerText</key><string>改完立即生效。收起/展开文件夹时背景圆角会跟随动画连续过渡。图标圆角与大小由系统已验证引擎绘制。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
@@ -69,11 +69,6 @@
 			<key>defaults</key><string>com.king.desktopcustom</string>
 			<key>key</key><string>FolderFollow</string>
 			<key>default</key><true/>
-		</dict>
-		<dict>
-			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>随意摆</string>
-			<key>footerText</key><string>已内置 Griddy 随意摆引擎。在桌面长按任意图标即可拖到任意位置摆放，无需额外设置。若需重置布局，卸载本插件会清理布局偏好。</string>
 		</dict>
 	</array>
 </dict>
