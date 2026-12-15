@@ -28,15 +28,11 @@ jobs:
           xcodebuild -version | head -3
 
       - name: 安装 ldid / dpkg（签名与打包必需）
+        timeout-minutes: 10
         run: |
           set -e
-          # 分开逐个装 + timeout，避免 brew 一次性编译多个包卡死
-          if ! command -v ldid >/dev/null 2>&1; then
-            timeout 300 brew install ldid || brew link --overwrite ldid || true
-          fi
-          if ! command -v dpkg-deb >/dev/null 2>&1; then
-            timeout 300 brew install dpkg || true
-          fi
+          # 与已成功构建完全一致的写法；步骤级 timeout-minutes 防止偶发卡死
+          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
           command -v ldid >/dev/null 2>&1 || { echo "::error::ldid 安装失败"; exit 1; }
           command -v dpkg-deb >/dev/null 2>&1 || { echo "::error::dpkg-deb 安装失败"; exit 1; }
           echo "ldid + dpkg-deb OK"
