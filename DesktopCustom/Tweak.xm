@@ -73,9 +73,12 @@ static void dcReloadPrefs(void) {
 }
 
 // 文件夹背景圆角：按 bounds 比例实时算，动画中 bounds 连续变化 -> 圆角连续跟随。
-static void dcApplyCorner(UIView *v) {
-    if (!dcEnabled || !dcFolderFollow || v == nil) return;
-    if (![v respondsToSelector:@selector(layer)]) return;
+// 参数用 id：%hook 的私有类在 SDK 未声明为 UIView 子类，self 无法隐式转 UIView*，
+// 用 id 接收再内部强转，是 Logos hook 私有类的标准写法（不改任何机器码/签名）。
+static void dcApplyCorner(id obj) {
+    if (!dcEnabled || !dcFolderFollow || obj == nil) return;
+    if (![obj respondsToSelector:@selector(bounds)] || ![obj respondsToSelector:@selector(layer)]) return;
+    UIView *v = (UIView *)obj;
     CALayer *layer = v.layer;
     if (layer == nil) return;
     CGFloat w = v.bounds.size.width;
