@@ -49,6 +49,10 @@ typedef struct {
 - (void)setIconImageInfo:(SBIconImageInfo)info;
 - (SBIconImageInfo)iconImageInfoForGridSizeClass:(NSUInteger)cls;
 - (void)setIconImageInfo:(SBIconImageInfo)info forGridSizeClass:(NSUInteger)cls;
+- (void)clearCachedImages;
+- (void)clearIconImageInfo;
+- (void)updateImageAnimated:(BOOL)animated;
+- (void)purgeAllCachedImages;
 - (id)initWithFrame:(CGRect)frame;
 - (id)initWithConfiguration:(id)configuration;
 - (CGRect)bounds;
