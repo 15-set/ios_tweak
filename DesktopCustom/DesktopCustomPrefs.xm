@@ -126,39 +126,47 @@
     if (domain == nil) domain = DC_DOMAIN;
     [self dcWriteKey:key domain:domain value:value];
 
-    // 圆角滑块改了 -> 同步我方 CornerRadius，保证补充 tweak 也跟随
-    if ([key isEqualToString:@"CustomCornerRadius"] && [domain isEqualToString:SB_DOMAIN]) {
-        [self dcWriteKey:@"CornerRadius" domain:DC_DOMAIN value:value];
-    }
     // 总开关关 -> 关掉两个引擎开关；开 -> 打开
     if ([key isEqualToString:@"Enabled"] && [domain isEqualToString:DC_DOMAIN]) {
         BOOL on = [value boolValue];
         [self dcWriteKey:@"CustomCornerRadiusEnabled" domain:SB_DOMAIN value:@(on)];
         [self dcWriteKey:@"CustomIconSizeEnabled" domain:SB_DOMAIN value:@(on)];
-        [self dcWriteKey:@"ForceCustomCornerRadius" domain:SB_DOMAIN value:@(on)];
+    }
+    // 文件夹动画圆角跟随开关 -> 直接控制 SnowBoard 的强制圆角覆盖键。
+    // 圆角是画进图片像素的（不是 layer.cornerRadius），文件夹开合动画的圆角
+    // 由 SnowBoard 的 SBFolderIconZoomAnimator 引擎处理，ForceCustomCornerRadius=YES
+    // 即让引擎在动画/所有状态下都用自定义圆角。这样这个开关才真正有意义。
+    if ([key isEqualToString:@"FolderFollow"] && [domain isEqualToString:DC_DOMAIN]) {
+        [self dcWriteKey:@"ForceCustomCornerRadius" domain:SB_DOMAIN value:value];
     }
 
+    // 关键修复：SnowBoard 引擎监听的是 com.spark.snowboard.refresh（真机实证，
+    // 见 SnowBoardBase.dylib / SnowboardPrefs 官方面板），不是 com.spark.snowboardprefs/reload。
+    // 发错通知 = 值写进 plist 但引擎永不重绘 = "调了没反应"。
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.spark.snowboardprefs/reload"), NULL, NULL, YES);
+        CFSTR("com.spark.snowboard.refresh"), NULL, NULL, YES);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.king.desktopcustom/settings.changed"), NULL, NULL, YES);
 }
 
-// 首次进入：确保引擎开关打开、我方默认值写入、双通知刷新
+// 首次进入：确保引擎开关打开、默认值写入、双通知刷新
 - (void)dcEnsureEnabled {
-    [self dcWriteKey:@"CustomCornerRadiusEnabled" domain:SB_DOMAIN value:@YES];
-    [self dcWriteKey:@"CustomIconSizeEnabled"     domain:SB_DOMAIN value:@YES];
-    [self dcWriteKey:@"ForceCustomCornerRadius"   domain:SB_DOMAIN value:@YES];
+    BOOL enabled = [[self dcReadKey:@"Enabled" domain:DC_DOMAIN def:@YES] boolValue];
     if ([self dcReadKey:@"Enabled" domain:DC_DOMAIN def:nil] == nil)
         [self dcWriteKey:@"Enabled" domain:DC_DOMAIN value:@YES];
+    // 引擎开关跟随总开关（而不是无条件打开，否则总开关关了还生效）
+    [self dcWriteKey:@"CustomCornerRadiusEnabled" domain:SB_DOMAIN value:@(enabled)];
+    [self dcWriteKey:@"CustomIconSizeEnabled"     domain:SB_DOMAIN value:@(enabled)];
+
+    id ff = [self dcReadKey:@"FolderFollow" domain:DC_DOMAIN def:@YES];
+    BOOL follow = [ff boolValue];
     if ([self dcReadKey:@"FolderFollow" domain:DC_DOMAIN def:nil] == nil)
         [self dcWriteKey:@"FolderFollow" domain:DC_DOMAIN value:@YES];
-    id sbR = [self dcReadKey:@"CustomCornerRadius" domain:SB_DOMAIN def:@13.0];
-    if ([self dcReadKey:@"CornerRadius" domain:DC_DOMAIN def:nil] == nil)
-        [self dcWriteKey:@"CornerRadius" domain:DC_DOMAIN value:sbR];
+    // ForceCustomCornerRadius 跟随 FolderFollow 开关
+    [self dcWriteKey:@"ForceCustomCornerRadius" domain:SB_DOMAIN value:@(follow && enabled)];
 
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.spark.snowboardprefs/reload"), NULL, NULL, YES);
+        CFSTR("com.spark.snowboard.refresh"), NULL, NULL, YES);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
         CFSTR("com.king.desktopcustom/settings.changed"), NULL, NULL, YES);
 }
