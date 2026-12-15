@@ -1,10 +1,10 @@
-// DesktopCustom 2.3.0 —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 2.4.0 —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
 //
-// 【2.3.0 关键修复 —— 针对真机 2.2.0 反馈】
+// 【2.4.0 关键修复 —— 针对真机 2.2.0 反馈】
 //  1) 2.2.0「改大小只有文件夹里的图标变」根因：2.2.0 只改了 iconImageInfo 结构体，
 //     却没把新的 imageInfo 应用到主屏幕的 SBIconView 上。SBIconView 需要
 //     -setIconImageInfo: 与 -_updateAfterManualIconImageInfoChangeInvalidatingLayout:
-//     才会真正改变桌面图标的占位尺寸。2.3.0 在 refresh 里对 rootFolderController 的
+//     才会真正改变桌面图标的占位尺寸。2.4.0 在 refresh 里对 rootFolderController 的
 //     每个 listView 里的 SBApplicationIcon 视图做这两步（对齐已真机验证的成熟实现）。
 //  2) 2.2.0「圆角」反馈：设置项改名「启用图标圆角」；功能 = 桌面图标本身（continuousCornerRadius
 //     写进 iconImageInfo）+ 文件夹外框背景（layer.cornerRadius continuous）同时变圆角。
@@ -116,7 +116,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.3.0 prefs reloaded");
+    dcLog("DesktopCustom 2.4.0 prefs reloaded");
 }
 
 static BOOL dcWantChange(void) { return dcEnabled && (dcSizeOn || dcCornerOn); }
@@ -202,26 +202,39 @@ static void dcRegisterRoot(id cfg) {
     dcRootCfg = cfg;
 }
 
+// 【黑屏修复 2.4.0】本函数只允许在「SpringBoard 启动完成后」或「用户改设置」时调用，
+// 绝不在 %ctor / iconImageInfo getter 内调用（否则触发递归访问私有单例导致黑屏）。
+static BOOL dcResolvingRoot = NO;
 static id dcRootConfigFromProvider(void) {
-    Class icCls = objc_getClass("SBIconController");
-    id ctrl = (icCls && [icCls respondsToSelector:@selector(sharedInstance)]) ? [icCls sharedInstance] : nil;
-    id mgr = (ctrl && [ctrl respondsToSelector:@selector(iconManager)]) ? [ctrl iconManager] : nil;
-    id provider = nil;
-    if (mgr && [mgr respondsToSelector:@selector(listLayoutProvider)]) provider = [mgr listLayoutProvider];
-    if (!provider && ctrl && [ctrl respondsToSelector:@selector(listLayoutProvider)]) provider = [ctrl listLayoutProvider];
-    if (!provider || ![provider respondsToSelector:@selector(layoutForIconLocation:)]) return nil;
-    id layout = [provider layoutForIconLocation:@"SBIconLocationRoot"];
-    id cfg = (layout && [layout respondsToSelector:@selector(layoutConfiguration)]) ? [layout layoutConfiguration] : nil;
-    if (cfg) dcRegisterRoot(cfg);
+    if (dcResolvingRoot) return nil;         // 重入保护：杜绝递归
+    dcResolvingRoot = YES;
+    id cfg = nil;
+    @try {
+        Class icCls = objc_getClass("SBIconController");
+        id ctrl = (icCls && [icCls respondsToSelector:@selector(sharedInstance)]) ? [icCls sharedInstance] : nil;
+        id mgr = (ctrl && [ctrl respondsToSelector:@selector(iconManager)]) ? [ctrl iconManager] : nil;
+        id provider = nil;
+        if (mgr && [mgr respondsToSelector:@selector(listLayoutProvider)]) provider = [mgr listLayoutProvider];
+        if (!provider && ctrl && [ctrl respondsToSelector:@selector(listLayoutProvider)]) provider = [ctrl listLayoutProvider];
+        if (provider && [provider respondsToSelector:@selector(layoutForIconLocation:)]) {
+            id layout = [provider layoutForIconLocation:@"SBIconLocationRoot"];
+            if (layout && [layout respondsToSelector:@selector(layoutConfiguration)])
+                cfg = [layout layoutConfiguration];
+        }
+        if (cfg) dcRegisterRoot(cfg);
+    } @catch (NSException *e) {
+        dcLog("DesktopCustom 2.4.0 root config resolve exception");
+        cfg = nil;
+    }
+    dcResolvingRoot = NO;
     return cfg;
 }
 
+// 【黑屏修复】纯被动查询：只在已注册集合里判断，绝不主动访问任何 SpringBoard 单例。
+// getter 被 SpringBoard 高频调用，这里必须零副作用、零递归。
 static BOOL dcIsRootConfig(id cfg) {
     if (!cfg) return NO;
-    if (dcRootCfg == cfg || [dcRootCfgSet() containsObject:cfg]) return YES;
-    id rootCfg = dcRootConfigFromProvider();
-    if (rootCfg == cfg) return YES;
-    return NO;
+    return (dcRootCfg == cfg || [dcRootCfgSet() containsObject:cfg]);
 }
 
 // ---- iconImageInfo 源头 hook（只缩放主屏幕 root 配置；folder/资源库不碰）----
@@ -338,7 +351,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 2.3.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 2.4.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -373,10 +386,10 @@ static void dcApplyHomeIcons(void) {
             }
         }
         char buf[160];
-        snprintf(buf, sizeof(buf), "DesktopCustom 2.3.0 apply applied=%lu", (unsigned long)applied);
+        snprintf(buf, sizeof(buf), "DesktopCustom 2.4.0 apply applied=%lu", (unsigned long)applied);
         dcLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.3.0 apply exception");
+        dcLog("DesktopCustom 2.4.0 apply exception");
     }
 }
 
@@ -482,8 +495,22 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 2.3.0 refresh applied");
+        dcLog("DesktopCustom 2.4.0 refresh applied");
     }
+}
+
+// 【黑屏修复 2.4.0】等 SpringBoard 完全启动后再注册 root config 并刷新。
+// 用 dispatch_once 保证通知与延迟兜底只执行一次；回调里才首次触碰私有单例。
+static void dcOnSpringBoardReady(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            dcRootConfigFromProvider();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
+            dcLog("DesktopCustom 2.4.0 springboard ready (deferred, no ctor private access)");
+        }
+    });
 }
 
 static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
@@ -501,7 +528,10 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcReloadPrefs();
-        dcRootConfigFromProvider();   // 尽早识别 root 配置
+        // 【黑屏修复】ctor 内绝不触碰 SBIconController 等私有单例（启动早期未就绪会崩）。
+        // 只用单次延迟兜底：3 秒后 SpringBoard 已完成启动，由 dcOnSpringBoardReady 处理。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ dcOnSpringBoardReady(); });
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
@@ -509,6 +539,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.3.0 ctor (home icon size+corner, folder outer+animation corner)");
+        dcLog("DesktopCustom 2.4.0 ctor (deferred root setup; no startup private access)");
     }
 }
