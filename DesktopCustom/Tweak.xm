@@ -242,7 +242,8 @@ static void dcSetNativeForClass(id obj, NSUInteger cls, SBIconImageInfo info) {
         native = info;
         dcSetNativeForClass(self, cls, native);
     }
-    %orig(dcWantChange() ? dcConfiguredInfo(native) : native);
+    SBIconImageInfo use = dcWantChange() ? dcConfiguredInfo(native) : native;
+    %orig(use, cls);
 }
 
 %end
