@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
-Name: 桌面自定义（图标大小·文件夹圆角）
-Version: 3.7.0
+Name: 桌面自定义（图标大小·圆角）
+Version: 3.8.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -8,11 +8,8 @@ Section: Tweaks
 Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
-Description: 完全独立、自包含的桌面美化插件，不依赖任何第三方主题引擎或插件。
- 直接 hook SpringBoard 原生方法实现：主屏幕桌面图标大小等比可调；桌面图标本身与文件夹外框背景同时变圆角，文件夹开合动画中圆角连续跟随（连续 squircle 曲线）。
- 图标大小与圆角各自独立：大小改变时圆角半径同步等比保持原生 squircle 观感；文件夹收起/展开时外框背景圆角按当前尺寸逐帧计算，动画连续顺滑，不会出现圆形/方形跳变或卡顿。
- .
- 3.7.0 图标本体圆角即时生效修复（DIAG-6 日志实证，完全自研、零依赖）：DIAG-6 证实 3.6.0 的位图 ccr 注入虽随滑块正确变化(DIAG GEN/CACHE ccr=28.8→25.6)，但桌面图标本体 SBIconImageView cr=0.0 masks=0 纹丝不动，真正变圆的是文件夹容器/毛玻璃层(用户看到的"小组件变了、图标没变")——根因是 iOS 15 已缓存的图标位图不因 ccr 改变而重烘焙。本版改为直接给图标本体 SBIconImageView 的 layer 套 continuous 连续圆角 + masksToBounds（半径按 60pt 基准等比，桌面/文件夹内/Dock/资源库一处全覆盖），GPU 裁剪零缓存依赖、滑块即时生效；同时把文件夹图标容器 SBFolderIconImageView/SBIconImageCrossfadeView 从 masks 裁切白名单移除，修掉"文件夹内图标从桌面看右上角被裁"的缺角，背景毛玻璃仍保持圆角。此前 3.6.0 在图标位图生成入口 generateIconImageWithInfo:/iconImageWithInfo: 注入目标圆角并修正缓存 getter（对新生成图标仍有益）；此前 3.5.0 连续插值消除开合动画圆角阶跃；3.2.0 重写大小/圆角生效链路：图标大小在写回 imageInfo 后新增 force_manager_relayout（relayout + layoutIconListsWithAnimationType:forceRelayout:），占位网格真正重算，桌面图标大小立即变化；偏好改为整域一次读取+缓存，杜绝滑块值读到旧值；apply 提前到 SpringBoard applicationDidFinishLaunching: 首帧前；桌面图标圆角由原生 ccr×倍率改为绝对 pt 半径控制（滑块值即半径），避免原生 ccr 为 0 时圆角永为 0。此前 3.1.0 副作用修复：真机 DIAG-2 日志证明 3.0.0 的圆角遍历误伤 SBFloatyFolderScrollView（图标容器）/SBFolderIconImageView（桌面文件夹图标本体）/60x60 内部毛玻璃，被 masksToBounds 裁成圆角导致文件夹内图标缺角；且背景圆角写死 dcCorner*2.9、完全不看 dcScale，调图标大小背景不跟随。本版：圆角遍历改精确白名单(只认背景三类层)+短边>=150 尺寸门槛，杜绝缺角；背景圆角始终跟随圆角滑块与图标大小滑块实时等比变化；force clip 加类名守卫不再给全屏 root 套裁切。此前 3.0.0 根因修复：真机 DIAG 日志证明 cornerOn=0（图标圆角子开关关闭）把所有动画圆角逻辑的 gate 挡死，动画每帧圆角根本没执行；真正画文件夹背景的 MTMaterialView（cr=38 但 masks=0）被类名过滤漏掉、从没被写圆角；且 rad=121 量级失真。本版：文件夹背景圆角只认总开关、彻底与子开关解绑；动画每帧遍历整棵子树并单独 hook 毛玻璃本体（仅文件夹内生效，安全门防误伤通知/控制中心）；圆角量级修正为贴近原生的连续圆角。此前 2.9.0 根因修复：真机 DIAG 日志证明文件夹背景毛玻璃(MTMaterialView cr=38)被外层 SBFloatyFolderBackgroundClipView(cr=0 方角)裁成方形；原圆角遍历被子开关 gate 挡住未执行。本版单独给这个裁剪层加直销连续圆角钩子（只认总开关+最小圆角保底+同步改 mask），双保险。此前 2.8.0 诊断版：新增独立诊断日志 DesktopCustom-DIAG.log（全新文件名，避免与旧日志混淆），ctor 首行加载横幅、运行时类/方法探针、开合动画视图树 dump（class/bounds/圆角/mask/contents）、各 hook 命中标记；不改任何圆角/大小逻辑。用于定位升级后"无变化/方形背景"的真实根因。此前 2.7.0 修复：针对真机视频逐帧定位——文件夹开合动画中背景仍是接近直角的方形、退回桌面时割裂。根因是原生方形由 CAShapeLayer 的 mask.path 绘制（只设 layer.cornerRadius 无效），且缩放动画逐帧走 SBFolderIconZoomAnimator。本版补齐逐帧动画 hook，并在每帧同时改写 layer 圆角与 mask.path 为按当前尺寸计算的连续圆角（GPU 矢量，不烘焙图片），开合全程圆角连续跟随、无圆/方跳变、无卡顿，且不影响 app 图标。此前 2.6.0 补齐了过渡视图 hook，2.5.0 修复大小/圆角不生效，2.4.0 修复注销黑屏。
- 设置页位于「设置 > 桌面自定义」。
- .
- 总开关关闭时插件完全还原 SpringBoard 原生值，不残留。
+Description: 完全独立、零依赖的桌面美化插件，直接 hook SpringBoard 原生方法，无需任何第三方主题引擎。
+ 主屏幕图标大小等比可调；桌面图标本体与文件夹外框同时变圆角，文件夹开合动画中圆角连续跟随，无方形/圆形跳变。
+ 3.8.0：新增「启用小组件圆角」独立开关（默认关闭，绝不裁切小组件内容），修复从桌面看文件夹右上角角标被裁的缺角。
+ 3.7.0：图标本体圆角即时生效（GPU 裁剪，滑块即变）。
+ 设置页位于「设置 > 桌面自定义」，改完返回桌面即可看到效果；总开关关闭时完全还原原生。
