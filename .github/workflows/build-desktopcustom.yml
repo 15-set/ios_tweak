@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15   # 14 对本账号不可用(macos-14-arm64-us-default not supported)；15 可用但偶发排队容量问题，失败时 re-run
+    runs-on: macos-15-intel   # try macos-15-intel
     defaults:
       run:
         working-directory: DesktopCustom
