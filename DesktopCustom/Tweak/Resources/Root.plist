@@ -62,6 +62,18 @@
 		</dict>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>桌面小组件圆角</string>
+			<key>footerText</key><string>默认关闭：小组件保持系统原样，不被裁切、内容完整。开启后仅给小组件背景加温和圆角，不会遮住里面显示的文字和内容。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>启用小组件圆角</string>
+			<key>defaults</key><string>com.king.desktopcustom</string>
+			<key>key</key><string>WidgetCornerEnabled</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>文件夹动画</string>
 			<key>footerText</key><string>开启后文件夹背景圆角在开合动画中逐帧跟随，动画连续顺滑。</string>
 		</dict>
