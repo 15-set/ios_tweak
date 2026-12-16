@@ -1,4 +1,15 @@
-// DesktopCustom 4.0.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 4.1.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+//
+// 【4.1.0 角标位置修复 —— DIAG-10 日志实证】
+//  DIAG-10 铁证：4.0.0 三层 hook 全部命中（DIAG WIDGETCORNER 2220 行 / DIAG BADGEGUARD
+//  2194 行 / DIAG GRIDCORNER 2191 行 / DIAG SCAN 2227-2247 行），但：
+//   ① 角标仍压在图标里：旧 BADGEGUARD 只在 0x0 初始化时机打一次（frame=0,0,0x0
+//      superview=nil），从没动过角标 frame。本版 hook SBIconBadgeView setFrame/layoutSubviews，
+//      把落在图标内部的角标移到右上角外缘（x=sw-bw+10,y=-6），保留 layer 不裁切，加防递归。
+//      诊断改为抓「有 superview 且尺寸有效」的真实位置 + 父视图裁切状态（DIAG BADGEGUARD），
+//      移动时打 DIAG BADGEMOVE。
+//   ② GRIDCORNER 诊断改打实际 rad=side*0.16（原打配置值 corner=26.8，实际 cr=7.2，易误判）。
+//  铁律不变：纯 Objective-C 方法级 hook，零外部依赖，无 timer，不自动 respring。
 //
 // 【4.0.0 根因修复 —— DIAG-8 日志 + 三张真机截图实证】
 //  DIAG-8 铁证：widget 开关 0→1→0 全程没有一条 DIAG WIDGETCORNER —— 4.0.0 的
@@ -337,7 +348,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 4.0.0 prefs reloaded");
+    dcLog("DesktopCustom 4.1.0 prefs reloaded");
     char pb[256];
     snprintf(pb, sizeof(pb), "DIAG PREFS enabled=%d sizeOn=%d cornerOn=%d follow=%d widget=%d corner=%.1f scale=%.2f",
              dcEnabled ? 1 : 0, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0,
@@ -470,7 +481,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.0.0 root config resolve exception");
+        dcLog("DesktopCustom 4.1.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -1030,26 +1041,59 @@ static void dcHandleWidgetView(UIView *v) {
 }
 %end
 
-// ---- 角标：hook SBIconBadgeView 本身（4.0.0 从未 hook，故 BADGEGUARD 0 条）----
-static BOOL dcBadgeViewLogged = NO;
+// ---- 角标：hook SBIconBadgeView 本身，修正位置到图标右上角外缘 + 防裁切 ----
+// DIAG-10 铁证：唯一一条 BADGEGUARD frame=0,0,0x0 superview=nil（2194 行，初始化时机），
+// 旧版只打一次、且从没动过角标 frame —— 角标仍压在图标内部。
+// 本版：① 诊断改抓「有 superview 且尺寸有效」的真实位置（含父视图裁切状态）；
+//      ② setFrame/layoutSubviews 后把落在图标内部的角标移到右上角外缘；
+//      ③ 角标 layer 永远 masks=NO / cr=0，防裁切保留。
+static BOOL dcBadgeFixing = NO;
+static BOOL dcBadgePosLogged = NO;
 static void dcHandleBadge(UIView *v) {
     if (!v || ![v isKindOfClass:[UIView class]]) return;
     @try {
-        if (!dcBadgeViewLogged) {
-            dcBadgeViewLogged = YES;
-            CGRect f = v.frame;
-            UIView *sv = v.superview;
-            char buf[280];
-            snprintf(buf, sizeof(buf),
-                     "DIAG BADGEGUARD frame=%.0f,%.0f,%.0fx%.0f superview=%s",
-                     f.origin.x, f.origin.y, f.size.width, f.size.height,
-                     sv ? (object_getClassName(sv) ?: "?") : "nil");
-            dcDiagLog(buf);
-        }
-        // 角标 layer 永不套圆角/遮罩，杜绝被裁进图标内部
         CALayer *l = v.layer;
         l.masksToBounds = NO;
         if ([l respondsToSelector:@selector(setCornerRadius:)]) l.cornerRadius = 0;
+
+        UIView *sv = v.superview;
+        CGRect f = v.frame;
+        if (!sv || sv.bounds.size.width < 30 || f.size.width < 1) return;
+
+        // 只在布局完成、位置有效时打诊断（旧版在 0x0 初始化时机打，毫无参考价值）
+        if (!dcBadgePosLogged) {
+            dcBadgePosLogged = YES;
+            char buf[320];
+            snprintf(buf, sizeof(buf),
+                     "DIAG BADGEGUARD frame=%.0f,%.0f,%.0fx%.0f superview=%s sb=%.0fx%.0f smasks=%d",
+                     f.origin.x, f.origin.y, f.size.width, f.size.height,
+                     object_getClassName(sv) ?: "?",
+                     sv.bounds.size.width, sv.bounds.size.height,
+                     sv.layer.masksToBounds ? 1 : 0);
+            dcDiagLog(buf);
+        }
+
+        if (dcBadgeFixing) return;
+        // 原生角标位于图标右上角外缘（x≈sw-bw+10, y≈-6）。
+        // 若横向没贴右缘、或纵向没在顶部，判定为「压在图标里」，移到外缘。
+        BOOL insideX = f.origin.x < sv.bounds.size.width - f.size.width - 2;
+        BOOL insideY = f.origin.y > f.size.height * 0.5;
+        if (insideX || insideY) {
+            CGFloat nx = sv.bounds.size.width - f.size.width + 10;
+            CGFloat ny = -6;
+            CGRect nf = CGRectMake(nx, ny, f.size.width, f.size.height);
+            if (!CGRectEqualToRect(nf, f)) {
+                dcBadgeFixing = YES;
+                [v setFrame:nf];
+                dcBadgeFixing = NO;
+                char buf[260];
+                snprintf(buf, sizeof(buf),
+                         "DIAG BADGEMOVE from=%.0f,%.0f to=%.0f,%.0f super=%s",
+                         f.origin.x, f.origin.y, nx, ny,
+                         object_getClassName(sv) ?: "?");
+                dcDiagLog(buf);
+            }
+        }
     } @catch (NSException *e) {}
 }
 
@@ -1071,9 +1115,13 @@ static void dcHandleGridWrapper(UIView *v) {
     @try {
         if (!dcGridLogged) {
             dcGridLogged = YES;
-            char buf[220];
-            snprintf(buf, sizeof(buf), "DIAG GRIDCORNER bounds=%.0fx%.0f corner=%.1f enabled=%d",
-                     v.bounds.size.width, v.bounds.size.height, dcCorner, dcEnabled ? 1 : 0);
+            char buf[240];
+            CGFloat s0 = MIN(v.bounds.size.width, v.bounds.size.height);
+            // 4.1.0：改打【实际应用的圆角 rad=side*0.16】，不再打配置值 dcCorner，
+            // 避免日志显示 corner=26.8、实际 layer cr=7.2 的误判。
+            snprintf(buf, sizeof(buf), "DIAG GRIDCORNER bounds=%.0fx%.0f applied=%.1f cfg=%.1f enabled=%d",
+                     v.bounds.size.width, v.bounds.size.height,
+                     (s0 > 0 ? s0 * 0.16 : 0.0), dcCorner, dcEnabled ? 1 : 0);
             dcDiagLog(buf);
         }
         if (!dcEnabled || !dcCornerOn) {
@@ -1145,7 +1193,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 4.0.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 4.1.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -1218,12 +1266,12 @@ static void dcApplyHomeIcons(void) {
         if (bgR < 12) bgR = 12;
         if (bgR > 288.0 * 0.42) bgR = 288.0 * 0.42;
         char buf[240];
-        snprintf(buf, sizeof(buf), "DesktopCustom 4.0.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
+        snprintf(buf, sizeof(buf), "DesktopCustom 4.1.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
                  (unsigned long)applied, dcScale, dcCorner, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0, iconR, bgR);
         dcLog(buf);
         dcDiagLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.0.0 apply exception");
+        dcLog("DesktopCustom 4.1.0 apply exception");
     }
 }
 
@@ -1436,7 +1484,7 @@ static void dcForceClipCorner(UIView *v) {
             // 圆角（正常动画中应≈rad，静态时 -1 表示无 presentation layer）。
             CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
             char msg[240];
-            snprintf(msg, sizeof(msg), "DIAG HIT 4.0.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
+            snprintf(msg, sizeof(msg), "DIAG HIT 4.1.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
                      rad, side, dcEnabled ? 1 : 0, dcCorner, dcScale, dcSizeOn ? 1 : 0, presCR);
             dcDiagLog(msg);
         }
@@ -1459,7 +1507,7 @@ static void dcDiagReportMaterial(UIView *root) {
             if (strstr(cn, "Material")) {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "DIAG 4.0.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
+                         "DIAG 4.1.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
                          v.layer.cornerRadius, v.layer.masksToBounds,
                          v.bounds.size.width, v.bounds.size.height,
                          dcEnabled ? 1 : 0, dcCorner);
@@ -1525,7 +1573,7 @@ static BOOL dcHit_zoom_anim = NO;
     DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.0.0 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.1.0 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) { dcForceClipCorner(bg); dcApplyCornerTree(bg); }
     dcApplyCornerTree((UIView *)self);
@@ -1637,7 +1685,7 @@ static BOOL dcCrossfadeLogged = NO;
     %orig;
     DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.0.0 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.1.0 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
@@ -1712,7 +1760,7 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
     %orig;
     DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.0.0 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.1.0 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) { dcForceClipCorner(fv); dcApplyCornerTree(fv); dcDiagReportMaterial(fv); }
@@ -1735,7 +1783,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 4.0.0 refresh applied");
+        dcLog("DesktopCustom 4.1.0 refresh applied");
     }
 }
 
@@ -1748,9 +1796,9 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 4.0.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 4.1.0 springboard ready (deferred, no ctor private access)");
             // 3.1.0 诊断：运行时探针（纯读取），报告类/方法存在性
-            dcDiagLog("DIAG ===== DesktopCustom 4.0.0 DIAG build loaded =====");
+            dcDiagLog("DIAG ===== DesktopCustom 4.1.0 DIAG build loaded =====");
             dcDiagProbeClasses();
             // 4.0.0：全类名扫描，抓真机 widget/badge/grid 的真实类名（诊断一次）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -1794,7 +1842,7 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         }
         dcDiagLog("DIAG GEN groups evaluated (cache getter always covers corner)");
         // 4.0.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
-        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.0.0 DIAG dylib LOADED into process =====");
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.1.0 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcReloadPrefs();
@@ -1810,6 +1858,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 4.0.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 4.1.0 ctor (deferred root setup; no startup private access)");
     }
 }
