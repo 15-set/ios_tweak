@@ -1,10 +1,10 @@
-// DesktopCustom 2.5.0 —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 2.6.0 —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
 //
-// 【2.5.0 关键修复 —— 针对真机 2.2.0 反馈】
+// 【2.6.0 关键修复 —— 针对真机 2.2.0 反馈】
 //  1) 2.2.0「改大小只有文件夹里的图标变」根因：2.2.0 只改了 iconImageInfo 结构体，
 //     却没把新的 imageInfo 应用到主屏幕的 SBIconView 上。SBIconView 需要
 //     -setIconImageInfo: 与 -_updateAfterManualIconImageInfoChangeInvalidatingLayout:
-//     才会真正改变桌面图标的占位尺寸。2.5.0 在 refresh 里对 rootFolderController 的
+//     才会真正改变桌面图标的占位尺寸。2.6.0 在 refresh 里对 rootFolderController 的
 //     每个 listView 里的 SBApplicationIcon 视图做这两步（对齐已真机验证的成熟实现）。
 //  2) 2.2.0「圆角」反馈：设置项改名「启用图标圆角」；功能 = 桌面图标本身（continuousCornerRadius
 //     写进 iconImageInfo）+ 文件夹外框背景（layer.cornerRadius continuous）同时变圆角。
@@ -21,6 +21,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <math.h>
+#include <string.h>
 #include <sys/types.h>
 #include <sys/time.h>
 #include <fcntl.h>
@@ -116,7 +117,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.5.0 prefs reloaded");
+    dcLog("DesktopCustom 2.6.0 prefs reloaded");
 }
 
 static BOOL dcWantChange(void) { return dcEnabled && (dcSizeOn || dcCornerOn); }
@@ -202,7 +203,7 @@ static void dcRegisterRoot(id cfg) {
     dcRootCfg = cfg;
 }
 
-// 【黑屏修复 2.5.0】本函数只允许在「SpringBoard 启动完成后」或「用户改设置」时调用，
+// 【黑屏修复 2.6.0】本函数只允许在「SpringBoard 启动完成后」或「用户改设置」时调用，
 // 绝不在 %ctor / iconImageInfo getter 内调用（否则触发递归访问私有单例导致黑屏）。
 static BOOL dcResolvingRoot = NO;
 static id dcRootConfigFromProvider(void) {
@@ -223,7 +224,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.5.0 root config resolve exception");
+        dcLog("DesktopCustom 2.6.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -344,7 +345,7 @@ static void dcApplyHomeIcons(void) {
         SBIconImageInfo info = [rootCfg iconImageInfo];   // getter hook 已返回目标值
         if (!dcInfoValid(info)) return;
 
-        // 【2.5.0 关键修复】SpringBoard 布局时直接读 config 内部状态，绕过 getter hook。
+        // 【2.6.0 关键修复】SpringBoard 布局时直接读 config 内部状态，绕过 getter hook。
         // 必须把缩放后的 info 用写保护写回 config，桌面图标才会真正改变尺寸/圆角。
         // dcWritingInfo=YES 让 setIconImageInfo: hook 不把缩放值误存为新的 native 基准。
         if ([rootCfg respondsToSelector:@selector(setIconImageInfo:)]) {
@@ -373,7 +374,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 2.5.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 2.6.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -426,10 +427,10 @@ static void dcApplyHomeIcons(void) {
             }
         }
         char buf[160];
-        snprintf(buf, sizeof(buf), "DesktopCustom 2.5.0 apply applied=%lu", (unsigned long)applied);
+        snprintf(buf, sizeof(buf), "DesktopCustom 2.6.0 apply applied=%lu", (unsigned long)applied);
         dcLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.5.0 apply exception");
+        dcLog("DesktopCustom 2.6.0 apply exception");
     }
 }
 
@@ -522,6 +523,63 @@ static void dcApplyFolderCorner(id obj) {
 - (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
 %end
 
+// ====================================================================
+// 【2.6.0 真机 hook 点】开合动画时"底层原生方形动画"的根治
+// 反汇编真机 SnowBoard（已验证文件夹圆角动画）确认，动画过渡走这两条路径：
+//   SBIconImageCrossfadeView : _updateCornerMask / prepareGeometry
+//   SBFolderIconZoomAnimator : _performAnimationToFraction:withCentralAnimationSettings:
+//                              delay:alreadyAnimating:sharedCompletion:
+// 当前实现只 hook 了 SBFolderIconImageView/setFloatyFolderCrossfadeFraction:，
+// 不是底层方形来源，所以一直看到原生方形。2.6.0 补齐真机 hook 点。
+// 真机 _updateCornerMask 内部检查 SBIconImageView（app 图标）后跳过它，
+// 只给背景/裁剪层套圆角 —— 这里照做：跳过 app 图标层，其余层套 continuous 圆角。
+// 全程 layer cornerCurve（GPU 渲染），不烘焙图片，无卡顿/无圆方跳变。
+// ====================================================================
+static BOOL dcCrossfadeLogged = NO;
+
+static void dcApplyCrossfadeCornerTree(UIView *root) {
+    if (!root || ![root isKindOfClass:[UIView class]]) return;
+    @try {
+        // 广度遍历，有限深度，给背景/裁剪/容器层套 continuous 圆角；
+        // 跳过 app 图标本身（SBIconImageView），避免把图标切圆角（2.1.1 老毛病）。
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+        NSInteger budget = 256;
+        while (queue.count && budget-- > 0) {
+            UIView *v = [queue objectAtIndex:0];
+            [queue removeObjectAtIndex:0];
+            if (![v isKindOfClass:[UIView class]]) continue;
+            const char *cn = object_getClassName(v);
+            BOOL isAppIcon = (cn && strstr(cn, "SBIconImageView") != NULL);
+            if (!isAppIcon) dcApplyFolderCorner(v);
+            NSArray *subs = [v subviews];
+            for (UIView *s in subs) {
+                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+            }
+        }
+    } @catch (NSException *e) {}
+}
+
+%hook SBIconImageCrossfadeView
+// crossfade 过渡视图：动画中系统会调用它更新圆角遮罩，orig 后用 continuous 圆角覆盖底层方形
+- (void)_updateCornerMask {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.6.0 crossfade corner hook active"); }
+    dcApplyCrossfadeCornerTree((UIView *)self);
+}
+- (void)prepareGeometry {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    dcApplyCrossfadeCornerTree((UIView *)self);
+}
+// 动画每帧布局都会触发 layoutSubviews：逐帧按当前 bounds 重算圆角，连续跟随、无跳变。
+- (void)layoutSubviews {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    dcApplyCrossfadeCornerTree((UIView *)self);
+}
+%end
+
 // ---- 设置变更后：安全刷新 ----
 static void dcRefreshIcons(void) {
     @autoreleasepool {
@@ -535,11 +593,11 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 2.5.0 refresh applied");
+        dcLog("DesktopCustom 2.6.0 refresh applied");
     }
 }
 
-// 【黑屏修复 2.5.0】等 SpringBoard 完全启动后再注册 root config 并刷新。
+// 【黑屏修复 2.6.0】等 SpringBoard 完全启动后再注册 root config 并刷新。
 // 用 dispatch_once 保证通知与延迟兜底只执行一次；回调里才首次触碰私有单例。
 static void dcOnSpringBoardReady(void) {
     static dispatch_once_t once;
@@ -548,7 +606,7 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 2.5.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 2.6.0 springboard ready (deferred, no ctor private access)");
         }
     });
 }
@@ -579,6 +637,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.5.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 2.6.0 ctor (deferred root setup; no startup private access)");
     }
 }
