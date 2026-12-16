@@ -1,4 +1,4 @@
-// DesktopCustom 2.7.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 2.8.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
 //
 // 【2.7.0 精准修复 —— 用户视频实证：文件夹开合动画中背景仍是方形、回桌面割裂】
 //  2.6.0 只 hook 了 SBIconImageCrossfadeView 的少数回调，漏掉两个真机关键路径：
@@ -47,6 +47,9 @@ typedef struct {
 #define DC_NOTIFY   @"com.king.desktopcustom/settings.changed"
 #define DC_LOG      @"/var/mobile/Library/Logs/DesktopCustom.log"
 #define DC_LOG_JB   @"/var/jb/var/mobile/Library/Logs/DesktopCustom.log"
+// 2.8.0 诊断专用：全新文件名，彻底区分新旧日志，避免误读旧文件
+#define DC_DIAG_LOG    @"/var/mobile/Library/Logs/DesktopCustom-DIAG.log"
+#define DC_DIAG_LOG_JB @"/var/jb/var/mobile/Library/Logs/DesktopCustom-DIAG.log"
 
 @interface NSObject (DCExt)
 + (id)sharedInstance;
@@ -104,6 +107,122 @@ static void dcLog(const char *msg) {
     close(fd);
 }
 
+// 2.8.0 诊断日志：写到独立文件，确认新版是否真的加载
+static void dcDiagLog(const char *msg) {
+    int fd = open([DC_DIAG_LOG UTF8String], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) fd = open([DC_DIAG_LOG_JB UTF8String], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    struct timeval tv; gettimeofday(&tv, NULL);
+    char line[1024];
+    int n = snprintf(line, sizeof(line), "[%ld.%06ld] %s\n", (long)tv.tv_sec, (long)tv.tv_usec, msg);
+    if (n > 0) (void)write(fd, line, (size_t)n);
+    close(fd);
+}
+
+// 2.8.0 运行时探针：只用 objc_getClass / instancesRespondToSelector 纯读取，
+// 不 hook 任何新方法、不改任何行为，绝对安全。目的是回答：
+//   (1) 我 hook 的那些类在这台 iOS 15.3.1 上到底存不存在；
+//   (2) 那些方法到底有没有实现（存在性 ≠ 是否被调用，将被 hook 命中日志回答）。
+static void dcDiagProbeClasses(void) {
+    const char *clsNames[] = {
+        "SBFloatyFolderView", "SBFolderIconImageView", "SBFolderIconView",
+        "SBFolderIconBackgroundView", "SBFloatyFolderBackgroundClipView",
+        "SBIconImageCrossfadeView", "SBFolderIconZoomAnimator",
+        "SBFloatyFolderContentView", "SBFloatyFolderScrollView",
+        "SBIconImageView", "SBIconView", "SBFolderView", "SBFolderController",
+        "SBFolderIconZoomView", "SBIconZoomAnimator", NULL
+    };
+    const char *selNames[] = {
+        "layoutSubviews", "bounds", "setBounds:", "cornerRadius", "setCornerRadius:",
+        "_updateCornerMask", "prepareGeometry", "updateCorners", "setMaskedCorners:",
+        "setFloatyFolderCrossfadeFraction:", "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:",
+        "prepareToCrossfadeImageWithView:crossfadeType:maskCorners:trueCrossfade:anchorPoint:",
+        "_performAnimationToFraction:withCentralAnimationSettings:delay:alreadyAnimating:sharedCompletion:",
+        "backgroundView", "mask", "setMask:", NULL
+    };
+    int ci = 0;
+    for (; clsNames[ci]; ci++) {
+        Class c = objc_getClass(clsNames[ci]);
+        char buf[900];
+        if (!c) {
+            snprintf(buf, sizeof(buf), "DIAG PROBE class %-36s = MISSING", clsNames[ci]);
+            dcDiagLog(buf);
+            continue;
+        }
+        // 逐方法探测，拼一条紧凑日志
+        size_t used = 0;
+        buf[0] = '\0';
+        snprintf(buf, sizeof(buf), "DIAG PROBE class %-36s = PRESENT", clsNames[ci]);
+        used = strlen(buf);
+        for (int si = 0; selNames[si] && used + 90 < sizeof(buf); si++) {
+            BOOL has = [c instancesRespondToSelector:NSSelectorFromString([NSString stringWithUTF8String:selNames[si]])];
+            if (has) {
+                snprintf(buf + used, sizeof(buf) - used, " | %s", selNames[si]);
+                used = strlen(buf);
+            }
+        }
+        dcDiagLog(buf);
+    }
+}
+
+// 2.8.0 视图树 dump：在动画/布局回调里把文件夹相关视图的结构打印出来，
+// 直接看清楚"方形"到底是哪一层、layer 圆角与 mask 状态如何。
+// 有次数与时间节流，避免刷屏与耗电。
+static int   dcDiagDumpCount = 0;
+static NSTimeInterval dcDiagLastDump = 0;
+
+static void dcDiagDumpTree(UIView *root, const char *tag) {
+    if (root == nil || ![root isKindOfClass:[UIView class]]) return;
+    if (dcDiagDumpCount >= 6) return;                 // 整个会话最多 6 次
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - dcDiagLastDump < 0.4) return;            // 0.4s 节流
+    dcDiagLastDump = now;
+    dcDiagDumpCount++;
+
+    char head[256];
+    snprintf(head, sizeof(head), "DIAG TREE [%s] dump#%d root=%s bounds=%.0fx%.0f",
+             tag, dcDiagDumpCount, object_getClassName(root) ?: "?",
+             root.bounds.size.width, root.bounds.size.height);
+    dcDiagLog(head);
+
+    @try {
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+        int budget = 80;                               // 最多 80 个节点
+        while (queue.count && budget-- > 0) {
+            UIView *v = [queue objectAtIndex:0];
+            [queue removeObjectAtIndex:0];
+            if (![v isKindOfClass:[UIView class]]) continue;
+            CALayer *layer = v.layer;
+            const char *cn = object_getClassName(v) ?: "?";
+            CALayer *mask = layer.mask;
+            const char *maskDesc = "none";
+            char maskBuf[128];
+            if (mask) {
+                const char *mcn = object_getClassName(mask) ?: "?";
+                const char *shape = ([mask isKindOfClass:[CAShapeLayer class]] &&
+                                     ((CAShapeLayer *)mask).path != NULL) ? "path" : "nopath";
+                snprintf(maskBuf, sizeof(maskBuf), "mask=%s/%s(%.0fx%.0f)", mcn, shape,
+                         mask.bounds.size.width, mask.bounds.size.height);
+                maskDesc = maskBuf;
+            }
+            const char *contents = "nil";
+            id c = layer.contents;
+            if (c) contents = [c isKindOfClass:[UIImage class]] ? "CGImage" : object_getClassName(c) ?: "obj";
+            char line[700];
+            snprintf(line, sizeof(line),
+                     "DIAG   %-38s b=%.0fx%.0f cr=%.1f masks=%d %s contents=%s hidden=%d alpha=%.2f",
+                     cn, v.bounds.size.width, v.bounds.size.height, layer.cornerRadius,
+                     layer.masksToBounds, maskDesc, contents, v.hidden, v.alpha);
+            dcDiagLog(line);
+            for (UIView *s in [v subviews]) {
+                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+            }
+        }
+    } @catch (NSException *e) {
+        dcDiagLog("DIAG TREE dump exception");
+    }
+}
+
 static id dcPref(id key, id def) {
     id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
                                                        (__bridge CFStringRef)DC_DOMAIN));
@@ -134,7 +253,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.7.0 prefs reloaded");
+    dcLog("DesktopCustom 2.8.0 prefs reloaded");
 }
 
 static BOOL dcWantChange(void) { return dcEnabled && (dcSizeOn || dcCornerOn); }
@@ -241,7 +360,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.7.0 root config resolve exception");
+        dcLog("DesktopCustom 2.8.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -391,7 +510,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 2.7.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 2.8.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -444,10 +563,10 @@ static void dcApplyHomeIcons(void) {
             }
         }
         char buf[160];
-        snprintf(buf, sizeof(buf), "DesktopCustom 2.7.0 apply applied=%lu", (unsigned long)applied);
+        snprintf(buf, sizeof(buf), "DesktopCustom 2.8.0 apply applied=%lu", (unsigned long)applied);
         dcLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.7.0 apply exception");
+        dcLog("DesktopCustom 2.8.0 apply exception");
     }
 }
 
@@ -550,12 +669,20 @@ static __weak UIView *dcActiveFolderView = nil;
 static __weak UIView *dcActiveFolderIcon = nil;
 static BOOL dcAnimLogged = NO;
 
+// 2.8.0 每个 hook 命中标记（一次即可，回答"到底有没有被调用"）
+static BOOL dcHit_floaty_init = NO, dcHit_floaty_layout = NO, dcHit_floaty_bounds = NO;
+static BOOL dcHit_icon_crossfade = NO, dcHit_icon_prepare = NO, dcHit_icon_layout = NO;
+static BOOL dcHit_crossfade_updatemask = NO, dcHit_crossfade_prepgeom = NO, dcHit_crossfade_layout = NO;
+static BOOL dcHit_zoom_anim = NO;
+#define DCDIAG_HIT(flag, name) do { if (!(flag)) { (flag) = YES; dcDiagLog("DIAG HIT " name); } } while (0)
+
 %hook SBFloatyFolderView
 - (id)initWithConfiguration:(id)configuration {
     id inst = %orig;
     if (inst) {
         if (dcFolderViews) [dcFolderViews addObject:inst];
         dcActiveFolderView = (UIView *)inst;
+        DCDIAG_HIT(dcHit_floaty_init, "SBFloatyFolderView initWithConfiguration:");
     }
     return inst;
 }
@@ -566,9 +693,18 @@ static BOOL dcAnimLogged = NO;
     return rad > 0 ? rad : orig;
 }
 - (void)setCornerRadius:(double)radius { %orig; dcApplyCornerTree((UIView *)self); }
-- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
+- (void)layoutSubviews {
+    %orig;
+    DCDIAG_HIT(dcHit_floaty_layout, "SBFloatyFolderView layoutSubviews");
+    dcApplyCornerTree((UIView *)self);
+    dcDiagDumpTree((UIView *)self, "floaty-layout");
+}
 // 开合动画中 frame/bounds 每帧变化：逐帧重算，圆角连续跟随
-- (void)setBounds:(CGRect)bounds { %orig; dcApplyCornerTree((UIView *)self); }
+- (void)setBounds:(CGRect)bounds {
+    %orig;
+    DCDIAG_HIT(dcHit_floaty_bounds, "SBFloatyFolderView setBounds:");
+    dcApplyCornerTree((UIView *)self);
+}
 - (void)setFrame:(CGRect)frame { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
@@ -576,20 +712,27 @@ static BOOL dcAnimLogged = NO;
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
+    DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 2.7.0 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 2.8.0 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) dcApplyCornerTree(bg);
     dcApplyCornerTree((UIView *)self);
+    dcDiagDumpTree((UIView *)self, "icon-crossfade");
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
     %orig;
+    DCDIAG_HIT(dcHit_icon_prepare, "SBFolderIconImageView prepareToCrossfadeWithFloatyFolderView:");
     dcActiveFolderIcon = (UIView *)self;
     if (view) dcActiveFolderView = (UIView *)view;
     if (dcEnabled && dcCornerOn && dcFolderFollow) dcApplyCornerTree((UIView *)view);
 }
-- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
+- (void)layoutSubviews {
+    %orig;
+    DCDIAG_HIT(dcHit_icon_layout, "SBFolderIconImageView layoutSubviews");
+    dcApplyCornerTree((UIView *)self);
+}
 %end
 
 %hook SBFloatyFolderBackgroundClipView
@@ -618,14 +761,17 @@ static BOOL dcCrossfadeLogged = NO;
 %hook SBIconImageCrossfadeView
 - (void)_updateCornerMask {
     %orig;
+    DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.7.0 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.8.0 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
     %orig;
+    DCDIAG_HIT(dcHit_crossfade_prepgeom, "SBIconImageCrossfadeView prepareGeometry");
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
     dcApplyCornerTree((UIView *)self);
+    dcDiagDumpTree((UIView *)self, "crossfade-geom");
 }
 - (void)updateCorners {
     %orig;
@@ -645,8 +791,10 @@ static BOOL dcCrossfadeLogged = NO;
 }
 - (void)layoutSubviews {
     %orig;
+    DCDIAG_HIT(dcHit_crossfade_layout, "SBIconImageCrossfadeView layoutSubviews");
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
     dcApplyCornerTree((UIView *)self);
+    dcDiagDumpTree((UIView *)self, "crossfade-layout");
 }
 %end
 
@@ -654,12 +802,14 @@ static BOOL dcCrossfadeLogged = NO;
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
+    DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.7.0 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.8.0 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) dcApplyCornerTree(fv);
     if (fi) dcApplyCornerTree(fi);
+    dcDiagLog("DIAG ZOOM anim frame hit");
 }
 %end
 
@@ -676,7 +826,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 2.7.0 refresh applied");
+        dcLog("DesktopCustom 2.8.0 refresh applied");
     }
 }
 
@@ -689,7 +839,10 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 2.7.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 2.8.0 springboard ready (deferred, no ctor private access)");
+            // 2.8.0 诊断：运行时探针（纯读取），报告类/方法存在性
+            dcDiagLog("DIAG ===== DesktopCustom 2.8.0 DIAG build loaded =====");
+            dcDiagProbeClasses();
         }
     });
 }
@@ -706,6 +859,8 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
 %ctor {
     @autoreleasepool {
         %init;
+        // 2.8.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 2.8.0 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcReloadPrefs();
@@ -720,6 +875,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.7.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 2.8.0 ctor (deferred root setup; no startup private access)");
     }
 }
