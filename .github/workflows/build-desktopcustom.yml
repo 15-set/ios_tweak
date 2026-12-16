@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14   # macos-15 池持续无容量（job 排队15分钟被平台取消），14 同为 arm64 hosted 池
+    runs-on: macos-15   # 14 对本账号不可用(macos-14-arm64-us-default not supported)；15 可用但偶发排队容量问题，失败时 re-run
     defaults:
       run:
         working-directory: DesktopCustom
