@@ -136,7 +136,7 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-// 首次进入写默认值；3.9.0 只更新版本标记，不重置用户已有开关
+// 首次进入写默认值；4.0.0 只更新版本标记，不重置用户已有开关
 - (void)dcEnsureDefaults {
     NSDictionary *defaults = @{
         @"Enabled":         @YES,
@@ -145,7 +145,7 @@
         @"CornerEnabled":   @YES,
         @"CornerRadius":    @13.0,
         @"FolderFollow":    @YES,
-        @"WidgetCornerEnabled": @NO   // 3.9.0：小组件圆角默认关闭，绝不误伤 widget
+        @"WidgetCornerEnabled": @NO   // 4.0.0：小组件圆角默认关闭，绝不误伤 widget
     };
     BOOL wrote = NO;
     for (NSString *k in defaults) {
@@ -154,8 +154,8 @@
             wrote = YES;
         }
     }
-    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"3.9.0"]) {
-        [self dcWriteKey:@"AppliedVersion" value:@"3.9.0"];
+    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"4.0.0"]) {
+        [self dcWriteKey:@"AppliedVersion" value:@"4.0.0"];
         wrote = YES;
     }
     if (wrote) [self dcPostChanged];
