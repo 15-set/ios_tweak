@@ -1,4 +1,14 @@
-// DesktopCustom 2.6.0 —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 2.7.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+//
+// 【2.7.0 精准修复 —— 用户视频实证：文件夹开合动画中背景仍是方形、回桌面割裂】
+//  2.6.0 只 hook 了 SBIconImageCrossfadeView 的少数回调，漏掉两个真机关键路径：
+//   (a) 开合缩放动画真正逐帧走 SBFolderIconZoomAnimator 的 _performAnimationToFraction:...
+//       —— 不 hook 它，动画中每一帧的背包矩形都由原生按方形/小圆角重画；
+//   (b) 原生方形不是 layer.cornerRadius，而是 CAShapeLayer 的 mask.path（系统画圆角遮罩）。
+//       只设 layer.cornerRadius 对 mask 无效，必须把 mask.path 也换成圆角路径。
+//  2.7.0 补齐：逐帧动画 hook + 遍历视图树同时改 layer 圆角与 mask.path（都是 GPU 矢量，
+//  不烘焙图片、无图片上下文、无卡顿）；按当前 bounds 实时算半径 → 连续跟随、圆/方不跳变。
+//  只跳过 app 图标层 SBIconImageView，不影响图标本身。其余逻辑零改动。
 //
 // 【2.6.0 关键修复 —— 针对真机 2.2.0 反馈】
 //  1) 2.2.0「改大小只有文件夹里的图标变」根因：2.2.0 只改了 iconImageInfo 结构体，
@@ -66,6 +76,13 @@ typedef struct {
 - (double)cornerRadius;
 - (void)setCornerRadius:(double)radius;
 - (id)backgroundView;
+// 2.7.0：真机圆角/动画路径（selector 来自真机 SnowBoard 反汇编实证，仅字符串引用，零依赖）
+- (void)updateCorners;
+- (void)setMaskedCorners:(NSUInteger)corners;
+- (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion;
+- (void)prepareToCrossfadeImageWithView:(id)view crossfadeType:(NSInteger)type maskCorners:(BOOL)maskCorners trueCrossfade:(BOOL)trueCrossfade anchorPoint:(CGPoint)anchorPoint;
+- (void)setBounds:(CGRect)bounds;
+- (void)setFrame:(CGRect)frame;
 @end
 
 // ---- 事件驱动偏好 ----
@@ -117,7 +134,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 2.6.0 prefs reloaded");
+    dcLog("DesktopCustom 2.7.0 prefs reloaded");
 }
 
 static BOOL dcWantChange(void) { return dcEnabled && (dcSizeOn || dcCornerOn); }
@@ -224,7 +241,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.6.0 root config resolve exception");
+        dcLog("DesktopCustom 2.7.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -374,7 +391,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 2.6.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 2.7.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -427,10 +444,10 @@ static void dcApplyHomeIcons(void) {
             }
         }
         char buf[160];
-        snprintf(buf, sizeof(buf), "DesktopCustom 2.6.0 apply applied=%lu", (unsigned long)applied);
+        snprintf(buf, sizeof(buf), "DesktopCustom 2.7.0 apply applied=%lu", (unsigned long)applied);
         dcLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 2.6.0 apply exception");
+        dcLog("DesktopCustom 2.7.0 apply exception");
     }
 }
 
@@ -457,42 +474,102 @@ static void dcPurgeCaches(void) {
 }
 
 // ---- 文件夹【外框】圆角：continuous 曲线 + 按 bounds 实时算 ----
-static void dcApplyFolderCorner(id obj) {
-    if (!dcEnabled || !dcCornerOn || obj == nil) return;
-    if (![obj respondsToSelector:@selector(bounds)] || ![obj respondsToSelector:@selector(layer)]) return;
-    UIView *v = (UIView *)obj;
-    CALayer *layer = v.layer;
+// 2.7.0 根因修复：原生"方形"不是 layer.cornerRadius，而是 CAShapeLayer 的 mask.path。
+// 只设 layer.cornerRadius 时 mask 仍然是方形 → 视觉上还是直角。这里同时把 mask.path
+// 换成按当前 bounds 算出的圆角路径（GPU 矢量，非图片烘焙），layer 本身也设 continuous。
+static CGFloat dcFolderRadius(CGRect b) {
+    CGFloat side = MIN(b.size.width, b.size.height);
+    if (side <= 0) return 0;
+    CGFloat rad = side * 0.22 * (dcCorner / 13.3);
+    if (rad < 1) rad = 1;
+    if (rad > side / 2.0) rad = side / 2.0;
+    return rad;
+}
+
+static void dcRoundOneLayer(CALayer *layer, CGRect bounds) {
     if (!layer) return;
     @try {
-        CGFloat side = MIN(v.bounds.size.width, v.bounds.size.height);
-        if (side <= 0) return;
-        CGFloat rad = side * 0.22 * (dcCorner / 13.3);
-        if (rad < 1) rad = 1;
-        if (rad > side / 2.0) rad = side / 2.0;
+        CGFloat rad = dcFolderRadius(bounds);
+        if (rad <= 0) return;
         if ([layer respondsToSelector:@selector(setCornerCurve:)])
             layer.cornerCurve = kCACornerCurveContinuous;
         layer.masksToBounds = YES;
         layer.cornerRadius = rad;
+
+        // 关键：系统用 mask.path 画遮罩时，覆盖为圆角
+        CALayer *m = layer.mask;
+        if (m && [m isKindOfClass:[CAShapeLayer class]]) {
+            CAShapeLayer *sl = (CAShapeLayer *)m;
+            CGRect mb = m.bounds;
+            if (mb.size.width > 0 && mb.size.height > 0) {
+                CGFloat mrad = MIN(rad, MIN(mb.size.width, mb.size.height) / 2.0);
+                if (mrad < 1) mrad = 1;
+                UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:
+                                   CGRectMake(0, 0, mb.size.width, mb.size.height)
+                                                                cornerRadius:mrad];
+                sl.path = p.CGPath;
+            }
+        }
     } @catch (NSException *e) {}
 }
+
+// 只给"文件夹视觉层"套圆角：跳过 app 图标与文字标签，避免误裁。
+static BOOL dcIsFolderVisual(const char *cn, BOOL isRoot, CALayer *layer) {
+    if (isRoot) return YES;
+    if (!cn) return (layer.mask != nil);
+    if (strstr(cn, "SBIconImageView") || strstr(cn, "Label") || strstr(cn, "Text")) return NO;
+    if (strstr(cn, "Folder") || strstr(cn, "Crossfade") || strstr(cn, "Background") ||
+        strstr(cn, "Clip") || strstr(cn, "IconImage") || strstr(cn, "Blur")) return YES;
+    return (layer.mask != nil);
+}
+
+// 2.7.0：遍历视图树，layer 圆角与 mask.path 一起改（动画中逐帧调用）
+static void dcApplyCornerTree(UIView *root) {
+    if (!dcEnabled || !dcCornerOn || root == nil || ![root isKindOfClass:[UIView class]]) return;
+    @try {
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+        NSInteger budget = 160;
+        while (queue.count && budget-- > 0) {
+            UIView *v = [queue objectAtIndex:0];
+            [queue removeObjectAtIndex:0];
+            if (![v isKindOfClass:[UIView class]]) continue;
+            CALayer *layer = v.layer;
+            const char *cn = object_getClassName(v);
+            if (dcIsFolderVisual(cn, (v == root), layer)) {
+                dcRoundOneLayer(layer, v.bounds);
+            }
+            for (UIView *s in [v subviews]) {
+                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+            }
+        }
+    } @catch (NSException *e) {}
+}
+
+// 动画期间记录活跃视图：缩放动画的主体是桌面文件夹图标 + 展开后的浮动文件夹
+static __weak UIView *dcActiveFolderView = nil;
+static __weak UIView *dcActiveFolderIcon = nil;
+static BOOL dcAnimLogged = NO;
 
 %hook SBFloatyFolderView
 - (id)initWithConfiguration:(id)configuration {
     id inst = %orig;
-    if (inst && dcFolderViews) [dcFolderViews addObject:inst];
+    if (inst) {
+        if (dcFolderViews) [dcFolderViews addObject:inst];
+        dcActiveFolderView = (UIView *)inst;
+    }
     return inst;
 }
 - (double)cornerRadius {
     double orig = %orig;
     if (!dcEnabled || !dcCornerOn || ![(id)self respondsToSelector:@selector(bounds)]) return orig;
-    CGRect b = [(id)self bounds];
-    CGFloat side = MIN(b.size.width, b.size.height);
-    if (side <= 0) return orig;
-    double rad = side * 0.22 * (dcCorner / 13.3);
+    double rad = dcFolderRadius([(id)self bounds]);
     return rad > 0 ? rad : orig;
 }
-- (void)setCornerRadius:(double)radius { %orig; dcApplyFolderCorner(self); }
-- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+- (void)setCornerRadius:(double)radius { %orig; dcApplyCornerTree((UIView *)self); }
+- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
+// 开合动画中 frame/bounds 每帧变化：逐帧重算，圆角连续跟随
+- (void)setBounds:(CGRect)bounds { %orig; dcApplyCornerTree((UIView *)self); }
+- (void)setFrame:(CGRect)frame { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
 // 开合动画逐帧跟随圆角
@@ -500,83 +577,87 @@ static void dcApplyFolderCorner(id obj) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    dcActiveFolderIcon = (UIView *)self;
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 2.7.0 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
-    if (bg) dcApplyFolderCorner(bg);
-    dcApplyFolderCorner(self);
+    if (bg) dcApplyCornerTree(bg);
+    dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
     %orig;
-    if (dcEnabled && dcCornerOn && dcFolderFollow) dcApplyFolderCorner(view);
+    if (dcEnabled && dcCornerOn && dcFolderFollow) dcApplyCornerTree((UIView *)view);
 }
-- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
 %hook SBFloatyFolderBackgroundClipView
-- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
 %hook SBFolderIconBackgroundView
-- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
 %hook SBFolderIconView
-- (void)layoutSubviews { %orig; dcApplyFolderCorner(self); }
+- (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
 %end
 
 // ====================================================================
-// 【2.6.0 真机 hook 点】开合动画时"底层原生方形动画"的根治
-// 反汇编真机 SnowBoard（已验证文件夹圆角动画）确认，动画过渡走这两条路径：
-//   SBIconImageCrossfadeView : _updateCornerMask / prepareGeometry
-//   SBFolderIconZoomAnimator : _performAnimationToFraction:withCentralAnimationSettings:
-//                              delay:alreadyAnimating:sharedCompletion:
-// 当前实现只 hook 了 SBFolderIconImageView/setFloatyFolderCrossfadeFraction:，
-// 不是底层方形来源，所以一直看到原生方形。2.6.0 补齐真机 hook 点。
-// 真机 _updateCornerMask 内部检查 SBIconImageView（app 图标）后跳过它，
-// 只给背景/裁剪层套圆角 —— 这里照做：跳过 app 图标层，其余层套 continuous 圆角。
-// 全程 layer cornerCurve（GPU 渲染），不烘焙图片，无卡顿/无圆方跳变。
+// 【2.7.0 真机 hook 点】视频实证：开合动画中背景是方形，回桌面割裂。
+// 反汇编真机 SnowBoard（已验证文件夹圆角动画）确认两条关键路径：
+//   SBIconImageCrossfadeView : _updateCornerMask / prepareGeometry / updateCorners /
+//                              setMaskedCorners: / prepareToCrossfadeImageWithView:...
+//   SBFolderIconZoomAnimator : _performAnimationToFraction:...  ← 缩放动画真正逐帧路径
+// 2.6.0 漏掉后者，且只设 layer.cornerRadius 不改 mask.path（系统用 mask 画方形遮罩）。
+// 2.7.0 全部补齐：逐帧 + layer 与 mask 双改，按当前 bounds 实时算 continuous 圆角。
 // ====================================================================
 static BOOL dcCrossfadeLogged = NO;
 
-static void dcApplyCrossfadeCornerTree(UIView *root) {
-    if (!root || ![root isKindOfClass:[UIView class]]) return;
-    @try {
-        // 广度遍历，有限深度，给背景/裁剪/容器层套 continuous 圆角；
-        // 跳过 app 图标本身（SBIconImageView），避免把图标切圆角（2.1.1 老毛病）。
-        NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
-        NSInteger budget = 256;
-        while (queue.count && budget-- > 0) {
-            UIView *v = [queue objectAtIndex:0];
-            [queue removeObjectAtIndex:0];
-            if (![v isKindOfClass:[UIView class]]) continue;
-            const char *cn = object_getClassName(v);
-            BOOL isAppIcon = (cn && strstr(cn, "SBIconImageView") != NULL);
-            if (!isAppIcon) dcApplyFolderCorner(v);
-            NSArray *subs = [v subviews];
-            for (UIView *s in subs) {
-                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
-            }
-        }
-    } @catch (NSException *e) {}
-}
-
 %hook SBIconImageCrossfadeView
-// crossfade 过渡视图：动画中系统会调用它更新圆角遮罩，orig 后用 continuous 圆角覆盖底层方形
 - (void)_updateCornerMask {
     %orig;
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.6.0 crossfade corner hook active"); }
-    dcApplyCrossfadeCornerTree((UIView *)self);
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.7.0 crossfade corner hook active"); }
+    dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
     %orig;
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
-    dcApplyCrossfadeCornerTree((UIView *)self);
+    dcApplyCornerTree((UIView *)self);
 }
-// 动画每帧布局都会触发 layoutSubviews：逐帧按当前 bounds 重算圆角，连续跟随、无跳变。
+- (void)updateCorners {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    dcApplyCornerTree((UIView *)self);
+}
+- (void)setMaskedCorners:(NSUInteger)corners {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    dcApplyCornerTree((UIView *)self);
+}
+// 原生为 crossfade 准备的视图：orig 之后立刻给它套圆角，避免第一帧就是方形
+- (void)prepareToCrossfadeImageWithView:(id)view crossfadeType:(NSInteger)type maskCorners:(BOOL)maskCorners trueCrossfade:(BOOL)trueCrossfade anchorPoint:(CGPoint)anchorPoint {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    if ([view isKindOfClass:[UIView class]]) dcApplyCornerTree((UIView *)view);
+}
 - (void)layoutSubviews {
     %orig;
     if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
-    dcApplyCrossfadeCornerTree((UIView *)self);
+    dcApplyCornerTree((UIView *)self);
+}
+%end
+
+// 缩放动画逐帧核心：folder 从图标放大到全屏 / 从全屏收回图标都走这里
+%hook SBFolderIconZoomAnimator
+- (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
+    %orig;
+    if (!dcEnabled || !dcCornerOn || !dcFolderFollow) return;
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 2.7.0 zoom animator round active"); }
+    UIView *fv = dcActiveFolderView;
+    UIView *fi = dcActiveFolderIcon;
+    if (fv) dcApplyCornerTree(fv);
+    if (fi) dcApplyCornerTree(fi);
 }
 %end
 
@@ -588,12 +669,12 @@ static void dcRefreshIcons(void) {
         if (dcFolderViews) {
             for (id fv in dcFolderViews) {
                 @try {
-                    dcApplyFolderCorner(fv);
+                    dcApplyCornerTree((UIView *)fv);
                     if ([fv respondsToSelector:@selector(setNeedsLayout)]) [fv setNeedsLayout];
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 2.6.0 refresh applied");
+        dcLog("DesktopCustom 2.7.0 refresh applied");
     }
 }
 
@@ -606,7 +687,7 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 2.6.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 2.7.0 springboard ready (deferred, no ctor private access)");
         }
     });
 }
@@ -637,6 +718,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 2.6.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 2.7.0 ctor (deferred root setup; no startup private access)");
     }
 }
