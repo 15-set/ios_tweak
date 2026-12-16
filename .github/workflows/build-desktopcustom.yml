@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14   # macos-15 池持续无容量（job 排队15分钟被平台取消），14 同为 arm64 hosted 池
     defaults:
       run:
         working-directory: DesktopCustom
