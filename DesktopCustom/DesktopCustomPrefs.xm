@@ -136,7 +136,7 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-// 首次进入写默认值；2.6.0 一次性迁移把两个子开关打开（滑块直接可用）
+// 首次进入写默认值；2.7.0 只更新版本标记，不重置用户已有开关
 - (void)dcEnsureDefaults {
     NSDictionary *defaults = @{
         @"Enabled":         @YES,
@@ -153,11 +153,8 @@
             wrote = YES;
         }
     }
-    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"2.6.0"]) {
-        [self dcWriteKey:@"IconSizeEnabled" value:@YES];
-        [self dcWriteKey:@"CornerEnabled" value:@YES];
-        [self dcWriteKey:@"FolderFollow" value:@YES];
-        [self dcWriteKey:@"AppliedVersion" value:@"2.6.0"];
+    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"2.7.0"]) {
+        [self dcWriteKey:@"AppliedVersion" value:@"2.7.0"];
         wrote = YES;
     }
     if (wrote) [self dcPostChanged];
