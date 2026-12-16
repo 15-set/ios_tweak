@@ -86,7 +86,7 @@ typedef struct {
 - (void)prepareToCrossfadeImageWithView:(id)view crossfadeType:(NSInteger)type maskCorners:(BOOL)maskCorners trueCrossfade:(BOOL)trueCrossfade anchorPoint:(CGPoint)anchorPoint;
 - (void)setBounds:(CGRect)bounds;
 - (void)setFrame:(CGRect)frame;
-// 3.4.0：对齐 SnowBoard —— 写回 iconImageInfo 后强制图标管理器重排，占位尺寸才会重算
+// 3.5.0：对齐 SnowBoard —— 写回 iconImageInfo 后强制图标管理器重排，占位尺寸才会重算
 - (void)setNeedsRelayout:(BOOL)needs;
 - (void)relayout;
 - (void)layoutIconListsWithAnimationType:(NSInteger)type forceRelayout:(BOOL)force;
@@ -228,7 +228,7 @@ static void dcDiagDumpTree(UIView *root, const char *tag) {
     }
 }
 
-// 3.4.0：对齐 SnowBoard —— 整域一次读 + 主线程缓存。
+// 3.5.0：对齐 SnowBoard —— 整域一次读 + 主线程缓存。
 // 旧版逐个 CFPreferencesCopyAppValue，设置面板连续写多个 key 时可能读到
 // cfprefsd 尚未 flush 的旧值（日志里 scale 长期停在 1.00 就是这么来的）。
 // 通知到达后先清缓存整域重读，热路径只读缓存，零 cfprefsd round-trip。
@@ -275,7 +275,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 3.4.0 prefs reloaded");
+    dcLog("DesktopCustom 3.5.0 prefs reloaded");
     char pb[256];
     snprintf(pb, sizeof(pb), "DIAG PREFS enabled=%d sizeOn=%d cornerOn=%d follow=%d corner=%.1f scale=%.2f",
              dcEnabled ? 1 : 0, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0,
@@ -290,7 +290,7 @@ static BOOL dcInfoValid(SBIconImageInfo info) {
 }
 
 // 按当前偏好把原生 info 变成目标值。
-// 3.4.0 · 对齐 SnowBoard configured_icon_image_info：size 按倍率等比缩放。
+// 3.5.0 · 对齐 SnowBoard configured_icon_image_info：size 按倍率等比缩放。
 // 圆角改为【绝对控制】：滑块值即 continuousCornerRadius 的 pt 半径。
 // 旧版用 native.continuousCornerRadius × (dcCorner/13.3)，一旦原生 ccr 为 0
 // 或异常（真机上确实出现），圆角乘多少倍都是 0 → 桌面图标圆角永远不生效。
@@ -393,7 +393,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 3.4.0 root config resolve exception");
+        dcLog("DesktopCustom 3.5.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -543,7 +543,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 3.4.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 3.5.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -595,7 +595,7 @@ static void dcApplyHomeIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        // 【3.4.0 核心修复 · 对齐 SnowBoard force_manager_relayout】
+        // 【3.5.0 核心修复 · 对齐 SnowBoard force_manager_relayout】
         // 只写 config + 单个 SBIconView 的 imageInfo 不够：SpringBoard 的图标
         // 占位网格不会重算，桌面图标尺寸看起来纹丝不动。SnowBoard 写完必调
         // 下面三件套强制整棵图标树重排，这才是"大小立即生效"的关键一步。
@@ -607,7 +607,7 @@ static void dcApplyHomeIcons(void) {
             if ([mgr respondsToSelector:@selector(layoutIconListsWithAnimationType:forceRelayout:)])
                 [mgr layoutIconListsWithAnimationType:0 forceRelayout:YES];
         } @catch (NSException *e) {}
-        // 3.4.0：直接报告图标本体/文件夹背景的目标圆角半径，拖动滑块时可在日志
+        // 3.5.0：直接报告图标本体/文件夹背景的目标圆角半径，拖动滑块时可在日志
         // 一眼看出数值变化（旧版图标本体被 side*0.42 锁死 25.2，拖滑块纹丝不动）。
         CGFloat iconR = dcCorner * dcScale;
         if (iconR > 60.0 * 0.48) iconR = 60.0 * 0.48;
@@ -616,12 +616,12 @@ static void dcApplyHomeIcons(void) {
         if (bgR < 12) bgR = 12;
         if (bgR > 288.0 * 0.42) bgR = 288.0 * 0.42;
         char buf[240];
-        snprintf(buf, sizeof(buf), "DesktopCustom 3.4.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
+        snprintf(buf, sizeof(buf), "DesktopCustom 3.5.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
                  (unsigned long)applied, dcScale, dcCorner, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0, iconR, bgR);
         dcLog(buf);
         dcDiagLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 3.4.0 apply exception");
+        dcLog("DesktopCustom 3.5.0 apply exception");
     }
 }
 
@@ -654,36 +654,46 @@ static void dcPurgeCaches(void) {
 static CGFloat dcFolderRadius(CGRect b) {
     CGFloat side = MIN(b.size.width, b.size.height);
     if (side <= 0) return 0;
-    // 3.4.0 分级半径（修复"拖动没变化"）：
+    // 3.5.0 分级半径（修复"拖动没变化"）：
     // 旧版所有层统一 rad=dcCorner*2.9 再 clamp 到 side*0.42。60pt 图标本体
     // side*0.42=25.2，滑块从 13 拖到 30 全被卡死在 25.2 → 图标圆角纹丝不动。
     // 现按层尺度分两档：
     //  - 大背景（side>=150）：保留已认可的观感量级 dcCorner*2.9*scale；
     //  - 图标本体（side<150）：圆角直通滑块 dcCorner*scale，仅按 side*0.48 上限，
     //    这样桌面文件夹图标的圆角随手拖动，开合动画全程与背景同为圆角。
-    CGFloat rad;
-    if (side >= 150) {
-        rad = dcCorner * 2.9 * dcScale;
-        if (rad < 12) rad = 12;
-        if (rad > side * 0.42) rad = side * 0.42;
-    } else {
-        rad = dcCorner * dcScale;
-        if (rad < 0) rad = 0;
-        if (rad > side * 0.48) rad = side * 0.48;
-    }
-    return rad;
+    // 【3.5.0 圆角阶跃根治 —— DIAG-5 日志实证】
+    // 3.5.0 的两档公式在文件夹开合动画中途会产生可见"跳变/割裂"：
+    //   同一个图层（MTMaterialView/ClipView）bounds 短边在动画里从 60px 连续放大到
+    //   288px，跨过 side=150 那一帧，半径从 `dcCorner*scale`（corner=13 → 13）
+    //   突然跳到 `dcCorner*2.9*scale`（→37.7）。这就是用户说的"还有 bug"。
+    // 3.0 丝滑版用的是连续公式 min(corner*2.9, side*0.42)，全程平滑。
+    // 3.5.0 兼得两者：端值与 3.4 完全一致（小图标=corner*scale、大背景=corner*2.9*scale，
+    // 保住用户已看到的改善），中间用短边做【连续线性插值】，动画全程无阶跃。
+    //   side<=60  → rSmall = dcCorner*scale          （桌面文件夹图标本体）
+    //   side>=288 → rLarge = dcCorner*2.9*scale      （展开后的文件夹背景）
+    //   60<side<288 → 线性插值 rSmall→rLarge         （开合动画中的中间帧）
+    CGFloat rSmall = dcCorner * dcScale;
+    if (rSmall < 0) rSmall = 0;
+    if (rSmall > 60.0 * 0.48) rSmall = 60.0 * 0.48;
+    CGFloat rLarge = dcCorner * 2.9 * dcScale;
+    if (rLarge < 12) rLarge = 12;
+    if (rLarge > 288.0 * 0.42) rLarge = 288.0 * 0.42;
+    if (side <= 60.0) return rSmall;
+    if (side >= 288.0) return rLarge;
+    CGFloat t = (side - 60.0) / (288.0 - 60.0);   // 0→1 连续
+    return rSmall + (rLarge - rSmall) * t;
 }
 
 static void dcRoundOneLayer(CALayer *layer, CGRect bounds) {
     if (!layer) return;
     @try {
-        // 3.4.0：撤掉 3.1 的"短边<150 一律跳过"门槛 —— 它把桌面文件夹图标本体
+        // 3.5.0：撤掉 3.1 的"短边<150 一律跳过"门槛 —— 它把桌面文件夹图标本体
         // （SBFolderIconImageView / 60x60 毛玻璃）打回方角，正是圆↔方切换元凶。
         // 现在由 dcIsFolderVisual 精确白名单决定"改谁"，由分级 dcFolderRadius 决定
         // "改多大"；缺角问题改由排除 SBFloatyFolderScrollView 解决（见下方注释）。
         CGFloat rad = dcFolderRadius(bounds);
         if (rad <= 0) return;
-        // 3.4.0：撤掉 3.3 的 removeAnimationForKey/setDisableActions。
+        // 3.5.0：撤掉 3.3 的 removeAnimationForKey/setDisableActions。
         // DIAG(1) 铁证 animKeys=0 pres=-1.0 —— 系统根本没在 layer 上挂圆角动画，
         // 3.3 的"动画抢写"诊断是错的；setDisableActions 反而压制了系统隐式缩放动画，
         // 让用户觉得"动画没变"。回归 3.0（唯一被确认丝滑）的纯净写法。
@@ -709,7 +719,7 @@ static void dcRoundOneLayer(CALayer *layer, CGRect bounds) {
     } @catch (NSException *e) {}
 }
 
-// 3.4.0 白名单重构 —— 同时满足"动画全程圆角"与"不缺角"：
+// 3.5.0 白名单重构 —— 同时满足"动画全程圆角"与"不缺角"：
 // 3.0 唯一被用户确认丝滑，是因为它给【文件夹图标本体】(SBFolderIconImageView /
 // SBIconImageCrossfadeView / 60x60 毛玻璃)也套了圆角，动画从桌面图标放大到背景
 // 全程都是圆的。3.1 为了修"缺角"把这些一起排除 → 图标变方角 → 圆↔方跳变。
@@ -789,7 +799,7 @@ static void dcForceClipCorner(UIView *v) {
         CGRect b = v.bounds;
         CGFloat side = MIN(b.size.width, b.size.height);
         if (side <= 0) return;
-        // 3.4.0：这个函数只接背景层（调用前 isBg 已过滤），撤掉 3.1 的 side<150
+        // 3.5.0：这个函数只接背景层（调用前 isBg 已过滤），撤掉 3.1 的 side<150
         // 门槛；圆角一律走分级 dcFolderRadius。3.3 的无动画压制也一并撤掉
         // （animKeys=0 证明无系统动画，setDisableActions 反压缩放动画）。
         CGFloat rad = dcFolderRadius(b);
@@ -812,11 +822,11 @@ static void dcForceClipCorner(UIView *v) {
         }
         if (!dcHitClipCornerLogged) {
             dcHitClipCornerLogged = YES;
-            // 3.4.0 诊断：rad 会随 corner/scale 滑块变化；pres 报告 presentation
+            // 3.5.0 诊断：rad 会随 corner/scale 滑块变化；pres 报告 presentation
             // 圆角（正常动画中应≈rad，静态时 -1 表示无 presentation layer）。
             CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
             char msg[240];
-            snprintf(msg, sizeof(msg), "DIAG HIT 3.4.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
+            snprintf(msg, sizeof(msg), "DIAG HIT 3.5.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
                      rad, side, dcEnabled ? 1 : 0, dcCorner, dcScale, dcSizeOn ? 1 : 0, presCR);
             dcDiagLog(msg);
         }
@@ -839,7 +849,7 @@ static void dcDiagReportMaterial(UIView *root) {
             if (strstr(cn, "Material")) {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "DIAG 3.4.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
+                         "DIAG 3.5.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
                          v.layer.cornerRadius, v.layer.masksToBounds,
                          v.bounds.size.width, v.bounds.size.height,
                          dcEnabled ? 1 : 0, dcCorner);
@@ -905,7 +915,7 @@ static BOOL dcHit_zoom_anim = NO;
     DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 3.4.0 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 3.5.0 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) { dcForceClipCorner(bg); dcApplyCornerTree(bg); }
     dcApplyCornerTree((UIView *)self);
@@ -955,7 +965,7 @@ static BOOL dcIsInsideFolder(UIView *v) {
     @try {
         while (cur != nil && depth++ < 12) {
             const char *cn = object_getClassName(cur) ?: "";
-            // 【3.4.0 动画根治】桌面文件夹图标本体（SBFolderIconImageView /
+            // 【3.5.0 动画根治】桌面文件夹图标本体（SBFolderIconImageView /
             // SBIconImageCrossfadeView）及其 60x60 毛玻璃【必须】算文件夹视觉层：
             // 3.0 正是给它们套圆角才让开合动画全程连续。3.1 把它们排除 → 图标
             // 变方角 → 圆↔方跳变。
@@ -1017,7 +1027,7 @@ static BOOL dcCrossfadeLogged = NO;
     %orig;
     DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 3.4.0 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 3.5.0 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
@@ -1052,17 +1062,52 @@ static BOOL dcCrossfadeLogged = NO;
 }
 %end
 
+// 3.5.0 中间帧诊断：节流打印 clip 层在动画过程中的实时短边 / 目标半径 /
+// model 圆角 / presentation 圆角。判读：side 从 60→288 时 rad 应连续爬升
+// （不再在 150 处从 13 跳到 37.7），且 modelCR≈rad。
+static int dcZoomFrameTick = 0;
+static void dcDiagZoomFrame(UIView *fv, double fraction) {
+    if (!fv) return;
+    if ((dcZoomFrameTick++ % 4) != 0) return;   // 每 4 帧打一次，避免刷屏
+    @try {
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:fv];
+        int budget = 80;
+        while (queue.count && budget-- > 0) {
+            UIView *v = [queue objectAtIndex:0];
+            [queue removeObjectAtIndex:0];
+            if (![v isKindOfClass:[UIView class]]) continue;
+            const char *cn = object_getClassName(v) ?: "";
+            if (strstr(cn, "SBFloatyFolderBackgroundClipView")) {
+                CALayer *layer = v.layer;
+                CGFloat side = MIN(v.bounds.size.width, v.bounds.size.height);
+                CGFloat target = dcFolderRadius(v.bounds);
+                CGFloat modelCR = layer.cornerRadius;
+                CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
+                char msg[240];
+                snprintf(msg, sizeof(msg), "DIAG ZOOM mid frac=%.2f side=%.0f target=%.1f modelCR=%.1f presCR=%.1f",
+                         fraction, side, target, modelCR, presCR);
+                dcDiagLog(msg);
+                return;
+            }
+            for (UIView *s in [v subviews]) {
+                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+            }
+        }
+    } @catch (NSException *e) {}
+}
+
 // 缩放动画逐帧核心：folder 从图标放大到全屏 / 从全屏收回图标都走这里
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
     DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 3.4.0 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 3.5.0 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) { dcForceClipCorner(fv); dcApplyCornerTree(fv); dcDiagReportMaterial(fv); }
     if (fi) dcApplyCornerTree(fi);
+    dcDiagZoomFrame(fv, fraction);
     dcDiagLog("DIAG ZOOM anim frame hit");
 }
 %end
@@ -1080,7 +1125,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 3.4.0 refresh applied");
+        dcLog("DesktopCustom 3.5.0 refresh applied");
     }
 }
 
@@ -1093,9 +1138,9 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 3.4.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 3.5.0 springboard ready (deferred, no ctor private access)");
             // 3.1.0 诊断：运行时探针（纯读取），报告类/方法存在性
-            dcDiagLog("DIAG ===== DesktopCustom 3.4.0 DIAG build loaded =====");
+            dcDiagLog("DIAG ===== DesktopCustom 3.5.0 DIAG build loaded =====");
             dcDiagProbeClasses();
         }
     });
@@ -1110,7 +1155,7 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
     }
 }
 
-// 3.4.0：对齐 SnowBoard —— 在 SpringBoard 启动完成时首帧前 apply，
+// 3.5.0：对齐 SnowBoard —— 在 SpringBoard 启动完成时首帧前 apply，
 // 不再等 3 秒兜底（那样图标会先按原生尺寸渲染，再突然跳变）。
 %hook SpringBoard
 - (void)applicationDidFinishLaunching:(id)application {
@@ -1122,8 +1167,8 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
 %ctor {
     @autoreleasepool {
         %init;
-        // 3.4.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
-        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 3.4.0 DIAG dylib LOADED into process =====");
+        // 3.5.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 3.5.0 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcReloadPrefs();
@@ -1139,6 +1184,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 3.4.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 3.5.0 ctor (deferred root setup; no startup private access)");
     }
 }
