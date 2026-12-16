@@ -1,4 +1,4 @@
-name: build-desktopcustom-v1
+name: build-desktopcustom-v1-4.0.0
 
 on:
   push:
