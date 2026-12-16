@@ -1,4 +1,11 @@
-// DesktopCustom 4.1.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 4.2.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+//
+// 【4.2.0 角标缺角根治 —— DIAG(3) 日志实证】
+//  DIAG(3) 铁证：BADGEGUARD frame=42,-11,29x26 superview=SBFolderIconImageView sb=60x60 smasks=1，
+//  且 0 条 BADGEMOVE —— 4.1.0 改位置方向错了（角标本就在右上角外缘 -11）。真根因是父视图
+//  masksToBounds=1 把溢出角标裁掉。本版：角标溢出图标容器边界时关该容器 masks（BADGEUNCLIP），
+//  内层 MTMaterialView cr=27 保持圆角；诊断打前 4 个角标；位置兜底收敛为避免误伤。
+//  铁律不变：纯 Objective-C 方法级 hook，零外部依赖，无 timer，不自动 respring。
 //
 // 【4.1.0 角标位置修复 —— DIAG-10 日志实证】
 //  DIAG-10 铁证：4.0.0 三层 hook 全部命中（DIAG WIDGETCORNER 2220 行 / DIAG BADGEGUARD
@@ -348,7 +355,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 4.1.0 prefs reloaded");
+    dcLog("DesktopCustom 4.2.0 prefs reloaded");
     char pb[256];
     snprintf(pb, sizeof(pb), "DIAG PREFS enabled=%d sizeOn=%d cornerOn=%d follow=%d widget=%d corner=%.1f scale=%.2f",
              dcEnabled ? 1 : 0, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0,
@@ -481,7 +488,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.1.0 root config resolve exception");
+        dcLog("DesktopCustom 4.2.0 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -1041,14 +1048,20 @@ static void dcHandleWidgetView(UIView *v) {
 }
 %end
 
-// ---- 角标：hook SBIconBadgeView 本身，修正位置到图标右上角外缘 + 防裁切 ----
-// DIAG-10 铁证：唯一一条 BADGEGUARD frame=0,0,0x0 superview=nil（2194 行，初始化时机），
-// 旧版只打一次、且从没动过角标 frame —— 角标仍压在图标内部。
-// 本版：① 诊断改抓「有 superview 且尺寸有效」的真实位置（含父视图裁切状态）；
-//      ② setFrame/layoutSubviews 后把落在图标内部的角标移到右上角外缘；
-//      ③ 角标 layer 永远 masks=NO / cr=0，防裁切保留。
+// ---- 角标：hook SBIconBadgeView 本身，解除父视图裁切 + 防裁切 + 位置兜底 ----
+// DIAG(3) 4.1.0 铁证（2753 行）：
+//   BADGEGUARD frame=42,-11,29x26 superview=SBFolderIconImageView sb=60x60 smasks=1
+//   且全文 0 条 BADGEMOVE —— 角标位置 (42,-11) 本来就在右上角外缘，移动判定没触发是对的。
+//   真正根因是 smasks=1：父视图 60x60 开着裁切，把溢出边界的角标右上角切掉 →
+//   视觉上「角标缺一角 / 陷进图标里」。该裁切是系统原生的（DIAG-10 4.0.0 也在），
+//   不是我们的代码设的（dcIsFolderVisual 白名单明确不碰图标容器）；内层
+//   MTMaterialView cr=27 masks=1（2835 行）才是圆角来源，关容器裁切不丢圆角。
+// 4.2.0：① 角标溢出【图标容器类父视图】边界时关掉该父视图 masksToBounds（DIAG BADGEUNCLIP）；
+//        ② 角标 layer 永远 masks=NO/cr=0；
+//        ③ 诊断打前 4 个角标（覆盖桌面 app 角标 + 文件夹角标两种）；
+//        ④ 位置兜底收敛为「深陷图标中心才移动」，避免误伤已在外缘的角标。
 static BOOL dcBadgeFixing = NO;
-static BOOL dcBadgePosLogged = NO;
+static int  dcBadgeLogCount = 0;
 static void dcHandleBadge(UIView *v) {
     if (!v || ![v isKindOfClass:[UIView class]]) return;
     @try {
@@ -1058,11 +1071,11 @@ static void dcHandleBadge(UIView *v) {
 
         UIView *sv = v.superview;
         CGRect f = v.frame;
-        if (!sv || sv.bounds.size.width < 30 || f.size.width < 1) return;
+        if (!sv || sv.bounds.size.width < 20 || f.size.width < 1) return;
 
-        // 只在布局完成、位置有效时打诊断（旧版在 0x0 初始化时机打，毫无参考价值）
-        if (!dcBadgePosLogged) {
-            dcBadgePosLogged = YES;
+        // 诊断：打前 4 个角标，覆盖桌面 app 角标与文件夹角标两类宿主
+        if (dcBadgeLogCount < 4) {
+            dcBadgeLogCount++;
             char buf[320];
             snprintf(buf, sizeof(buf),
                      "DIAG BADGEGUARD frame=%.0f,%.0f,%.0fx%.0f superview=%s sb=%.0fx%.0f smasks=%d",
@@ -1073,12 +1086,32 @@ static void dcHandleBadge(UIView *v) {
             dcDiagLog(buf);
         }
 
+        // 4.2.0 根因修复：角标溢出图标容器边界却被父视图 masks 裁掉 → 关裁切。
+        // 只对图标容器类动手，绝不碰文件夹外框/毛玻璃（它们的圆角必须保留）。
+        const char *scn = object_getClassName(sv) ?: "";
+        BOOL isIconHost = strstr(scn, "SBFolderIconImageView") ||
+                          strstr(scn, "SBIconImageView") ||
+                          strstr(scn, "SBIconImageCrossfadeView") ||
+                          strstr(scn, "SBIconView");
+        if (isIconHost && sv.layer.masksToBounds) {
+            BOOL overflow = f.origin.x < -0.5 || f.origin.y < -0.5 ||
+                            CGRectGetMaxX(f) > sv.bounds.size.width + 0.5 ||
+                            CGRectGetMaxY(f) > sv.bounds.size.height + 0.5;
+            if (overflow) {
+                sv.layer.masksToBounds = NO;
+                char buf[300];
+                snprintf(buf, sizeof(buf),
+                         "DIAG BADGEUNCLIP host=%s frame=%.0f,%.0f,%.0fx%.0f sb=%.0fx%.0f",
+                         scn, f.origin.x, f.origin.y, f.size.width, f.size.height,
+                         sv.bounds.size.width, sv.bounds.size.height);
+                dcDiagLog(buf);
+            }
+        }
+
         if (dcBadgeFixing) return;
-        // 原生角标位于图标右上角外缘（x≈sw-bw+10, y≈-6）。
-        // 若横向没贴右缘、或纵向没在顶部，判定为「压在图标里」，移到外缘。
-        BOOL insideX = f.origin.x < sv.bounds.size.width - f.size.width - 2;
-        BOOL insideY = f.origin.y > f.size.height * 0.5;
-        if (insideX || insideY) {
+        // 位置兜底：仅当角标深陷图标中心（横纵都明显内缩）才移到右上角外缘。
+        BOOL deepInside = (f.origin.x > f.size.width) && (f.origin.y > f.size.height * 0.5);
+        if (deepInside) {
             CGFloat nx = sv.bounds.size.width - f.size.width + 10;
             CGFloat ny = -6;
             CGRect nf = CGRectMake(nx, ny, f.size.width, f.size.height);
@@ -1089,8 +1122,7 @@ static void dcHandleBadge(UIView *v) {
                 char buf[260];
                 snprintf(buf, sizeof(buf),
                          "DIAG BADGEMOVE from=%.0f,%.0f to=%.0f,%.0f super=%s",
-                         f.origin.x, f.origin.y, nx, ny,
-                         object_getClassName(sv) ?: "?");
+                         f.origin.x, f.origin.y, nx, ny, scn);
                 dcDiagLog(buf);
             }
         }
@@ -1193,7 +1225,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 4.1.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 4.2.0 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -1266,12 +1298,12 @@ static void dcApplyHomeIcons(void) {
         if (bgR < 12) bgR = 12;
         if (bgR > 288.0 * 0.42) bgR = 288.0 * 0.42;
         char buf[240];
-        snprintf(buf, sizeof(buf), "DesktopCustom 4.1.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
+        snprintf(buf, sizeof(buf), "DesktopCustom 4.2.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
                  (unsigned long)applied, dcScale, dcCorner, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0, iconR, bgR);
         dcLog(buf);
         dcDiagLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.1.0 apply exception");
+        dcLog("DesktopCustom 4.2.0 apply exception");
     }
 }
 
@@ -1484,7 +1516,7 @@ static void dcForceClipCorner(UIView *v) {
             // 圆角（正常动画中应≈rad，静态时 -1 表示无 presentation layer）。
             CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
             char msg[240];
-            snprintf(msg, sizeof(msg), "DIAG HIT 4.1.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
+            snprintf(msg, sizeof(msg), "DIAG HIT 4.2.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
                      rad, side, dcEnabled ? 1 : 0, dcCorner, dcScale, dcSizeOn ? 1 : 0, presCR);
             dcDiagLog(msg);
         }
@@ -1507,7 +1539,7 @@ static void dcDiagReportMaterial(UIView *root) {
             if (strstr(cn, "Material")) {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "DIAG 4.1.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
+                         "DIAG 4.2.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
                          v.layer.cornerRadius, v.layer.masksToBounds,
                          v.bounds.size.width, v.bounds.size.height,
                          dcEnabled ? 1 : 0, dcCorner);
@@ -1573,7 +1605,7 @@ static BOOL dcHit_zoom_anim = NO;
     DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.1.0 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.2.0 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) { dcForceClipCorner(bg); dcApplyCornerTree(bg); }
     dcApplyCornerTree((UIView *)self);
@@ -1685,7 +1717,7 @@ static BOOL dcCrossfadeLogged = NO;
     %orig;
     DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.1.0 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.2.0 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
@@ -1760,7 +1792,7 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
     %orig;
     DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.1.0 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.2.0 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) { dcForceClipCorner(fv); dcApplyCornerTree(fv); dcDiagReportMaterial(fv); }
@@ -1783,7 +1815,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 4.1.0 refresh applied");
+        dcLog("DesktopCustom 4.2.0 refresh applied");
     }
 }
 
@@ -1796,9 +1828,9 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 4.1.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 4.2.0 springboard ready (deferred, no ctor private access)");
             // 3.1.0 诊断：运行时探针（纯读取），报告类/方法存在性
-            dcDiagLog("DIAG ===== DesktopCustom 4.1.0 DIAG build loaded =====");
+            dcDiagLog("DIAG ===== DesktopCustom 4.2.0 DIAG build loaded =====");
             dcDiagProbeClasses();
             // 4.0.0：全类名扫描，抓真机 widget/badge/grid 的真实类名（诊断一次）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -1842,7 +1874,7 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         }
         dcDiagLog("DIAG GEN groups evaluated (cache getter always covers corner)");
         // 4.0.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
-        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.1.0 DIAG dylib LOADED into process =====");
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.2.0 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcReloadPrefs();
@@ -1858,6 +1890,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 4.1.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 4.2.0 ctor (deferred root setup; no startup private access)");
     }
 }
