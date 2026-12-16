@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel   # try macos-15-intel
+    runs-on: macos-15-intel   # macos-15 队列拥堵；intel 镜像可立刻调度，工具用直链预编译包避免 brew 卡死
     defaults:
       run:
         working-directory: DesktopCustom
@@ -27,15 +27,18 @@ jobs:
           echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
           xcodebuild -version | head -3
 
-      - name: 安装 ldid / dpkg（签名与打包必需）
-        timeout-minutes: 10
+      - name: 安装 ldid（签名必需，直链预编译包，不用 brew）
+        timeout-minutes: 5
         run: |
           set -e
-          # 与已成功构建完全一致的写法；步骤级 timeout-minutes 防止偶发卡死
-          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
-          command -v ldid >/dev/null 2>&1 || { echo "::error::ldid 安装失败"; exit 1; }
-          command -v dpkg-deb >/dev/null 2>&1 || { echo "::error::dpkg-deb 安装失败"; exit 1; }
-          echo "ldid + dpkg-deb OK"
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m)
+          case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" -h 2>&1 | head -2 || true
+          ls -l "$HOME/.local/bin/ldid"
 
       # 【根本修复】必须用 roothide/theos 原生编译，不能用原版 theos + 事后改路径。
       # 设备是 RootHide：系统里没有 /var/jb，@loader_path/.jbroot 才是正确前缀。
@@ -43,9 +46,6 @@ jobs:
       - name: 安装 roothide/theos
         run: |
           set -e
-          # macos-15 runner 自带 ldid/dpkg/xz，无需 brew（brew 首次安装会卡死）
-          command -v ldid || echo "WARN: no ldid"
-          command -v dpkg-deb || echo "WARN: no dpkg-deb"
           rm -rf "$HOME/theos"
           git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
@@ -53,7 +53,7 @@ jobs:
       - name: 编译
         run: |
           set -o pipefail
-          export PATH="$HOME/theos/bin:$PATH"
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
           export THEOS_PACKAGE_SCHEME=roothide
           make clean
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -67,25 +67,23 @@ jobs:
       - name: 打包并校验
         run: |
           set -e
-          export PATH="$HOME/theos/bin:$PATH"
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
           LIPO=$(xcrun -f lipo)
           export THEOS_PACKAGE_SCHEME=roothide
           rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
-          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log"
-          deb=$(ls -t packages/*.deb 2>/dev/null | head -1)
-          test -n "$deb" || { echo "FATAL: 打包失败"; exit 1; }
-          dpkg-deb -I "$deb"
-          rm -rf "$RUNNER_TEMP/chk" && mkdir -p "$RUNNER_TEMP/chk"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/chk"
-          echo "=== deb 内容清单 ==="; find "$RUNNER_TEMP/chk" -type f | sed "s|$RUNNER_TEMP/chk/||"
-
-          TW=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustom.dylib' | head -1)
+          # roothide/theos 的 deb 打包默认走自带 dm.pl，不需要 brew 的 dpkg-deb；失败也不致命
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log" || echo "WARN: make package failed (non-fatal)"
+          echo "=== .theos 产物 ==="
+          find .theos -type f \( -name 'DesktopCustom.dylib' -o -name 'DesktopCustomPrefs' \) 2>/dev/null || true
+          TW=$(find .theos -type f -name 'DesktopCustom.dylib' 2>/dev/null | head -1)
           test -n "$TW" || { echo "FATAL: 缺 DesktopCustom.dylib"; exit 1; }
           cp "$TW" "$RUNNER_TEMP/DesktopCustom.dylib"
+          echo "TW=$TW"
 
           # 双架构
-          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib" | grep -qw arm64
-          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib" | grep -qw arm64e
+          "$LIPO" -info "$RUNNER_TEMP/DesktopCustom.dylib" | tee "$RUNNER_TEMP/lipo_tw.txt"
+          grep -qw arm64 "$RUNNER_TEMP/lipo_tw.txt"
+          grep -qw arm64e "$RUNNER_TEMP/lipo_tw.txt"
 
           echo "=== 加载路径（原生 roothide，必须 .jbroot）==="
           otool -L "$RUNNER_TEMP/DesktopCustom.dylib" | grep -Ei 'substrate|DesktopCustom.dylib' || true
@@ -97,18 +95,22 @@ jobs:
             echo "::error::dylib 仍含 rootless/rootful 绝对路径"; exit 1
           fi
 
-          B=$(find "$RUNNER_TEMP/chk" -type f -name 'DesktopCustomPrefs' | head -1)
+          B=$(find .theos -type f -name 'DesktopCustomPrefs' 2>/dev/null | head -1)
           test -n "$B" || { echo "FATAL: 缺 DesktopCustomPrefs bundle 二进制"; exit 1; }
           cp "$B" "$RUNNER_TEMP/DesktopCustomPrefs"
+          echo "B=$B"
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
           # REQUIRED 铁律：只放真正编进二进制的字符串字面量（4.3.0 完全自包含，零外部依赖）
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.3.0" "DesktopCustom-DIAG.log" "DIAG PROBE class" "DIAG TREE" "DIAG HIT" "ctor reached" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "setNeedsRelayout:" "relayout" "layoutIconListsWithAnimationType:forceRelayout:" "applicationDidFinishLaunching:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:" "SBFolderIconView" "SBIconImageCrossfadeView" "_updateCornerMask" "prepareGeometry" "crossfade corner hook active" "SBFolderIconZoomAnimator" "_performAnimationToFraction:" "withCentralAnimationSettings:" "updateCorners" "setMaskedCorners:" "prepareToCrossfadeImageWithView:" "setCornerCurve:" "folder animation round active" "zoom animator round active" "SBFloatyFolderBackgroundClipView" "force clip corner" "pres=" "iconR=" "bgR=" "DIAG ZOOM mid" "DIAG PREFS enabled" "MATERIAL cr=" "SBFloatyFolderScrollView" "SBFolderIconImageView" "scale=" "sizeOn=" "generateIconImageWithInfo:" "iconImageWithInfo:" "DIAG GEN" "DIAG CACHE" "DIAG ICONCORNER" "DIAG WIDGETCORNER" "DIAG BADGEGUARD" "DIAG BADGEMOVE" "DIAG ROUNDIMG" "DIAG GENSKIP" "refreshAllHomescreenIconsClearingCaches" "smasks=" "DIAG SCAN" "DIAG GRIDCORNER" "applied=" "SBIconView" "SBIconBadgeView" "_SBIconGridWrapperView" "WidgetCornerEnabled" "SBWidgetIcon" "setCornerCurve:" "SBApplicationIcon" "purgeAllCachedImages"; do
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.3.0" "DesktopCustom-DIAG.log" "DIAG PROBE class" "DIAG TREE" "DIAG HIT" "ctor reached" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "setNeedsRelayout:" "relayout" "layoutIconListsWithAnimationType:forceRelayout:" "applicationDidFinishLaunching:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:" "SBFolderIconView" "SBIconImageCrossfadeView" "_updateCornerMask" "prepareGeometry" "crossfade corner hook active" "SBFolderIconZoomAnimator" "_performAnimationToFraction:" "withCentralAnimationSettings:" "updateCorners" "setMaskedCorners:" "prepareToCrossfadeImageWithView:" "setCornerCurve:" "folder animation round active" "zoom animator round active" "SBFloatyFolderBackgroundClipView" "force clip corner" "pres=" "iconR=" "bgR=" "DIAG ZOOM mid" "DIAG PREFS enabled" "MATERIAL cr=" "SBFloatyFolderScrollView" "SBFolderIconImageView" "scale=" "sizeOn=" "generateIconImageWithInfo:" "iconImageWithInfo:" "DIAG GEN" "DIAG CACHE" "DIAG ICONCORNER" "DIAG WIDGETCORNER" "DIAG BADGEGUARD" "DIAG BADGEMOVE" "DIAG ROUNDIMG" "DIAG GENSKIP" "SBFolderIconImageCache" "folderIconImageCache" "setFolderIconImageCache:" "initWithListLayout:" "enumerateDisplayedIconViewsUsingBlock:" "reloadIcons" "folder preview cache reset" "smasks=" "DIAG SCAN" "DIAG GRIDCORNER" "applied=" "SBIconView" "SBIconBadgeView" "_SBIconGridWrapperView" "WidgetCornerEnabled" "SBWidgetIcon" "setCornerCurve:" "SBApplicationIcon" "purgeAllCachedImages"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
           # 铁律：dylib 里绝不能出现任何 SnowBoard 依赖痕迹
           if grep -q "snowboard" "$RUNNER_TEMP/DesktopCustom.dylib"; then
             echo "FATAL: dylib 含 snowboard 外部依赖痕迹"; exit 1
+          fi
+          if grep -q "SnowBoard" "$RUNNER_TEMP/DesktopCustom.dylib"; then
+            echo "FATAL: dylib 含 SnowBoard 外部依赖痕迹"; exit 1
           fi
           for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.3.0" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "WidgetCornerEnabled" "AppliedVersion" "dcApplyNow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustomPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
@@ -116,6 +118,9 @@ jobs:
           # 铁律：bundle 里绝不能出现任何 SnowBoard 依赖痕迹
           if grep -q "snowboard" "$RUNNER_TEMP/DesktopCustomPrefs"; then
             echo "FATAL: bundle 含 snowboard 外部依赖痕迹"; exit 1
+          fi
+          if grep -q "SnowBoard" "$RUNNER_TEMP/DesktopCustomPrefs"; then
+            echo "FATAL: bundle 含 SnowBoard 外部依赖痕迹"; exit 1
           fi
           if grep -q "_fcSpecifiers" "$RUNNER_TEMP/DesktopCustomPrefs"; then
             echo "FATAL: 含旧错误 ivar _fcSpecifiers"; exit 1

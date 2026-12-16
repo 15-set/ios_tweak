@@ -407,7 +407,9 @@ static CGFloat dcTargetCorner(CGSize size) {
     if (side <= 0) return -1;
     CGFloat radius = dcCorner * (side / 60.0);
     if (radius < 0) radius = 0;
-    if (radius > side * 0.48) radius = side * 0.48;
+    // 4.3.0：上限放宽到短边一半 —— 滑块拖到 30(60pt 基准) 时得到【正圆】，
+    // 而不是 0.48 上限的 28.8（近似圆但四角仍有小平边）。
+    if (radius > side * 0.5) radius = side * 0.5;
     return radius;
 }
 
@@ -1472,7 +1474,7 @@ static CGFloat dcFolderRadius(CGRect b) {
     //   60<side<288 → 线性插值 rSmall→rLarge         （开合动画中的中间帧）
     CGFloat rSmall = dcCorner * dcScale;
     if (rSmall < 0) rSmall = 0;
-    if (rSmall > 60.0 * 0.48) rSmall = 60.0 * 0.48;
+    if (rSmall > 60.0 * 0.5) rSmall = 60.0 * 0.5;
     CGFloat rLarge = dcCorner * 2.9 * dcScale;
     if (rLarge < 12) rLarge = 12;
     if (rLarge > 288.0 * 0.42) rLarge = 288.0 * 0.42;
@@ -1918,22 +1920,132 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
 }
 %end
 
-// 4.3.0：Snowboard 实证的重建链路（其 purgeAndUpdateAllIcons 同款选择器）。
-// 文件夹九宫格预览是 SBFolderIconImageCache 里的合成位图，只清 SBHIconImageCache
-// 不会重合成；refreshAllHomescreenIconsClearingCaches: 会把文件夹预览连同 constituent
-// 小图标全部重建，重建必经我们 hook 的生成函数 → 烘焙圆角立刻覆盖九宫格。
+// 4.3.0：文件夹九宫格预览重建链路（按 SnowBoardBase 反汇编实证的刷新流程还原）。
+// 九宫格预览不是一组独立小视图，而是 SBFolderIconImageCache 里的【合成位图】：
+//   SBFolderIcon.iconImageWithInfo: → 从缓存/新合成一张 45x45 预览图（SBFolderIcon 模型
+//   被 dcModelNoRounding 跳过，所以这张合成图不能再整体裁圆）。
+// 因此九宫格小图标变圆的唯一途径是：在小图标位图生成时烘焙圆角（iconImageWithInfo: /
+// generateIconImage* 已被 hook），然后【把 SBFolderIconImageCache 换成新实例】逼迫
+// SpringBoard 用新烘焙的小图标重新合成预览图。SnowBoard 的
+// +[SnowBoardSBIconManager refreshAllHomescreenIconsClearingCaches:] 正是这么做的：
+//   ① [rootFolderController iconModel] reloadIcons
+//   ② 在 _rootFolderController 上新建并 setFolderIconImageCache:
+//      (优先 initWithListLayout:[oldCache listLayout]，否则 alloc/init)
+//   ③ 遍历展示中的图标视图：icon purgeCachedImages → view clearCachedImages /
+//      reloadIconImage / updateImageAnimated:NO
+//   ④ enumerateDisplayedIconViewsUsingBlock: 再刷一遍，0.25s 后补刷一次
+// （4.3.0 之前误以为 SpringBoard 的 SBIconController 自己有
+//   refreshAllHomescreenIconsClearingCaches: —— 它其实是 SnowBoard 自己的方法，调用无效果。）
 static BOOL dcFolderRefreshLogged = NO;
+
+static void dcRefreshIconViewNow(id iconView) {
+    if (!iconView) return;
+    @try {
+        SEL selIcon = @selector(icon);
+        id icon = [iconView respondsToSelector:selIcon] ? ((id (*)(id, SEL))objc_msgSend)(iconView, selIcon) : nil;
+        if (icon && [icon respondsToSelector:@selector(purgeCachedImages)])
+            ((void (*)(id, SEL))objc_msgSend)(icon, @selector(purgeCachedImages));
+        if ([iconView respondsToSelector:@selector(clearIconImageInfo)])
+            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(clearIconImageInfo));
+        if ([iconView respondsToSelector:@selector(clearCachedImages)])
+            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(clearCachedImages));
+        if ([iconView respondsToSelector:@selector(_clearCachedImages)])
+            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(_clearCachedImages));
+        if ([iconView respondsToSelector:@selector(reloadIconImage)])
+            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(reloadIconImage));
+        if ([iconView respondsToSelector:@selector(updateImageAnimated:)])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(iconView, @selector(updateImageAnimated:), NO);
+        if ([iconView respondsToSelector:@selector(iconBackgroundView)]) {
+            id bg = ((id (*)(id, SEL))objc_msgSend)(iconView, @selector(iconBackgroundView));
+            if (bg && [bg respondsToSelector:@selector(updateCorners)])
+                ((void (*)(id, SEL))objc_msgSend)(bg, @selector(updateCorners));
+        }
+    } @catch (NSException *e) {}
+}
+
 static void dcRefreshFolderPreviews(void) {
     @try {
         Class icCls = objc_getClass("SBIconController");
-        id ctrl = (icCls && [icCls respondsToSelector:@selector(sharedInstance)]) ? [icCls sharedInstance] : nil;
-        SEL sel = NSSelectorFromString(@"refreshAllHomescreenIconsClearingCaches:");
-        if (ctrl && [ctrl respondsToSelector:sel]) {
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(ctrl, sel, YES);
-            if (!dcFolderRefreshLogged) {
-                dcFolderRefreshLogged = YES;
-                dcDiagLog("DIAG 4.3.0 refreshAllHomescreenIconsClearingCaches called");
+        if (!icCls || ![icCls respondsToSelector:@selector(sharedInstance)]) return;
+        id ctrl = ((id (*)(id, SEL))objc_msgSend)((id)icCls, @selector(sharedInstance));
+        if (!ctrl) return;
+        SEL selRoot = NSSelectorFromString(@"_rootFolderController");
+        id rootFC = [ctrl respondsToSelector:selRoot] ? ((id (*)(id, SEL))objc_msgSend)(ctrl, selRoot) : nil;
+        if (!rootFC) return;
+
+        // ① reload icon model（SnowBoard clearingCaches=YES 路径同款）
+        BOOL modelReloaded = NO;
+        SEL selIconModel = @selector(iconModel);
+        id model = [rootFC respondsToSelector:selIconModel]
+                   ? ((id (*)(id, SEL))objc_msgSend)(rootFC, selIconModel) : nil;
+        if (model && [model respondsToSelector:@selector(reloadIcons)]) {
+            ((void (*)(id, SEL))objc_msgSend)(model, @selector(reloadIcons));
+            modelReloaded = YES;
+        }
+
+        // ② 换掉 SBFolderIconImageCache：缓存里的旧合成预览图作废 → 强制重合成
+        Class ficCls = objc_getClass("SBFolderIconImageCache");
+        BOOL cacheReset = NO;
+        SEL selGet = NSSelectorFromString(@"folderIconImageCache");
+        SEL selSet = NSSelectorFromString(@"setFolderIconImageCache:");
+        if (ficCls && [rootFC respondsToSelector:selGet] && [rootFC respondsToSelector:selSet]) {
+            id oldCache = ((id (*)(id, SEL))objc_msgSend)(rootFC, selGet);
+            SEL selInitLayout = NSSelectorFromString(@"initWithListLayout:");
+            SEL selListLayout = NSSelectorFromString(@"listLayout");
+            id newCache = nil;
+            if ([ficCls instancesRespondToSelector:selInitLayout] && oldCache &&
+                [oldCache respondsToSelector:selListLayout]) {
+                id layout = ((id (*)(id, SEL))objc_msgSend)(oldCache, selListLayout);
+                if (layout) {
+                    id alloced = ((id (*)(id, SEL))objc_msgSend)((id)ficCls, @selector(alloc));
+                    newCache = ((id (*)(id, SEL, id))objc_msgSend)(alloced, selInitLayout, layout);
+                }
             }
+            if (!newCache) {
+                id alloced = ((id (*)(id, SEL))objc_msgSend)((id)ficCls, @selector(alloc));
+                newCache = ((id (*)(id, SEL))objc_msgSend)(alloced, @selector(init));
+            }
+            if (newCache) {
+                ((void (*)(id, SEL, id))objc_msgSend)(rootFC, selSet, newCache);
+                cacheReset = YES;
+            }
+        }
+
+        // ③ 重建后逐个刷新已登记的图标视图 / 文件夹图标视图（桌面、文件夹内、Dock）
+        if (dcImageViews) {
+            for (id iv in [dcImageViews allObjects]) dcRefreshIconViewNow(iv);
+        }
+        if (dcFolderViews) {
+            for (id fv in [dcFolderViews allObjects]) {
+                dcRefreshIconViewNow(fv);
+                @try { if ([fv respondsToSelector:@selector(setNeedsLayout)]) [fv setNeedsLayout]; }
+                @catch (NSException *e) {}
+            }
+        }
+
+        // ④ enumerateDisplayedIconViewsUsingBlock: 全量刷一遍当前展示中的图标视图
+        SEL selEnum = NSSelectorFromString(@"enumerateDisplayedIconViewsUsingBlock:");
+        if ([rootFC respondsToSelector:selEnum]) {
+            void (^blk)(id) = ^(id iconView) { dcRefreshIconViewNow(iconView); };
+            ((void (*)(id, SEL, id))objc_msgSend)(rootFC, selEnum, blk);
+            // SnowBoard 在 enumerate 之后还会 dispatch_after 再刷一次，兜住异步重合成
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                @try {
+                    if ([rootFC respondsToSelector:selEnum]) {
+                        void (^blk2)(id) = ^(id iconView) { dcRefreshIconViewNow(iconView); };
+                        ((void (*)(id, SEL, id))objc_msgSend)(rootFC, selEnum, blk2);
+                    }
+                } @catch (NSException *e) {}
+            });
+        }
+
+        if (!dcFolderRefreshLogged) {
+            dcFolderRefreshLogged = YES;
+            char buf[220];
+            snprintf(buf, sizeof(buf), "DIAG 4.3.0 folder preview cache reset=%d modelReload=%d",
+                     cacheReset ? 1 : 0, modelReloaded ? 1 : 0);
+            dcDiagLog(buf);
         }
     } @catch (NSException *e) {}
 }
