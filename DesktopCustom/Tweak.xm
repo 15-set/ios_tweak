@@ -585,6 +585,8 @@ static BOOL dcAnimLogged = NO;
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
     %orig;
+    dcActiveFolderIcon = (UIView *)self;
+    if (view) dcActiveFolderView = (UIView *)view;
     if (dcEnabled && dcCornerOn && dcFolderFollow) dcApplyCornerTree((UIView *)view);
 }
 - (void)layoutSubviews { %orig; dcApplyCornerTree((UIView *)self); }
