@@ -1,6 +1,6 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 1.1.0
+Version: 1.2.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -13,5 +13,6 @@ Description: 让 SnowBoard 的文件夹背景圆角在开合动画中连续跟�
  圆角值跟随 SnowBoard 的「自定义圆角」设置（CustomCornerRadius），实时生效。
  使用 GPU 连续圆角曲线 + 逐帧 mask.path 实时重算，动画丝滑、不烘焙位图、不卡顿。
  纯事件驱动无后台定时器、不自动注销。开关关闭即还原原生。
- 1.1.0 修复开合动画卡顿：改为 cold 收集 / hot 轻量更新分离，逐帧不再整树遍历，
- 圆角主体走 GPU cornerRadius，mask.path 仅变化时重建，丝滑无顿挫。
+ 1.2.0 修复开合动画「先放大后缩小」：修正半径插值分母笔误，圆角单调连续无暴涨回落；
+ 加 disableActions 消除图层隐式动画回弹；保留全树直接写，动画新背景层不漏。
+ 1.1.0 曾改 cold/hot 分离导致动画新 layer 漏写、圆角不跟随，已回退该架构。
