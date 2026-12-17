@@ -686,7 +686,6 @@ static NSMutableDictionary *dcBakedCGOriginMap = nil;   // NSValue(CGImage*) →
 // 下次日志可直接确认桌面 60x60 是否按新半径重新烘焙。
 static NSMutableSet *dcRoundLoggedSizes = nil;
 static NSMutableSet *dcSkipLoggedModels = nil;
-static BOOL dcContentsBakeLogged = NO;   // 4.6.0 显示层 contents 烘焙诊断只打一次
 static BOOL dcClipRoundLogged = NO;      // 4.6.0 原生裁切容器圆角诊断只打一次
 
 // 4.6.0：只有 Widget 彻底跳过位图烘焙（用户明确：小组件保持系统原生、不裁切）。
