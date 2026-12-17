@@ -159,12 +159,16 @@ static const char *SFR_PATH_CACHE_KEY = "sfrPathCache";
 static const char *SFR_LAST_RAD_KEY   = "sfrLastRad";
 
 // ---- 给单个 layer 写圆角（hot path 核心，尽量便宜）----
+// 关键：CALayer 属性修改默认带 0.25s 隐式动画（CATransaction），在文件夹开合的
+// 逐帧动画里写 cornerRadius/mask.path 会创建新动画层，与系统 zoom 动画叠加 →
+// 肉眼看到背景「先缩小再放大」的回弹。必须 setDisableActions:YES 让写入瞬时生效。
 static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
     if (!sfrEnabled || !layer) return;
+    CGFloat rad = sfrRadiusForBounds(bounds);
+    if (rad <= 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     @try {
-        CGFloat rad = sfrRadiusForBounds(bounds);
-        if (rad <= 0) return;
-
         // 主体走 GPU 属性：每帧改 cornerRadius 极便宜，cornerCurve 连续无阶跃
         if ([layer respondsToSelector:@selector(setCornerCurve:)])
             layer.cornerCurve = kCACornerCurveContinuous;
@@ -196,7 +200,10 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
         objc_setAssociatedObject(layer, SFR_PATH_CACHE_KEY,
             @{@"w":@(mb.size.width), @"h":@(mb.size.height)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(layer, SFR_LAST_RAD_KEY, @(rad), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } @catch (NSException *e) {}
+    } @catch (NSException *e) {
+    } @finally {
+        [CATransaction commit];
+    }
 }
 
 // ---- 白名单：只改文件夹【背景视觉层】，绝不碰图标/文字/角标/九宫格容器 ----
@@ -270,7 +277,7 @@ static void sfrUpdateTracked(void) {
             if (!layer) continue;
             sfrRoundOneLayer(layer, layer.bounds);
         }
-        sfrLogOnce(1 << 5, "SFR 1.1.0 perf: tracked update path active");
+        sfrLogOnce(1 << 5, "SFR 1.1.0 perf: tracked update, disableActions=1");
     } @catch (NSException *e) {}
     sfrInWork = 0;
 }
