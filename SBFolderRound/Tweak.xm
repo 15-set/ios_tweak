@@ -1,15 +1,15 @@
-// SBFolderRound 1.2.0 —— SnowBoard 文件夹背景「圆角动画连续跟随」修复
+// SBFolderRound 1.2.1 —— SnowBoard 文件夹背景「圆角动画连续跟随」修复
 //
-// 1.2.0 定点修复「动画放大又缩小」+ 规避 1.1.0 回归：
-//   · 1.0.0 根因：半径插值分母笔误写成 (288-228)=60，side 60→288 时 t 一路涨到 3.8，
-//     圆角半径暴涨到 100+pt，到 side>=288 又突然掉回 rLarge(约38) → 肉眼「先放大后缩小」。
-//   · 1.1.0 修了分母，却改成 cold 收集 + weak tracked 集合 + 幂等缓存，动画中系统
-//     动态新建/替换的背景 layer 没进集合 → 圆角不跟随（用户反馈更坏）。
-//   · 1.2.0 正解：回到 1.0.0 的「每次回调对当前 view 树全树直接写圆角」（新 layer 绝不漏），
-//     仅做三处最小改动：①分母 (288-60)=228 且 t 钳制 [0,1]（单调线性无回落）；
-//     ②CATransaction setDisableActions:YES 消除 CALayer 隐式动画回弹；
-//     ③BFS 队列头删改 O(1) 游标（纯提速，遍历集合不变，不漏层）。
-//     绝不引入 tracked 集合 / 幂等跳过 / 半径烘焙位图。
+// 1.2.1 修复「改图标大小后开合动画放大又缩小」真·根因（用户点破因果）：
+//   · 真根因不是圆角公式（1.2.0 已修分母），而是白名单兜底误伤图标层：
+//     旧 sfrIsFolderVisual 末尾 `(layer.mask != nil) ? YES` 把「任何带 mask 的 layer」
+//     当文件夹背景。用户在设置里调大/调小桌面图标后图标 layer 带圆角 mask，
+//     开合动画逐帧 sfrApplyTree 递归整棵树时把这些图标 layer 也逐帧重写
+//     cornerRadius + mask.path，bounds 随缩放动画变 → 圆角忽大忽小 = 放大又缩小。
+//   · 1.2.1 修法：①删 mask 兜底，白名单只认明确文件夹背景类，匹配不到一律 NO；
+//     ②移除 SBFolderIconBackgroundView / SBFolderIconView 对九宫格图标的逐帧 hook；
+//     ③保留 1.2.0 的分母修复 + disableActions + 全树直接写（新 layer 不漏）。
+//   · 历史：1.0.0 半径分母笔误(60)致暴涨回落；1.1.0 tracked 集合漏新 layer 被弃用。
 //
 // 只做一件事：文件夹打开/关闭动画过程中，背景圆角连续跟随 SnowBoard 的圆角设置，
 // 圆↔方无跳变、无回弹、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小。
@@ -131,7 +131,7 @@ static void sfrNotify(CFNotificationCenterRef center, void *observer,
 }
 
 // ---- 连续半径：短边 60→288pt 单调线性插值，全程无阶跃、无回落 ----
-// 1.2.0 FIX：分母必须是 (288-60)=228，并把 t 钳制到 [0,1]，
+// 1.2.1 FIX：分母必须是 (288-60)=228，并把 t 钳制到 [0,1]，
 // 否则 side 60→288 时 t 会冲到 3.8、圆角暴涨后再突降 = 「放大又缩小」。
 static CGFloat sfrRadiusForBounds(CGRect b) {
     CGFloat side = MIN(b.size.width, b.size.height);
@@ -151,7 +151,7 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
 }
 
 // ---- 给单个 layer 写 continuous 圆角 + 同步 mask.path（系统方形来自 mask）----
-// 1.2.0 FIX：用 CATransaction setDisableActions:YES 消除隐式 CALayer 动画回弹，
+// 1.2.1 FIX：用 CATransaction setDisableActions:YES 消除隐式 CALayer 动画回弹，
 // 属性写入瞬时生效，与系统 zoom 动画不再叠加出「先缩后放」。
 static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
     if (!layer) return;
@@ -184,25 +184,28 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
 }
 
 // ---- 白名单：只改文件夹【背景视觉层】，绝不碰图标/文字/角标/九宫格容器 ----
+// 1.2.1 FIX（放大又缩小真·根因）：删掉旧版「带 mask 的 layer 也改」的兜底。
+//   用户在设置里调大/调小桌面图标后，图标 layer 会带圆角 mask；开合动画逐帧
+//   sfrApplyTree 递归整棵树时，旧兜底把这类图标 layer 当背景逐帧重写
+//   cornerRadius + mask.path，bounds 随缩放动画变 → 圆角跟着忽大忽小 =
+//   肉眼「放大又缩小」。现在只认明确的文件夹背景类，匹配不到一律 NO，默认不动。
 static BOOL sfrIsFolderVisual(const char *cn, BOOL isRoot, CALayer *layer) {
-    if (!cn) return (layer && layer.mask != nil) ? YES : NO;
-    if (strstr(cn, "SBFloatyFolderScrollView")) return NO;
-    if (strstr(cn, "SBIconListView")) return NO;
-    if (strstr(cn, "SBIconView")) return NO;
-    if (strstr(cn, "SBIconImageView")) return NO;
-    if (strstr(cn, "SBFolderIconImageView")) return NO;
-    if (strstr(cn, "SBIconImageCrossfadeView")) return NO;
+    (void)layer;   // 不再用 mask 兜底判断，杜绝误伤带 mask 的图标层
+    if (!cn) return NO;
+    // 最高优先级排除：所有图标 / 九宫格 / 圆角裁切容器（先排掉，杜绝误伤）
+    if (strstr(cn, "SBIcon")) return NO;               // SBIconView/ImageView/CrossfadeView/ListView
+    if (strstr(cn, "SBFolderIcon")) return NO;         // 含 SBFolderIconBackgroundView（九宫格图标背景）
     if (strstr(cn, "SBFTouchPassThrough")) return NO;
     if (strstr(cn, "Legibility") || strstr(cn, "Label") || strstr(cn, "Text")) return NO;
     if (strstr(cn, "PageControl") || strstr(cn, "Badge") || strstr(cn, "GridWrapper")) return NO;
+    // 明确白名单：只有这几个是文件夹背景视觉层
     if (strstr(cn, "SBFloatyFolderBackgroundClipView")) return YES;
     if (strstr(cn, "SBFolderBackgroundView")) return YES;
     if (strstr(cn, "sparkFolderBackgroundLayer")) return YES;
     if (strstr(cn, "sb_folderBackgroundLayer")) return YES;
-    if (strstr(cn, "SBFloatyFolderView")) return isRoot ? NO : YES;
-    if (strstr(cn, "MTMaterialView")) return YES;
-    if (strstr(cn, "Folder") || strstr(cn, "Background") || strstr(cn, "Clip")) return YES;
-    return (layer && layer.mask != nil) ? YES : NO;
+    if (strstr(cn, "SBFloatyFolderView")) return isRoot ? NO : YES;  // root 自身不裁，只裁背景子层
+    if (strstr(cn, "MTMaterialView")) return YES;      // 材质背景（调用处另有 sfrIsInsideFolder 安全门）
+    return NO;   // 默认不动，杜绝误伤
 }
 
 // ---- 递归处理 CALayer 子树（覆盖 SnowBoard 动态添加的自定义背景 sublayer）----
@@ -280,7 +283,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    sfrLogOnce(1 << 0, "SFR 1.2.0 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 1.2.1 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -295,7 +298,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         sfrActiveFolderView = (UIView *)view;
         sfrApplyTree((UIView *)view);
     }
-    sfrLogOnce(1 << 1, "SFR 1.2.0 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 1.2.1 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -322,7 +325,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
-    sfrLogOnce(1 << 2, "SFR 1.2.0 active: zoom animator frame hook hit");
+    sfrLogOnce(1 << 2, "SFR 1.2.1 active: zoom animator frame hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -330,13 +333,10 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 %end
 
-%hook SBFolderIconBackgroundView
-- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
-%end
-
-%hook SBFolderIconView
-- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
-%end
+// 1.2.1：移除 SBFolderIconBackgroundView / SBFolderIconView 的逐帧 sfrApplyTree。
+//   这两个是主屏文件夹【图标】（含九宫格 9 个小图标），不是打开后的文件夹背景。
+//   开合动画里逐帧遍历它们、配合旧 mask 兜底误改图标 layer = 「放大又缩小」。
+//   本插件只负责打开后的背景圆角动画，图标交给 DesktopCustom / 系统。
 
 // SnowBoard 自定义文件夹窗口（若已 dlopen 则 %hook 生效；未加载则 Substrate 安全 no-op）
 %hook SparkFolderWindow
@@ -355,6 +355,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 1.2.0 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 1.2.0 fix: radius denom 228 clamp + disableActions=1");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 1.2.1 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 1.2.1 fix: no mask fallback, icon hooks removed, bg only");
 }
