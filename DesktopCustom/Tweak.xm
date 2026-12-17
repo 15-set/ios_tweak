@@ -1,4 +1,4 @@
-// DesktopCustom 4.7.4  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 4.7.5  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
 //
 // 【4.7.3 圆角全覆盖 —— DIAG-12 日志实证】
 //  角标已正常（4.3.0 烘焙路线保留）。DIAG-12 铁证圆角没到位是三处覆盖盲点：
@@ -396,7 +396,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 4.7.4 prefs reloaded");
+    dcLog("DesktopCustom 4.7.5 prefs reloaded");
     char pb[256];
     snprintf(pb, sizeof(pb), "DIAG PREFS enabled=%d sizeOn=%d cornerOn=%d follow=%d widget=%d corner=%.1f scale=%.2f",
              dcEnabled ? 1 : 0, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0,
@@ -454,6 +454,38 @@ static SBIconImageInfo dcConfigured(SBIconImageInfo native) {
 static char dcNativeInfoKey;
 static char dcNativeClassKey;
 static BOOL dcWritingInfo = NO;
+
+// 【4.7.5 根治"改图标大小后文件夹开合动画放大又缩小"】
+// 因果链（用户实证：不开图标大小从没出现，一开就出现）：
+//   getter 返回 native.size × scale（如 60×1.3=78pt）；
+//   系统/动画把 78pt 经 setIconImageInfo: 写回 config；
+//   旧 hook 在 dcWritingInfo=NO 时把 78pt 存成【新 native 基准】；
+//   下次 getter 在 78 上再乘 1.3 → 101pt（放大）；config 重建/换 size class 基准丢失
+//   又回落到 78pt（缩小）→ 开合动画反复读写 config，把基准漂移放大成肉眼忽大忽小。
+// 修复：写回值若等于"当前基准 × scale"（即我们自己的产物）或等于基准本身，
+//   一律【拒绝更新 native 基准】，只有明显不同的新尺寸才认作真实原生值。
+// 这是幂等保护：无论写回发生多少次，基准恒定，尺寸不再二次缩放/回落。
+static BOOL dcSizeClose(CGSize a, CGSize b) {
+    return fabs(a.width - b.width) < 0.5 && fabs(a.height - b.height) < 0.5;
+}
+static int dcBaseGuardTick = 0;
+static void dcBaseGuardLog(const char *where, CGSize incoming, CGSize native, CGSize configured) {
+    if ((dcBaseGuardTick++ % 40) != 0) return;   // 节流，避免动画期间刷屏/耗电
+    char buf[260];
+    snprintf(buf, sizeof(buf), "DIAG NATIVEBASE guard=%s in=%.1f native=%.1f cfg=%.1f kept=%.1f scale=%.2f",
+             where, incoming.width, native.width, configured.width, native.width, dcScale);
+    dcDiagLog(buf);
+}
+static BOOL dcShouldUpdateNative(SBIconImageInfo incoming, SBIconImageInfo native) {
+    if (!dcInfoValid(native)) return YES;
+    SBIconImageInfo configured = dcConfigured(native);   // 我们 getter 的产物
+    if (dcSizeClose(incoming.size, configured.size)) {
+        dcBaseGuardLog("scaled-writeback", incoming.size, native.size, configured.size);
+        return NO;  // 缩放回写 → 拒（否则 getter 再乘 scale = 逐次放大）
+    }
+    if (dcSizeClose(incoming.size, native.size)) return NO;      // 原生值本身 → 无需更新
+    return YES;   // 真正的新原生尺寸 → 更新
+}
 
 static void dcStoreNative(id obj, const void *key, SBIconImageInfo info) {
     if (!obj || !dcInfoValid(info)) return;
@@ -531,7 +563,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.7.4 root config resolve exception");
+        dcLog("DesktopCustom 4.7.5 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -575,8 +607,16 @@ static BOOL dcIsRootConfig(id cfg) {
 }
 
 - (void)setIconImageInfo:(SBIconImageInfo)info {
-    if (!dcWritingInfo && objc_getAssociatedObject(self, &dcNativeInfoKey))
-        dcStoreNative(self, &dcNativeInfoKey, info);   // SpringBoard 写入的新值 = 新 native
+    // 4.7.5 基准幂等：系统把 getter 返回的已缩放值写回时，绝不把它存成新 native，
+    // 否则 getter 再次乘 scale → 逐次放大；基准丢失又回落 → 开合动画忽大忽小。
+    if (!dcWritingInfo && objc_getAssociatedObject(self, &dcNativeInfoKey)) {
+        SBIconImageInfo native;
+        if (dcLoadNative(self, &dcNativeInfoKey, &native)) {
+            if (dcShouldUpdateNative(info, native)) dcStoreNative(self, &dcNativeInfoKey, info);
+        } else {
+            dcStoreNative(self, &dcNativeInfoKey, info);
+        }
+    }
     %orig;
 }
 
@@ -594,7 +634,15 @@ static BOOL dcIsRootConfig(id cfg) {
 }
 
 - (void)setIconImageInfo:(SBIconImageInfo)info forGridSizeClass:(NSUInteger)cls {
-    if (!dcWritingInfo) dcSetNativeForClass(self, cls, info);
+    // 4.7.5 基准幂等：同上，按 size class 的 native 基准也要拒绝缩放回写污染。
+    if (!dcWritingInfo) {
+        SBIconImageInfo native = dcNativeForClass(self, cls, info);
+        if (dcInfoValid(native)) {
+            if (dcShouldUpdateNative(info, native)) dcSetNativeForClass(self, cls, info);
+        } else {
+            dcSetNativeForClass(self, cls, info);
+        }
+    }
     %orig;
 }
 
@@ -851,7 +899,7 @@ static UIImage *dcRoundBitmapCG(UIImage *img, CGFloat radPt) {
         [dcRoundLoggedSizes addObject:rsize];
         char buf[260];
         snprintf(buf, sizeof(buf),
-                 "DIAG ROUNDIMG 4.7.4 sq=1 %.0fx%.0f@%.1f rad=%.1f side=%.1f corner=%.1f radpx=%.1f rebase=%d",
+                 "DIAG ROUNDIMG 4.7.5 sq=1 %.0fx%.0f@%.1f rad=%.1f side=%.1f corner=%.1f radpx=%.1f rebase=%d",
                  source.size.width, source.size.height, source.scale, rad, sidePt, dcCorner, radPx,
                  didRebase ? 1 : 0);
         dcDiagLog(buf);
@@ -912,7 +960,7 @@ static UIImage *dcRoundBitmapUI(UIImage *img, CGFloat radPt) {
         [dcRoundLoggedSizes addObject:rsize];
         char buf[280];
         snprintf(buf, sizeof(buf),
-                 "DIAG ROUNDIMG 4.7.4 sq=1 %.0fx%.0f@%.1f rad=%.1f side=%.1f corner=%.1f radpx=%.1f rebase=%d uikt=1",
+                 "DIAG ROUNDIMG 4.7.5 sq=1 %.0fx%.0f@%.1f rad=%.1f side=%.1f corner=%.1f radpx=%.1f rebase=%d uikt=1",
                  sz.width, sz.height, scale, rad, side, dcCorner, rad * scale, didRebase ? 1 : 0);
         dcDiagLog(buf);
     }
@@ -1071,7 +1119,7 @@ static void dcBakeContentsLayer(UIView *v) {
     if (dcContentsBakeCount <= 3) {
         char buf[280];
         snprintf(buf, sizeof(buf),
-                 "DIAG CONTENTSBAKE 4.7.4 #%d %.0fx%.0f@%.1f rad=%.1f src=%s w=%d",
+                 "DIAG CONTENTSBAKE 4.7.5 #%d %.0fx%.0f@%.1f rad=%.1f src=%s w=%d",
                  dcContentsBakeCount, side, side, src.scale, rad, srcTag, writtenCG ? 1 : 0);
         dcDiagLog(buf);
     }
@@ -1278,7 +1326,7 @@ static void dcSetClipRadius(UIView *clip) {
         dcClipRoundLogged = YES;
         char buf[240];
         snprintf(buf, sizeof(buf),
-                 "DIAG CLIPROUND 4.7.4 %s %.0fx%.0f rad=%.1f corner=%.1f",
+                 "DIAG CLIPROUND 4.7.5 %s %.0fx%.0f rad=%.1f corner=%.1f",
                  object_getClassName(clip) ?: "?", side, side, rad, dcCorner);
         dcDiagLog(buf);
     }
@@ -1463,7 +1511,7 @@ static void dcRoundAppIcon(UIView *v) {
             dcIconCornerLogged = YES;
             char msg[220];
             snprintf(msg, sizeof(msg),
-                     "DIAG ICONCORNER 4.7.4 layer kept native (bitmap bake) corner=%.1f scale=%.2f enabled=%d",
+                     "DIAG ICONCORNER 4.7.5 layer kept native (bitmap bake) corner=%.1f scale=%.2f enabled=%d",
                      dcCorner, dcScale, dcEnabled ? 1 : 0);
             dcDiagLog(msg);
         }
@@ -1600,7 +1648,7 @@ static SBIconImageInfo dcInfoWithCorner(UIView *v, SBIconImageInfo info) {
 %end
 
 // ====================================================================
-// 【4.7.4 决定性补丁 · 交叉淡入视图的圆角遮罩接管】
+// 【4.7.5 决定性补丁 · 交叉淡入视图的圆角遮罩接管】
 // DIAG-16 视图树铁证：
 //   SBIconImageCrossfadeView → UIView(masks=1, 60x60) → SBIconImageView(contents=私有)
 //
@@ -1611,7 +1659,7 @@ static SBIconImageInfo dcInfoWithCorner(UIView *v, SBIconImageInfo info) {
 //
 // 这里接管这两个方法：%orig 之后立刻把我们的目标圆角写回去，
 // 系统算它的、我们写我们的，最终落地的一定是我们的值。
-// 4.7.4 同步接管渲染层 iconImageInfo（让系统自己就按我们的 ccr 算圆角）。
+// 4.7.5 同步接管渲染层 iconImageInfo（让系统自己就按我们的 ccr 算圆角）。
 // ====================================================================
 static int dcCrossfadeReassertCount = 0;
 
@@ -1649,7 +1697,7 @@ static void dcReassertArtworkLayer(UIView *art) {
     if (dcCrossfadeReassertCount < 8) {
         dcCrossfadeReassertCount++;
         char buf[220];
-        snprintf(buf, sizeof(buf), "DIAG XFMASK 4.7.4 artwork=%s rad=%.1f target=%.1f corner=%.1f",
+        snprintf(buf, sizeof(buf), "DIAG XFMASK 4.7.5 artwork=%s rad=%.1f target=%.1f corner=%.1f",
                  object_getClassName(art) ?: "?", l.cornerRadius, rad, dcCorner);
         dcDiagLog(buf);
     }
@@ -1700,7 +1748,7 @@ static void dcReassertCrossfadeClip(UIView *cf) {
                     if (dcCrossfadeReassertCount < 8) {
                         dcCrossfadeReassertCount++;
                         char buf[220];
-                        snprintf(buf, sizeof(buf), "DIAG XFMASK 4.7.4 clip=%s rad=%.1f target=%.1f corner=%.1f",
+                        snprintf(buf, sizeof(buf), "DIAG XFMASK 4.7.5 clip=%s rad=%.1f target=%.1f corner=%.1f",
                                  object_getClassName(clip) ?: "?", cl.cornerRadius, rad, dcCorner);
                         dcDiagLog(buf);
                     }
@@ -2028,7 +2076,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 4.7.4 apply: no rootFolderController");
+            dcLog("DesktopCustom 4.7.5 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -2101,12 +2149,12 @@ static void dcApplyHomeIcons(void) {
         if (bgR < 12) bgR = 12;
         if (bgR > 288.0 * 0.42) bgR = 288.0 * 0.42;
         char buf[240];
-        snprintf(buf, sizeof(buf), "DesktopCustom 4.7.4 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
+        snprintf(buf, sizeof(buf), "DesktopCustom 4.7.5 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
                  (unsigned long)applied, dcScale, dcCorner, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0, iconR, bgR);
         dcLog(buf);
         dcDiagLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.7.4 apply exception");
+        dcLog("DesktopCustom 4.7.5 apply exception");
     }
 }
 
@@ -2326,7 +2374,7 @@ static void dcForceClipCorner(UIView *v) {
             // 圆角（正常动画中应≈rad，静态时 -1 表示无 presentation layer）。
             CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
             char msg[240];
-            snprintf(msg, sizeof(msg), "DIAG HIT 4.7.4 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
+            snprintf(msg, sizeof(msg), "DIAG HIT 4.7.5 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
                      rad, side, dcEnabled ? 1 : 0, dcCorner, dcScale, dcSizeOn ? 1 : 0, presCR);
             dcDiagLog(msg);
         }
@@ -2349,7 +2397,7 @@ static void dcDiagReportMaterial(UIView *root) {
             if (strstr(cn, "Material")) {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "DIAG 4.7.4 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
+                         "DIAG 4.7.5 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
                          v.layer.cornerRadius, v.layer.masksToBounds,
                          v.bounds.size.width, v.bounds.size.height,
                          dcEnabled ? 1 : 0, dcCorner);
@@ -2420,7 +2468,7 @@ static BOOL dcHit_zoom_anim = NO;
     DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.7.4 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.7.5 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) { dcForceClipCorner(bg); dcApplyCornerTree(bg); }
     dcApplyCornerTree((UIView *)self);
@@ -2532,9 +2580,9 @@ static BOOL dcCrossfadeLogged = NO;
     %orig;
     DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.7.4 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.7.5 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
-    // 4.7.4 关键补链：dcApplyCornerTree 的白名单明确排除 App 图标路径
+    // 4.7.5 关键补链：dcApplyCornerTree 的白名单明确排除 App 图标路径
     // （SBIconView / SBIconImageView / SBIconImageCrossfadeView 全 NO），
     // 而系统正是在这里按【原生 ccr】重写 App 图标裁切容器的圆角 ——
     // 我们在 setImage:/layout 写进去的值每次都被抹掉，图标因此永远不跟随滑块。
@@ -2621,7 +2669,7 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
     %orig;
     DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.7.4 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.7.5 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) { dcForceClipCorner(fv); dcApplyCornerTree(fv); dcDiagReportMaterial(fv); }
@@ -2630,7 +2678,7 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
     static BOOL dcZoomFrameLogged = NO;
     if (!dcZoomFrameLogged) {
         dcZoomFrameLogged = YES;
-        dcDiagLog("DIAG ZOOM anim frame hit 4.7.4 zoom-debounce-ts");
+        dcDiagLog("DIAG ZOOM anim frame hit 4.7.5 zoom-debounce-ts");
     }
 }
 %end
@@ -2761,7 +2809,7 @@ static void dcRefreshFolderPreviews(void) {
         if (!dcFolderRefreshLogged) {
             dcFolderRefreshLogged = YES;
             char buf[220];
-            snprintf(buf, sizeof(buf), "DIAG 4.7.4 folder preview cache reset=%d modelReload=%d",
+            snprintf(buf, sizeof(buf), "DIAG 4.7.5 folder preview cache reset=%d modelReload=%d",
                      cacheReset ? 1 : 0, modelReloaded ? 1 : 0);
             dcDiagLog(buf);
         }
@@ -2782,7 +2830,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 4.7.4 refresh applied");
+        dcLog("DesktopCustom 4.7.5 refresh applied");
         // 【4.7.3】等系统布局完再采样真实状态（必要时补写一次裁切容器圆角）
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ dcSampleIconState(); });
@@ -2798,9 +2846,9 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 4.7.4 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 4.7.5 springboard ready (deferred, no ctor private access)");
             // 3.1.0 诊断：运行时探针（纯读取），报告类/方法存在性
-            dcDiagLog("DIAG ===== DesktopCustom 4.7.4 DIAG build loaded =====");
+            dcDiagLog("DIAG ===== DesktopCustom 4.7.5 DIAG build loaded =====");
             dcDiagProbeClasses();
             // 4.0.0：全类名扫描，抓真机 widget/badge/grid 的真实类名（诊断一次）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -2851,7 +2899,7 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         }
         dcDiagLog("DIAG GEN groups evaluated (cache getter always covers corner)");
         // 4.0.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
-        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.7.4 DIAG dylib LOADED into process =====");
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.7.5 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
         dcPristineMap = [NSMapTable weakToStrongObjectsMapTable];  // 4.7.3 烘焙图→原始图
@@ -2869,6 +2917,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 4.7.4 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 4.7.5 ctor (deferred root setup; no startup private access)");
     }
 }
