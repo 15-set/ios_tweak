@@ -1,0 +1,126 @@
+name: build-sbfolderround-v1-1.0.0
+
+on:
+  push:
+    branches: [sbfolderround-src-v1]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: SBFolderRound
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          ref: sbfolderround-src-v1
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "== SDK =="; xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version | head -3
+
+      - name: 安装 ldid（直链预编译包，不用 brew）
+        timeout-minutes: 5
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m)
+          case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" -h 2>&1 | head -2 || true
+
+      - name: 安装 roothide/theos（原生 .jbroot 加载路径）
+        run: |
+          set -e
+          rm -rf "$HOME/theos"
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: |cannot find" "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+
+      - name: 打包并校验
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          LIPO=$(xcrun -f lipo)
+          export THEOS_PACKAGE_SCHEME=roothide
+          rm -rf ./packages .theos/_/DEBIAN 2>/dev/null || true
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/pkg.log" || echo "WARN: package failed (non-fatal)"
+          TW=$(find .theos -type f -name 'SBFolderRound.dylib' 2>/dev/null | head -1)
+          test -n "$TW" || { echo "FATAL: 缺 SBFolderRound.dylib"; exit 1; }
+          cp "$TW" "$RUNNER_TEMP/SBFolderRound.dylib"
+          "$LIPO" -info "$RUNNER_TEMP/SBFolderRound.dylib" | tee "$RUNNER_TEMP/lipo_tw.txt"
+          grep -qw arm64 "$RUNNER_TEMP/lipo_tw.txt"
+          grep -qw arm64e "$RUNNER_TEMP/lipo_tw.txt"
+          echo "=== 加载路径（必须 .jbroot）==="
+          otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -Ei 'substrate|SBFolderRound' || true
+          otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q '.jbroot' \
+            || { echo "::error::未用 roothide .jbroot 加载路径"; exit 1; }
+          if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
+            echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
+          fi
+          # REQUIRED：只放真正编进 Mach-O 的字符串
+          for s in "com.king.sbfolderround" "1.0.0" "SBFolderRound.log" \
+                   "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
+                   "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
+                   "com.spark.snowboard.refreshComplete" \
+                   "SBFloatyFolderView" "SBFolderIconImageView" "SBFloatyFolderBackgroundClipView" \
+                   "MTMaterialView" "SBFolderIconZoomAnimator" "SparkFolderWindow" \
+                   "setCornerCurve:" "_performAnimationToFraction:" "withCentralAnimationSettings:" \
+                   "setFloatyFolderCrossfadeFraction:" \
+                   "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
+                   "SFR ctor: SBFolderRound 1.0.0" "SFR PREFS enabled=" \
+                   "SFR 1.0.0 active: zoom animator frame hook hit"; do
+            grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
+          done
+          # 铁律：不能硬依赖 SnowBoard 本体（不 dlopen 它的 dylib）
+          if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
+            echo "FATAL: 含 SnowBoard 本体硬依赖痕迹"; exit 1
+          fi
+          echo "校验通过"
+
+      - name: 上传产物到构建分支
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/SBFolderRound.dylib" "$RUNNER_TEMP/art/SBFolderRound.dylib"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add -A
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build SBFolderRound roothide v1"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-sbfolderround-v1
+          echo "已上传"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbfolderround-v1
+          path: |
+            SBFolderRound/packages/*.deb
+            SBFolderRound/.theos/obj/debug/SBFolderRound.dylib
+          if-no-files-found: ignore
