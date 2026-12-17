@@ -1156,7 +1156,7 @@ static BOOL dcSettingImage = NO;
         UIImage *orig = [dcPristineMap objectForKey:image];
         if ([orig isKindOfClass:[UIImage class]]) pristine = orig;
     }
-    objc_setAssociatedObject(self.layer, &dcContentsOrigImgKey, pristine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(((UIView *)self).layer, &dcContentsOrigImgKey, pristine, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 关键：model=nil（文件夹内图标）不再跳过，传 nil 让 dcRoundImageResult 走普通位图烘焙
     UIImage *rounded = dcRoundImageResult(image, model, "setimg");
     if (rounded == image) { %orig; return; }
