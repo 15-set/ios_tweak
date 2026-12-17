@@ -1,4 +1,4 @@
-name: build-desktopcustom-v1-4.3.0
+name: build-desktopcustom-v1-4.4.0
 
 on:
   push:
@@ -101,8 +101,8 @@ jobs:
           echo "B=$B"
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
-          # REQUIRED 铁律：只放真正编进二进制的字符串字面量（4.3.0 完全自包含，零外部依赖）
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.3.0" "DesktopCustom-DIAG.log" "DIAG PROBE class" "DIAG TREE" "DIAG HIT" "ctor reached" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "setNeedsRelayout:" "relayout" "layoutIconListsWithAnimationType:forceRelayout:" "applicationDidFinishLaunching:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:" "SBFolderIconView" "SBIconImageCrossfadeView" "_updateCornerMask" "prepareGeometry" "crossfade corner hook active" "SBFolderIconZoomAnimator" "_performAnimationToFraction:" "withCentralAnimationSettings:" "updateCorners" "setMaskedCorners:" "prepareToCrossfadeImageWithView:" "setCornerCurve:" "folder animation round active" "zoom animator round active" "SBFloatyFolderBackgroundClipView" "force clip corner" "pres=" "iconR=" "bgR=" "DIAG ZOOM mid" "DIAG PREFS enabled" "MATERIAL cr=" "SBFloatyFolderScrollView" "SBFolderIconImageView" "scale=" "sizeOn=" "generateIconImageWithInfo:" "iconImageWithInfo:" "DIAG GEN" "DIAG CACHE" "DIAG ICONCORNER" "DIAG WIDGETCORNER" "DIAG BADGEGUARD" "DIAG BADGEMOVE" "DIAG ROUNDIMG" "DIAG GENSKIP" "SBFolderIconImageCache" "folderIconImageCache" "setFolderIconImageCache:" "initWithListLayout:" "enumerateDisplayedIconViewsUsingBlock:" "reloadIcons" "folder preview cache reset" "smasks=" "DIAG SCAN" "DIAG GRIDCORNER" "applied=" "SBIconView" "SBIconBadgeView" "_SBIconGridWrapperView" "WidgetCornerEnabled" "SBWidgetIcon" "setCornerCurve:" "SBApplicationIcon" "purgeAllCachedImages"; do
+          # REQUIRED 铁律：只放真正编进二进制的字符串字面量（4.4.0 完全自包含，零外部依赖）
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.4.0" "DesktopCustom-DIAG.log" "DIAG PROBE class" "DIAG TREE" "DIAG HIT" "ctor reached" "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "setIconImageInfo:forGridSizeClass:" "SBHIconImageCache" "purgeAllCachedImages" "SBIconImageView" "clearCachedImages" "updateImageAnimated:" "setNeedsRelayout:" "relayout" "layoutIconListsWithAnimationType:forceRelayout:" "applicationDidFinishLaunching:" "SBFloatyFolderView" "setFloatyFolderCrossfadeFraction:" "SBFolderIconView" "SBIconImageCrossfadeView" "_updateCornerMask" "prepareGeometry" "crossfade corner hook active" "SBFolderIconZoomAnimator" "_performAnimationToFraction:" "withCentralAnimationSettings:" "updateCorners" "setMaskedCorners:" "prepareToCrossfadeImageWithView:" "setCornerCurve:" "folder animation round active" "zoom animator round active" "SBFloatyFolderBackgroundClipView" "force clip corner" "pres=" "iconR=" "bgR=" "DIAG ZOOM mid" "DIAG PREFS enabled" "MATERIAL cr=" "SBFloatyFolderScrollView" "SBFolderIconImageView" "scale=" "sizeOn=" "generateIconImageWithInfo:" "iconImageWithInfo:" "DIAG GEN" "DIAG CACHE" "DIAG ICONCORNER" "DIAG WIDGETCORNER" "DIAG BADGEGUARD" "DIAG BADGEMOVE" "DIAG ROUNDIMG" "DIAG GENSKIP" "SBFolderIconImageCache" "folderIconImageCache" "setFolderIconImageCache:" "initWithListLayout:" "enumerateDisplayedIconViewsUsingBlock:" "reloadIcons" "folder preview cache reset" "smasks=" "DIAG SCAN" "DIAG GRIDCORNER" "applied=" "SBIconView" "SBIconBadgeView" "_SBIconGridWrapperView" "WidgetCornerEnabled" "SBWidgetIcon" "setCornerCurve:" "SBApplicationIcon" "purgeAllCachedImages"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
           # 铁律：dylib 里绝不能出现任何 SnowBoard 依赖痕迹
@@ -112,7 +112,7 @@ jobs:
           if grep -q "SnowBoard" "$RUNNER_TEMP/DesktopCustom.dylib"; then
             echo "FATAL: dylib 含 SnowBoard 外部依赖痕迹"; exit 1
           fi
-          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.3.0" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "WidgetCornerEnabled" "AppliedVersion" "dcApplyNow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
+          for s in "com.king.desktopcustom" "com.king.desktopcustom/settings.changed" "4.4.0" "IconSizeEnabled" "CornerEnabled" "CornerRadius" "FolderFollow" "WidgetCornerEnabled" "AppliedVersion" "dcApplyNow" "setPreferenceValue:specifier:" "readPreferenceValue:" "DesktopCustomRootListController"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustomPrefs" || { echo "FATAL: bundle 缺字符串 $s"; exit 1; }
           done
           # 铁律：bundle 里绝不能出现任何 SnowBoard 依赖痕迹
