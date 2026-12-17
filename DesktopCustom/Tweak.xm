@@ -1,6 +1,6 @@
-// DesktopCustom 4.5.0  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
+// DesktopCustom 4.5.1  —— 自包含的桌面图标大小 / 桌面图标圆角 / 文件夹外框与动画圆角 tweak
 //
-// 【4.5.0 圆角全覆盖 —— DIAG-12 日志实证】
+// 【4.5.1 圆角全覆盖 —— DIAG-12 日志实证】
 //  角标已正常（4.3.0 烘焙路线保留）。DIAG-12 铁证圆角没到位是三处覆盖盲点：
 //   ① setImage: 里 `if (!model...) return` —— 文件夹内图标视图取不到 icon 模型就跳过烘焙，
 //      所以"文件夹里面图标不是圆形"。改为只有明确 widget 才跳过，取不到 model 也照烘焙。
@@ -385,7 +385,7 @@ static void dcReloadPrefs(void) {
     dcCorner = [r isKindOfClass:[NSNumber class]] ? [r doubleValue] : 13.0;
     if (dcCorner < 0) dcCorner = 0;
     if (dcCorner > 30) dcCorner = 30;
-    dcLog("DesktopCustom 4.5.0 prefs reloaded");
+    dcLog("DesktopCustom 4.5.1 prefs reloaded");
     char pb[256];
     snprintf(pb, sizeof(pb), "DIAG PREFS enabled=%d sizeOn=%d cornerOn=%d follow=%d widget=%d corner=%.1f scale=%.2f",
              dcEnabled ? 1 : 0, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0,
@@ -520,7 +520,7 @@ static id dcRootConfigFromProvider(void) {
         }
         if (cfg) dcRegisterRoot(cfg);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.5.0 root config resolve exception");
+        dcLog("DesktopCustom 4.5.1 root config resolve exception");
         cfg = nil;
     }
     dcResolvingRoot = NO;
@@ -666,21 +666,22 @@ static SBIconImageInfo dcGenAdjust(SBIconImageInfo info, const char *who) {
 // 只用 CG（不依赖 UIKit 图形上下文），后台线程生成图标也安全。
 // ====================================================================
 static char dcRoundAssocKey;      // 原图 → {radius_size → 烘焙结果} 的关联缓存
-// 4.5.0：旧版 ROUNDIMG 只打前 3 条、GENSKIP 只打前 2 条，全被桌面 60x60 和 widget
+// 4.5.1：旧版 ROUNDIMG 只打前 3 条、GENSKIP 只打前 2 条，全被桌面 60x60 和 widget
 // 占满 —— 文件夹内图标 / 九宫格的烘焙与跳过完全看不到（DIAG-12 诊断盲点）。
 // 改为按尺寸 / 模型类名去重，每个唯一值打一条，覆盖桌面 / 文件夹内 / 九宫格所有尺寸。
-// 【4.5.0 核心修复 · 不可逆烘焙】烘焙图 → 原始未烘焙图 的弱键映射。
+// 【4.5.1 核心修复 · 不可逆烘焙】烘焙图 → 原始未烘焙图 的弱键映射。
 // DIAG-13 根因：刷新时 setImage:/gen 传入的往往是【上一轮已裁过圆角的图】——四角
 // 方形像素已丢失，再拿更大半径去裁也变不成正圆 → "滑块拉到 27/30 桌面图标没变化"。
 // 烘焙前先回溯到原始图，保证任意半径都从干净像素重裁（静 → 圆角 → 正圆 全程可逆）。
 // weak key 避免 原始图→缓存dict→烘焙图→原始图 的循环引用；纯内存映射，无轮询/timer。
 static NSMapTable *dcPristineMap = nil;
-// 4.5.0：ROUNDIMG 改为按【半径+尺寸】去重，滑块每次变化都打一条 ROUNDIMG rad=...，
+// 4.5.1：ROUNDIMG 改为按【半径+尺寸】去重，滑块每次变化都打一条 ROUNDIMG rad=...，
 // 下次日志可直接确认桌面 60x60 是否按新半径重新烘焙。
 static NSMutableSet *dcRoundLoggedSizes = nil;
 static NSMutableSet *dcSkipLoggedModels = nil;
+static BOOL dcContentsBakeLogged = NO;   // 4.5.1 显示层 contents 烘焙诊断只打一次
 
-// 4.5.0：只有 Widget 彻底跳过位图烘焙（用户明确：小组件保持系统原生、不裁切）。
+// 4.5.1：只有 Widget 彻底跳过位图烘焙（用户明确：小组件保持系统原生、不裁切）。
 // Folder 的九宫格合成预览图不再无脑跳过 —— 改为【温和整体圆角】（见 dcRoundImageResult）：
 // 只裁合成图四角、中间 3x3 小格落在安全区内不受影响，这样从桌面看文件夹图标也能变圆。
 static BOOL dcModelIsWidget(id model) {
@@ -694,11 +695,11 @@ static BOOL dcModelIsFolder(id model) {
     return strstr(n, "Folder") || strstr(n, "folder");
 }
 
-// 按目标 pt 半径把位图重画成圆角/圆形（4.5.0：从原始图重裁，任意半径可逆）。
+// 按目标 pt 半径把位图重画成圆角/圆形（4.5.1：从原始图重裁，任意半径可逆）。
 static UIImage *dcRoundBitmapCG(UIImage *img, CGFloat radPt) {
     if (!img || !dcEnabled || !dcCornerOn || radPt < 0.5) return img;
 
-    // 【4.5.0 核心】若传入的是我们上一轮烘焙过的图，回溯到原始未裁切图再重裁。
+    // 【4.5.1 核心】若传入的是我们上一轮烘焙过的图，回溯到原始未裁切图再重裁。
     // 否则拿已经掉角的位图去裁更大半径永远变不圆 —— DIAG-13"拉到最大没变化"根因。
     UIImage *source = img;
     BOOL didRebase = NO;
@@ -759,7 +760,7 @@ static UIImage *dcRoundBitmapCG(UIImage *img, CGFloat radPt) {
     // 记录 烘焙图 → 原始图（weak key，无循环引用），供下次刷新从原始像素重裁。
     if (dcPristineMap) [dcPristineMap setObject:source forKey:result];
 
-    // 4.5.0：按【半径+尺寸】去重，滑块每次变化都打一条，直接证明重新烘焙发生。
+    // 4.5.1：按【半径+尺寸】去重，滑块每次变化都打一条，直接证明重新烘焙发生。
     if (!dcRoundLoggedSizes) dcRoundLoggedSizes = [NSMutableSet set];
     NSString *rsize = [NSString stringWithFormat:@"%.1f_%.0fx%.0f", rad,
                        source.size.width, source.size.height];
@@ -780,7 +781,7 @@ static UIImage *dcRoundBitmapCG(UIImage *img, CGFloat radPt) {
 }
 
 // 生成/设置位图的统一后处理入口：model 是 SBIcon 实例或视图链上取到的 icon 模型。
-// 4.5.0：只有 Widget 跳过（保持系统原生）；Folder 九宫格合成图走温和圆角。
+// 4.5.1：只有 Widget 跳过（保持系统原生）；Folder 九宫格合成图走温和圆角。
 static id dcRoundImageResult(id result, id model, const char *who) {
     if (!result || ![result isKindOfClass:[UIImage class]]) return result;
     if (!dcEnabled || !dcCornerOn) return result;
@@ -808,6 +809,72 @@ static id dcRoundImageResult(id result, id model, const char *who) {
     }
     if (rad < 0.5) return result;
     return dcRoundBitmapCG(im, rad);
+}
+
+// ====================================================================
+// 【4.5.1 决定性修复 · DIAG-4】直接烘焙并显示层的 layer.contents。
+// DIAG-4 铁证：滑块 corner=13→26.5 全部读到，ROUNDIMG rad=26.5 也打了，但
+// 4.5.1 启动后 0 条 DIAG GEN —— 滑块变化时系统根本不重新生成图标位图，而是用
+// 缓存旧图；setImage: 烘焙的圆角图随后被 crossfade 覆盖回原始方图。所以只有走
+// layer 路径的 widget/文件夹背景在变，App 图标纹丝不动。
+// 正解：在【最终显示层】SBIconImageView.layer.contents 上烘焙并写回，由布局回调
+// 驱动（widget/文件夹背景能变已证明布局回调有效）。角标 SBIconBadgeView 是兄弟
+// 视图、widget 由模型识别跳过，都不受影响。
+// 幂等：关联对象记住 {原始图, 烘焙图, rad}；rad 与源图未变则跳过（不卡顿/不耗电）。
+// rad 变化时从【原始图】重裁（而非已烘焙图），保证静→圆角→正圆全程可逆。
+// ====================================================================
+static char dcContentsOrigImgKey;    // layer → 原始未烘焙 UIImage（强持有，防悬空）
+static char dcContentsBakedImgKey;   // layer → 上次写入的烘焙 UIImage
+static char dcContentsRadKey;        // layer → 上次写入的 rad
+
+static void dcBakeContentsLayer(UIView *v) {
+    if (!v || !dcEnabled || !dcCornerOn) return;
+    if (dcIsWidgetContext(v)) return;
+    id model = dcIconModelOfView(v);
+    if (dcModelIsWidget(model)) return;
+    CALayer *layer = v.layer;
+    if (!layer) return;
+    id contents = layer.contents;
+    CGImageRef cg = NULL;
+    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID())
+        cg = (__bridge CGImageRef)contents;
+    if (!cg) return;
+    CGFloat side = MIN(v.bounds.size.width, v.bounds.size.height);
+    if (side <= 0) return;
+    CGFloat rad = dcTargetCorner(v.bounds.size);
+    if (rad < 0.5) return;
+
+    UIImage *bakedImg = objc_getAssociatedObject(layer, &dcContentsBakedImgKey);
+    CGImageRef bakedCG = bakedImg.CGImage;
+    CGImageRef srcCG = cg;
+    // 当前 contents 是我们上次写入的烘焙图 → 回溯到原始图重裁（rad 变化可逆）
+    if (bakedCG && bakedCG == cg) {
+        UIImage *origImg = objc_getAssociatedObject(layer, &dcContentsOrigImgKey);
+        if (origImg && origImg.CGImage) srcCG = origImg.CGImage;
+    }
+    // 幂等：rad 未变且 contents 仍是我们写入的烘焙图 → 跳过（零开销）
+    NSNumber *lastRad = objc_getAssociatedObject(layer, &dcContentsRadKey);
+    if (lastRad && fabs([lastRad doubleValue] - rad) < 0.3 && bakedCG == cg) return;
+
+    CGFloat scale = layer.contentsScale > 0 ? layer.contentsScale
+                    : (([UIScreen mainScreen].scale > 0) ? [UIScreen mainScreen].scale : 1.0);
+    UIImage *src = [UIImage imageWithCGImage:srcCG scale:scale orientation:UIImageOrientationUp];
+    UIImage *baked = dcRoundBitmapCG(src, rad);
+    CGImageRef outCG = baked.CGImage;
+    if (!outCG) return;
+    layer.contents = (__bridge id)outCG;
+    objc_setAssociatedObject(layer, &dcContentsOrigImgKey, src, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(layer, &dcContentsBakedImgKey, baked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(layer, &dcContentsRadKey, @(rad), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (!dcContentsBakeLogged) {
+        dcContentsBakeLogged = YES;
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "DIAG CONTENTSBAKE %.0fx%.0f@%.1f rad=%.1f rebase=1",
+                 side, side, scale, rad);
+        dcDiagLog(buf);
+    }
 }
 
 // 三个独立组：各自只在对应 selector 真实存在时 %init，绝不 %orig 不存在的方法。
@@ -1035,14 +1102,14 @@ static void dcRoundAppIcon(UIView *v) {
             dcIconCornerLogged = YES;
             char msg[220];
             snprintf(msg, sizeof(msg),
-                     "DIAG ICONCORNER 4.5.0 layer kept native (bitmap bake) corner=%.1f scale=%.2f enabled=%d",
+                     "DIAG ICONCORNER 4.5.1 layer kept native (bitmap bake) corner=%.1f scale=%.2f enabled=%d",
                      dcCorner, dcScale, dcEnabled ? 1 : 0);
             dcDiagLog(msg);
         }
     } @catch (NSException *e) {}
 }
 
-// 4.5.0：setImage: 兜底烘焙 —— DIAG-12 根因修复点。
+// 4.5.1：setImage: 兜底烘焙 —— DIAG-12 根因修复点。
 // 4.3.0 这里写的是 `if (!model || dcModelNoRounding(model)) return`：文件夹内图标视图
 // （SBIconImageView 嵌在 SBFloatyFolderView 里）沿 superview 链常取不到 icon 模型 →
 // model=nil → 直接跳过烘焙，所以"文件夹里面图标不是圆形"。
@@ -1065,6 +1132,9 @@ static BOOL dcSettingImage = NO;
     dcSettingImage = YES;
     %orig(rounded);
     dcSettingImage = NO;
+    // 4.5.1：系统 setImage: 之后可能用 crossfade 把方图覆盖回 contents，
+    // 这里在最终显示层再烘焙一次写回（幂等），确保屏幕上是圆角图。
+    dcBakeContentsLayer((UIView *)self);
 }
 
 - (id)initWithFrame:(CGRect)frame {
@@ -1077,24 +1147,30 @@ static BOOL dcSettingImage = NO;
     %orig;
     // 4.0.0：清缓存刷新后立即重套图标本体圆角（偏好变更链路必经此处）
     dcRoundAppIcon((UIView *)self);
+    // 4.5.1：清缓存后 contents 会被换成原始方图，立即重烘焙写回
+    dcBakeContentsLayer((UIView *)self);
 }
 - (void)updateImageAnimated:(BOOL)animated {
     %orig;
     dcRoundAppIcon((UIView *)self);
+    dcBakeContentsLayer((UIView *)self);
 }
 
 // 4.0.0：图标本体布局/尺寸变化时把连续圆角写到 layer（桌面+文件夹内+Dock 全覆盖）
 - (void)layoutSubviews {
     %orig;
     dcRoundAppIcon((UIView *)self);
+    dcBakeContentsLayer((UIView *)self);
 }
 - (void)setBounds:(CGRect)bounds {
     %orig;
     dcRoundAppIcon((UIView *)self);
+    dcBakeContentsLayer((UIView *)self);
 }
 - (void)setFrame:(CGRect)frame {
     %orig;
     dcRoundAppIcon((UIView *)self);
+    dcBakeContentsLayer((UIView *)self);
 }
 
 %end
@@ -1410,7 +1486,7 @@ static void dcApplyHomeIcons(void) {
         id rootFolder = [mgr respondsToSelector:@selector(rootFolderController)] ? [mgr rootFolderController] : nil;
         if (!rootFolder || ![rootFolder respondsToSelector:@selector(iconListViewCount)] ||
             ![rootFolder respondsToSelector:@selector(iconListViewAtIndex:)]) {
-            dcLog("DesktopCustom 4.5.0 apply: no rootFolderController");
+            dcLog("DesktopCustom 4.5.1 apply: no rootFolderController");
             return;
         }
         NSUInteger count = MIN([rootFolder iconListViewCount], 64);
@@ -1483,12 +1559,12 @@ static void dcApplyHomeIcons(void) {
         if (bgR < 12) bgR = 12;
         if (bgR > 288.0 * 0.42) bgR = 288.0 * 0.42;
         char buf[240];
-        snprintf(buf, sizeof(buf), "DesktopCustom 4.5.0 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
+        snprintf(buf, sizeof(buf), "DesktopCustom 4.5.1 apply applied=%lu scale=%.2f corner=%.1f sizeOn=%d cornerOn=%d iconR=%.1f bgR=%.1f",
                  (unsigned long)applied, dcScale, dcCorner, dcSizeOn ? 1 : 0, dcCornerOn ? 1 : 0, iconR, bgR);
         dcLog(buf);
         dcDiagLog(buf);
     } @catch (NSException *e) {
-        dcLog("DesktopCustom 4.5.0 apply exception");
+        dcLog("DesktopCustom 4.5.1 apply exception");
     }
 }
 
@@ -1701,7 +1777,7 @@ static void dcForceClipCorner(UIView *v) {
             // 圆角（正常动画中应≈rad，静态时 -1 表示无 presentation layer）。
             CGFloat presCR = layer.presentationLayer ? layer.presentationLayer.cornerRadius : -1;
             char msg[240];
-            snprintf(msg, sizeof(msg), "DIAG HIT 4.5.0 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
+            snprintf(msg, sizeof(msg), "DIAG HIT 4.5.1 force clip corner rad=%.1f side=%.0f enabled=%d corner=%.1f scale=%.2f sizeOn=%d pres=%.1f",
                      rad, side, dcEnabled ? 1 : 0, dcCorner, dcScale, dcSizeOn ? 1 : 0, presCR);
             dcDiagLog(msg);
         }
@@ -1724,7 +1800,7 @@ static void dcDiagReportMaterial(UIView *root) {
             if (strstr(cn, "Material")) {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "DIAG 4.5.0 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
+                         "DIAG 4.5.1 MATERIAL cr=%.1f masks=%d bounds=%.0fx%.0f enabled=%d corner=%.1f",
                          v.layer.cornerRadius, v.layer.masksToBounds,
                          v.bounds.size.width, v.bounds.size.height,
                          dcEnabled ? 1 : 0, dcCorner);
@@ -1790,7 +1866,7 @@ static BOOL dcHit_zoom_anim = NO;
     DCDIAG_HIT(dcHit_icon_crossfade, "SBFolderIconImageView setFloatyFolderCrossfadeFraction:");
     if (!dcEnabled) return;
     dcActiveFolderIcon = (UIView *)self;
-    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.5.0 folder animation round active"); }
+    if (!dcAnimLogged) { dcAnimLogged = YES; dcLog("DesktopCustom 4.5.1 folder animation round active"); }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) { dcForceClipCorner(bg); dcApplyCornerTree(bg); }
     dcApplyCornerTree((UIView *)self);
@@ -1902,7 +1978,7 @@ static BOOL dcCrossfadeLogged = NO;
     %orig;
     DCDIAG_HIT(dcHit_crossfade_updatemask, "SBIconImageCrossfadeView _updateCornerMask");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.5.0 crossfade corner hook active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.5.1 crossfade corner hook active"); }
     dcApplyCornerTree((UIView *)self);
 }
 - (void)prepareGeometry {
@@ -1977,7 +2053,7 @@ static void dcDiagZoomFrame(UIView *fv, double fraction) {
     %orig;
     DCDIAG_HIT(dcHit_zoom_anim, "SBFolderIconZoomAnimator _performAnimationToFraction:");
     if (!dcEnabled) return;
-    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.5.0 zoom animator round active"); }
+    if (!dcCrossfadeLogged) { dcCrossfadeLogged = YES; dcLog("DesktopCustom 4.5.1 zoom animator round active"); }
     UIView *fv = dcActiveFolderView;
     UIView *fi = dcActiveFolderIcon;
     if (fv) { dcForceClipCorner(fv); dcApplyCornerTree(fv); dcDiagReportMaterial(fv); }
@@ -2110,7 +2186,7 @@ static void dcRefreshFolderPreviews(void) {
         if (!dcFolderRefreshLogged) {
             dcFolderRefreshLogged = YES;
             char buf[220];
-            snprintf(buf, sizeof(buf), "DIAG 4.5.0 folder preview cache reset=%d modelReload=%d",
+            snprintf(buf, sizeof(buf), "DIAG 4.5.1 folder preview cache reset=%d modelReload=%d",
                      cacheReset ? 1 : 0, modelReloaded ? 1 : 0);
             dcDiagLog(buf);
         }
@@ -2131,7 +2207,7 @@ static void dcRefreshIcons(void) {
                 } @catch (NSException *e) {}
             }
         }
-        dcLog("DesktopCustom 4.5.0 refresh applied");
+        dcLog("DesktopCustom 4.5.1 refresh applied");
     }
 }
 
@@ -2144,9 +2220,9 @@ static void dcOnSpringBoardReady(void) {
             dcRootConfigFromProvider();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ dcRefreshIcons(); });
-            dcLog("DesktopCustom 4.5.0 springboard ready (deferred, no ctor private access)");
+            dcLog("DesktopCustom 4.5.1 springboard ready (deferred, no ctor private access)");
             // 3.1.0 诊断：运行时探针（纯读取），报告类/方法存在性
-            dcDiagLog("DIAG ===== DesktopCustom 4.5.0 DIAG build loaded =====");
+            dcDiagLog("DIAG ===== DesktopCustom 4.5.1 DIAG build loaded =====");
             dcDiagProbeClasses();
             // 4.0.0：全类名扫描，抓真机 widget/badge/grid 的真实类名（诊断一次）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
@@ -2194,10 +2270,10 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
         }
         dcDiagLog("DIAG GEN groups evaluated (cache getter always covers corner)");
         // 4.0.0 诊断首行横幅：只要 dylib 被 dyld 加载，这行一定出现（在任何私有单例访问之前）
-        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.5.0 DIAG dylib LOADED into process =====");
+        dcDiagLog("DIAG ===== ctor reached, DesktopCustom 4.5.1 DIAG dylib LOADED into process =====");
         dcImageViews = [NSHashTable weakObjectsHashTable];
         dcFolderViews = [NSHashTable weakObjectsHashTable];
-        dcPristineMap = [NSMapTable weakToStrongObjectsMapTable];  // 4.5.0 烘焙图→原始图
+        dcPristineMap = [NSMapTable weakToStrongObjectsMapTable];  // 4.5.1 烘焙图→原始图
         dcReloadPrefs();
         // 【黑屏修复】ctor 内绝不触碰 SBIconController 等私有单例（启动早期未就绪会崩）。
         // 主路径交给 SpringBoard applicationDidFinishLaunching:；这里只留 3 秒
@@ -2211,6 +2287,6 @@ static void dcOnSettingsChanged(CFNotificationCenterRef center, void *observer,
             (CFStringRef)DC_NOTIFY,
             NULL,
             CFNotificationSuspensionBehaviorDeliverImmediately);
-        dcLog("DesktopCustom 4.5.0 ctor (deferred root setup; no startup private access)");
+        dcLog("DesktopCustom 4.5.1 ctor (deferred root setup; no startup private access)");
     }
 }
