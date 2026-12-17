@@ -826,6 +826,9 @@ static id dcRoundImageResult(id result, id model, const char *who) {
 static char dcContentsOrigImgKey;    // layer → 原始未烘焙 UIImage（强持有，防悬空）
 static char dcContentsBakedImgKey;   // layer → 上次写入的烘焙 UIImage
 static char dcContentsRadKey;        // layer → 上次写入的 rad
+// 前置声明：定义在下方，这里先引用（C 需要先声明后使用）
+static id dcIconModelOfView(UIView *v);
+static BOOL dcIsWidgetContext(UIView *v);
 
 static void dcBakeContentsLayer(UIView *v) {
     if (!v || !dcEnabled || !dcCornerOn) return;
