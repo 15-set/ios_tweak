@@ -343,6 +343,27 @@ Description: Pin screenshots on the screen.
 Name: Snapper 3
 Author: Jonathan Winger-lang
 
+Package: com.jtis.sneakycam
+Architecture: iphoneos-arm64e
+Version: 2.0.7
+Maintainer: JTISVN Repo
+Installed-Size: 560
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader, oldabi
+Filename: debs/com.jtis.sneakycam_2.0.7_iphoneos-arm64e.deb
+Size: 104084
+MD5sum: c36fb7d4becf4e84aaddb6b9bcffa9de
+SHA1: b801c8a8ae1c4256257e474f228615073c1aa161
+SHA256: 9027bdac031b3c6f27ff9afc3ae11211890758aae42f7e09a143cb35b2acf447
+SHA512: 142d05595d3ac32fd3a270b4ee5f40395f42bf51007d8f0394afd35c259003b684a5c04d7a44b07b498cd0af1b1259646e44f2e1999fed444b6d27d61eeb4c8d
+Section: Tweaks
+Description: Chụp ảnh hoặc quay video kín đáo bất cứ đâu, ngay cả khi màn hình của bạn tắt.
+Name: SneakyCam (Roothide)
+Author: SparkDev
+SileoDepiction: https://jtisvn.github.io/sileodepictions/SneakyCam.json
+Depiction: https://jtisvn.github.io/depictions/SneakyCam.html
+Icon: https://jtisvn.github.io/sectionIcons/SneakyCam.png
+
 Package: com.layii.ccrnd
 Architecture: iphoneos-arm64e
 Version: 0.1.0
@@ -498,6 +519,23 @@ Description: 全屏截图按钮增加(保存至相册)功能,超过7个按钮时
 Name: Hello Snapper3
 Author: zqbb
 SileoDepiction: https://rootless.002599.xyz/web/com.zqbb.savephotos
+
+Package: oldabi
+Architecture: iphoneos-arm64e
+Version: 2.0.1+roothide-1
+Maintainer: Nightwind
+Installed-Size: 68
+Depends: ellekit (>= 0.4), cy+cpu.arm64e, firmware (>= 15.0)
+Filename: debs/oldabi_2.0.1_roothide-1_iphoneos-arm64e.deb
+Size: 3230
+MD5sum: 0921bde066ba31af91cae0c698bfe9b4
+SHA1: e00af52776e864f70735fa70d28207504ebfb737
+SHA256: 5db6b7c544b6afe1dd719ca29caf0cfb0c869d2855f33662ad7fd68097b04af1
+SHA512: f214f752ebd6066907cd947307e0bc42b95e0b90f846bf748ce8b5db12da23eced2e060577446bdd27012c3ed5d3a519740adb28dd5ef69e2473d0273e838191
+Section: Tweaks
+Description: Support for legacy arm64e ABI in iOS 15.0+
+Name: Legacy arm64e Support
+Author: Nightwind
 
 Package: ws.hbang.newterm33
 Architecture: iphoneos-arm64e
@@ -848,6 +886,21 @@ Description: 让你的程序图标在桌面随意摆放。
 Name: Griddy 随意摆(RootHide)
 Author: mikifp
 Sileodepiction: https://xiangfeidexiaohuo.github.io/sileodepiction/griddy/js.json
+
+Package: com.dao.sneakycam.cn
+Architecture: iphoneos-arm64
+Version: 2.0.4
+Maintainer: 妖刀
+Filename: debs/com.dao.sneakycam.cn_2.0.4_iphoneos-arm64.deb
+Size: 2128
+MD5sum: a2f28974018b6d2511b70c7c42a3307d
+SHA1: ffdec34f3255603b7ffc725e717d5ccfa40b51d7
+SHA256: c4c40908ae5046fe80287cf8c21357578c1a5824dc5bc27449ee44534cb78df5
+SHA512: 9ce56c23ce8e7ec2c7213f121e6995e4b8d3a9a0d4706e0b5b2ef79d8009428852ef18c16fb2d3ad7a187414360b87b88111bd20597cff2acedf5fffcb6f7a7b
+Section: 插件
+Description: SneakyCam 简体中文包(rootless)。
+Name: SneakyCam 简体中文包(rootless)
+Author: Ball
 
 Package: com.dao.snowboard
 Architecture: iphoneos-arm64e
