@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-1.0.0
+name: build-sbfolderround-v1-1.1.0
 
 on:
   push:
@@ -83,7 +83,7 @@ jobs:
           fi
           # REQUIRED：只放真正编进 Mach-O 的字符串
           MISSING=""
-          for s in "1.0.0" "SBFolderRound.log" \
+          for s in "1.1.0" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
                    "ForceCustomCornerRadius" \
                    "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
@@ -93,8 +93,9 @@ jobs:
                    "_performAnimationToFraction:" "withCentralAnimationSettings:" \
                    "setFloatyFolderCrossfadeFraction:" \
                    "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
-                   "SFR ctor: SBFolderRound 1.0.0" "SFR PREFS enabled=" \
-                   "SFR 1.0.0 active: zoom animator frame hook hit"; do
+                   "SFR ctor: SBFolderRound 1.1.0" "SFR PREFS enabled=" \
+                   "SFR 1.1.0 active: zoom animator frame hook hit" \
+                   "SFR 1.1.0 perf: tracked update path active"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
