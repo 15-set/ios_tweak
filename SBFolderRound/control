@@ -1,0 +1,15 @@
+Package: com.king.sbfolderround
+Name: 文件夹圆角动画（SnowBoard 增强）
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Maintainer: King
+Author: King
+Section: Tweaks
+Depends: mobilesubstrate
+Pre-Depends: rootless-compat (>= 0.9)
+Description: 让 SnowBoard 的文件夹背景圆角在开合动画中连续跟随、圆↔方无跳变。
+ 完全自包含，不依赖 SnowBoard 以外的任何插件；只改文件夹背景圆角动画这一件事，
+ 不碰 App 图标、九宫格、角标、小组件与图标大小。
+ 圆角值跟随 SnowBoard 的「自定义圆角」设置（CustomCornerRadius），实时生效。
+ 使用 GPU 连续圆角曲线 + 逐帧 mask.path 实时重算，动画丝滑、不烘焙位图、不卡顿。
+ 纯事件驱动无后台定时器、不自动注销。开关关闭即还原原生。
