@@ -63,8 +63,7 @@ static double   sfrLastReloadTime = -1000.0;
 static volatile BOOL sfrForceReload = NO;
 
 static double sfrNow(void) {
-    struct timeval tv; gettimeofday(&tv, NULL);
-    return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
+    return (double)CFAbsoluteTimeGetCurrent();
 }
 
 // 从 SnowBoard plist 文件读（真相源，清 cfprefsd 缓存后仍可用）；找不到再回退 CFPreferences。
