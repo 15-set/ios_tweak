@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
 Name: 桌面自定义（图标大小·圆角）
-Version: 4.7.2
+Version: 4.7.3
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -10,6 +10,7 @@ Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
 Description: 独立实现的桌面图标大小与圆角插件，直接 hook SpringBoard，无需任何第三方引擎。
  主屏图标大小可调；图标与文件夹外框都能变圆角，开合动画连续跟随。
+ 4.7.3：修复桌面 App 图标形状不跟随圆角滑块——接管渲染层 iconImageInfo（continuousCornerRadius），系统按我们的值给图标裁切容器设圆角，不再被原生圆角覆盖；组件格子（grid wrapper）本就跟随，图标本体此前是唯一漏网。
  4.7.2：修复拖圆角/大小滑块桌面图标不实时跟随——通知到达后 SpringBoard 仍读到 cfprefsd 旧缓存值；重读改为以设置面板落盘的 plist 文件为真相源，改值即生效。
  圆角保持 Squircle 连续曲线（超椭圆，随滑块平滑渐变），文件夹开合九宫格无收缩抖动。
  桌面 App 图标随滑块实时变圆、拉满近正圆；文件夹九宫格与文件夹内图标同步跟随。
