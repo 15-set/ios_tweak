@@ -146,7 +146,7 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
     if (rLarge > 288.0 * 0.42) rLarge = 288.0 * 0.42;
     if (side <= 60.0) return rSmall;
     if (side >= 288.0) return rLarge;
-    CGFloat t = (side - 60.0) / (288.0 - 228.0);
+    CGFloat t = (side - 60.0) / (288.0 - 60.0);   // 0→1 连续，全程线性无阶跃
     return rSmall + (rLarge - rSmall) * t;
 }
 
