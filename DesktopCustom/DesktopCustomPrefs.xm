@@ -136,7 +136,7 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-// 首次进入写默认值；4.7.4 只更新版本标记，不重置用户已有开关
+// 首次进入写默认值；4.7.5 只更新版本标记，不重置用户已有开关
 - (void)dcEnsureDefaults {
     NSDictionary *defaults = @{
         @"Enabled":         @YES,
@@ -154,8 +154,8 @@
             wrote = YES;
         }
     }
-    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"4.7.4"]) {
-        [self dcWriteKey:@"AppliedVersion" value:@"4.7.4"];
+    if (![[self dcReadKey:@"AppliedVersion" def:nil] isEqualToString:@"4.7.5"]) {
+        [self dcWriteKey:@"AppliedVersion" value:@"4.7.5"];
         wrote = YES;
     }
     if (wrote) [self dcPostChanged];
