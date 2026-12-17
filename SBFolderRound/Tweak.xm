@@ -1,19 +1,18 @@
-// SBFolderRound 1.1.0 —— SnowBoard 文件夹背景「圆角动画连续跟随」修复
+// SBFolderRound 1.2.0 —— SnowBoard 文件夹背景「圆角动画连续跟随」修复
 //
-// 1.1.0 性能重构（修 1.0.0 开合动画卡顿）：
-//   1.0.0 在动画每一帧做 6~8 次整棵 view 树遍历 + O(n²) 队列头删 + 每节点重建 CGPath，
-//   16.7ms 帧预算根本跑不完 → 肉眼可见顿挫。
-//   1.1.0 拆成 cold/hot 两条路径：
-//     · cold（文件夹创建 / crossfade 准备 / layout）：全树遍历一次，把符合白名单的
-//       背景 layer 收进 weak 有界集合 sfrTracked（<=32）。用索引游标 BFS，无 O(n²)。
-//     · hot（zoom animator 逐帧 / crossfade fraction 逐帧 / setBounds/setFrame/setCornerRadius）：
-//       只遍历 sfrTracked 里的少数 layer，按当前 bounds 重算圆角。圆角主体走 GPU 属性
-//       cornerRadius + cornerCurve=continuous（每帧改极便宜）；mask.path 仅在尺寸/半径
-//       真变化时才重建，且用关联对象缓存做幂等跳过。
-//     · sfrInWork 重入标志防止 setCornerRadius → hook → 更新 → setCornerRadius 递归。
+// 1.2.0 定点修复「动画放大又缩小」+ 规避 1.1.0 回归：
+//   · 1.0.0 根因：半径插值分母笔误写成 (288-228)=60，side 60→288 时 t 一路涨到 3.8，
+//     圆角半径暴涨到 100+pt，到 side>=288 又突然掉回 rLarge(约38) → 肉眼「先放大后缩小」。
+//   · 1.1.0 修了分母，却改成 cold 收集 + weak tracked 集合 + 幂等缓存，动画中系统
+//     动态新建/替换的背景 layer 没进集合 → 圆角不跟随（用户反馈更坏）。
+//   · 1.2.0 正解：回到 1.0.0 的「每次回调对当前 view 树全树直接写圆角」（新 layer 绝不漏），
+//     仅做三处最小改动：①分母 (288-60)=228 且 t 钳制 [0,1]（单调线性无回落）；
+//     ②CATransaction setDisableActions:YES 消除 CALayer 隐式动画回弹；
+//     ③BFS 队列头删改 O(1) 游标（纯提速，遍历集合不变，不漏层）。
+//     绝不引入 tracked 集合 / 幂等跳过 / 半径烘焙位图。
 //
 // 只做一件事：文件夹打开/关闭动画过程中，背景圆角连续跟随 SnowBoard 的圆角设置，
-// 圆↔方无跳变、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小。
+// 圆↔方无跳变、无回弹、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小。
 //
 // 圆角真相源：SnowBoard 自己的设置 com.spark.snowboardprefs
 //       CustomCornerRadiusEnabled（开关）+ CustomCornerRadius（滑块 0~30，默认 13）。
@@ -22,7 +21,7 @@
 //
 // 铁律：纯 Objective-C 方法级 hook（MSHookMessageEx），不改 __TEXT/PAC/chained fixups/签名；
 //       零外部 tweak 依赖，不写别家 plist、不发别家通知；纯事件驱动无 timer 无轮询；
-//       不自动 respring；无显式锁、缓存 weak + 有界；RootHide arm64e 自包含。
+//       不自动 respring；无显式锁、weak + 有界；RootHide arm64e 自包含。
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -32,6 +31,10 @@
 #import <objc/message.h>
 #include <math.h>
 #include <string.h>
+
+#ifndef kCACornerCurveContinuous
+#define kCACornerCurveContinuous ((CACornerCurve)@"continuous")
+#endif
 
 #define SFR_DOMAIN      @"com.spark.snowboardprefs"
 #define SFR_KEY_RADIUS  @"CustomCornerRadius"
@@ -58,11 +61,6 @@ static void sfrLogOnce(unsigned int bit, const char *msg) {
 // ---- 活跃视图（weak，避免持有已关闭文件夹导致内存滞留）----
 static UIView *__weak sfrActiveFolderView = nil;
 static UIView *__weak sfrActiveFolderIcon = nil;
-
-// ---- tracked layers：weak 有界集合 + 重入标志 + 收集节流 ----
-static NSHashTable *sfrTracked = nil;      // weakObjectsHashTable of CALayer
-static int          sfrInWork = 0;         // 重入保护（hook 回调链防递归）
-static double       sfrLastCollect = -1000.0;
 
 // ---- 偏好（事件驱动重读，0.25s 节流；通知到达可强制重读）----
 static BOOL     sfrEnabled = NO;
@@ -132,13 +130,12 @@ static void sfrReloadPrefs(BOOL force) {
 // SnowBoard 设置刷新通知 —— 只监听，不发、不写别家 plist。
 static void sfrNotify(CFNotificationCenterRef center, void *observer,
                       CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    // Darwin 回调在非主线程：这里只重读偏好（纯全局变量赋值，线程安全），
-    // 绝不碰 layer/CGPath。真正的圆角写回由下一次布局/动画的 hot path 在主线程完成。
     sfrForceReload = YES;
-    sfrReloadPrefs(YES);
 }
 
-// ---- 连续半径：短边 60→288pt 线性插值，全程无阶跃 ----
+// ---- 连续半径：短边 60→288pt 单调线性插值，全程无阶跃、无回落 ----
+// 1.2.0 FIX：分母必须是 (288-60)=228，并把 t 钳制到 [0,1]，
+// 否则 side 60→288 时 t 会冲到 3.8、圆角暴涨后再突降 = 「放大又缩小」。
 static CGFloat sfrRadiusForBounds(CGRect b) {
     CGFloat side = MIN(b.size.width, b.size.height);
     if (side <= 0) return 0;
@@ -151,59 +148,42 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
     if (side <= 60.0) return rSmall;
     if (side >= 288.0) return rLarge;
     CGFloat t = (side - 60.0) / (288.0 - 60.0);
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
     return rSmall + (rLarge - rSmall) * t;
 }
 
-// ---- mask.path 缓存（关联对象）：只存上次的 rad/w/h，避免无谓重建 CGPath ----
-static const char *SFR_PATH_CACHE_KEY = "sfrPathCache";
-static const char *SFR_LAST_RAD_KEY   = "sfrLastRad";
-
-// ---- 给单个 layer 写圆角（hot path 核心，尽量便宜）----
-// 关键：CALayer 属性修改默认带 0.25s 隐式动画（CATransaction），在文件夹开合的
-// 逐帧动画里写 cornerRadius/mask.path 会创建新动画层，与系统 zoom 动画叠加 →
-// 肉眼看到背景「先缩小再放大」的回弹。必须 setDisableActions:YES 让写入瞬时生效。
+// ---- 给单个 layer 写 continuous 圆角 + 同步 mask.path（系统方形来自 mask）----
+// 1.2.0 FIX：用 CATransaction setDisableActions:YES 消除隐式 CALayer 动画回弹，
+// 属性写入瞬时生效，与系统 zoom 动画不再叠加出「先缩后放」。
 static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
-    if (!sfrEnabled || !layer) return;
-    CGFloat rad = sfrRadiusForBounds(bounds);
-    if (rad <= 0) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    if (!layer) return;
     @try {
-        // 主体走 GPU 属性：每帧改 cornerRadius 极便宜，cornerCurve 连续无阶跃
-        if ([layer respondsToSelector:@selector(setCornerCurve:)])
-            layer.cornerCurve = kCACornerCurveContinuous;
-        layer.masksToBounds = YES;
-        layer.cornerRadius = rad;
-
-        // mask.path 才是方形来源：仅当 mask 是 CAShapeLayer 且尺寸/半径真变化才重建
-        CALayer *m = layer.mask;
-        if (!m || ![m isKindOfClass:[CAShapeLayer class]]) return;
-        CGRect mb = m.bounds;
-        if (mb.size.width <= 0 || mb.size.height <= 0) return;
-
-        NSDictionary *cache = objc_getAssociatedObject(layer, SFR_PATH_CACHE_KEY);
-        CGFloat lr = [cache[@"w"] doubleValue];
-        CGFloat lh = [cache[@"h"] doubleValue];
-        NSNumber *lastRad = objc_getAssociatedObject(layer, SFR_LAST_RAD_KEY);
-        BOOL changed = !cache
-            || fabs(lr - mb.size.width) > 0.5
-            || fabs(lh - mb.size.height) > 0.5
-            || fabs([lastRad doubleValue] - rad) > 0.5;
-        if (!changed) return;
-
-        CGFloat mr = MIN(rad, MIN(mb.size.width, mb.size.height) / 2.0);
-        if (mr < 1) mr = 1;
-        CAShapeLayer *sl = (CAShapeLayer *)m;
-        sl.path = [UIBezierPath bezierPathWithRoundedRect:
-                   CGRectMake(0, 0, mb.size.width, mb.size.height)
-                                        cornerRadius:mr].CGPath;
-        objc_setAssociatedObject(layer, SFR_PATH_CACHE_KEY,
-            @{@"w":@(mb.size.width), @"h":@(mb.size.height)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(layer, SFR_LAST_RAD_KEY, @(rad), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } @catch (NSException *e) {
-    } @finally {
-        [CATransaction commit];
-    }
+        CGFloat rad = sfrRadiusForBounds(bounds);
+        if (rad <= 0) return;
+        [CATransaction begin];
+        @try {
+            [CATransaction setDisableActions:YES];
+            if ([layer respondsToSelector:@selector(setCornerCurve:)])
+                layer.cornerCurve = kCACornerCurveContinuous;
+            layer.masksToBounds = YES;
+            layer.cornerRadius = rad;
+            CALayer *m = layer.mask;
+            if (m && [m isKindOfClass:[CAShapeLayer class]]) {
+                CAShapeLayer *sl = (CAShapeLayer *)m;
+                CGRect mb = m.bounds;
+                if (mb.size.width > 0 && mb.size.height > 0) {
+                    CGFloat mr = MIN(rad, MIN(mb.size.width, mb.size.height) / 2.0);
+                    if (mr < 1) mr = 1;
+                    sl.path = [UIBezierPath bezierPathWithRoundedRect:
+                               CGRectMake(0, 0, mb.size.width, mb.size.height)
+                                                    cornerRadius:mr].CGPath;
+                }
+            }
+        } @finally {
+            [CATransaction commit];
+        }
+    } @catch (NSException *e) {}
 }
 
 // ---- 白名单：只改文件夹【背景视觉层】，绝不碰图标/文字/角标/九宫格容器 ----
@@ -228,58 +208,37 @@ static BOOL sfrIsFolderVisual(const char *cn, BOOL isRoot, CALayer *layer) {
     return (layer && layer.mask != nil) ? YES : NO;
 }
 
-// ---- cold：递归收集 sublayer（只登记，不写圆角）----
-static void sfrFixLayerTree(CALayer *layer, int depth) {
+// ---- 递归处理 CALayer 子树（覆盖 SnowBoard 动态添加的自定义背景 sublayer）----
+static void sfrFixLayerTree(CALayer *layer, BOOL isRoot, int depth) {
     if (!layer || depth > 12) return;
     @try {
         const char *cn = object_getClassName(layer) ?: "";
-        if (sfrIsFolderVisual(cn, NO, layer)) {
-            if (sfrTracked.count < 32) [sfrTracked addObject:layer];
-        }
+        if (sfrIsFolderVisual(cn, isRoot, layer)) sfrRoundOneLayer(layer, layer.bounds);
         NSArray *subs = layer.sublayers ?: @[];
         for (NSUInteger i = 0; i < subs.count; i++) {
             CALayer *sub = [subs objectAtIndex:i];
-            if ([sub isKindOfClass:[CALayer class]]) sfrFixLayerTree(sub, depth + 1);
+            if ([sub isKindOfClass:[CALayer class]]) sfrFixLayerTree(sub, NO, depth + 1);
         }
     } @catch (NSException *e) {}
 }
 
-// ---- cold：全树遍历一次，登记需要圆角的 layer（索引游标 BFS，无 O(n²)）----
-static void sfrCollectTree(UIView *root) {
-    if (sfrInWork || !root || ![root isKindOfClass:[UIView class]]) return;
-    sfrInWork = 1;
+// ---- 遍历 UIView 树：每次回调全树直接写（新 layer 绝不漏）；O(1) 游标无头删 ----
+static void sfrApplyTree(UIView *root) {
+    if (!root || ![root isKindOfClass:[UIView class]]) return;
     @try {
         NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
         NSInteger budget = 200;
         for (NSUInteger i = 0; i < queue.count && budget-- > 0; i++) {
-            UIView *v = [queue objectAtIndex:i];   // O(1) 游标，不再 removeObjectAtIndex:0
+            UIView *v = [queue objectAtIndex:i];
             if (![v isKindOfClass:[UIView class]]) continue;
             const char *cn = object_getClassName(v) ?: "";
-            if (sfrIsFolderVisual(cn, (v == root), v.layer)) {
-                if (sfrTracked.count < 32) [sfrTracked addObject:v.layer];
-                sfrFixLayerTree(v.layer, 0);
-            }
+            if (sfrIsFolderVisual(cn, (v == root), v.layer)) sfrRoundOneLayer(v.layer, v.bounds);
+            sfrFixLayerTree(v.layer, NO, 0);
             for (UIView *s in [v subviews]) {
                 if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
             }
         }
-        sfrLastCollect = sfrNow();
     } @catch (NSException *e) {}
-    sfrInWork = 0;
-}
-
-// ---- hot：逐帧只更新已登记的少数 layer，绝不碰整棵树 ----
-static void sfrUpdateTracked(void) {
-    if (!sfrEnabled || sfrInWork || !sfrTracked) return;
-    sfrInWork = 1;
-    @try {
-        for (CALayer *layer in [sfrTracked allObjects]) {
-            if (!layer) continue;
-            sfrRoundOneLayer(layer, layer.bounds);
-        }
-        sfrLogOnce(1 << 5, "SFR 1.1.0 perf: tracked update, disableActions=1");
-    } @catch (NSException *e) {}
-    sfrInWork = 0;
 }
 
 // MTMaterialView 安全门：确认祖先是文件夹才动手，绝不误伤通知/控制中心
@@ -306,55 +265,47 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 // ====================================================================
 // Hooks —— 全部 %orig 之后再改，不吞掉系统/SnowBoard 原有逻辑。
-// cold hook：创建/准备/layout 时收集；hot hook：逐帧只轻量更新 tracked。
+// 只 hook 文件夹背景与开合动画链，绝不碰 App 图标/九宫格/角标/widget。
 // ====================================================================
 
 %hook SBFloatyFolderView
 - (id)initWithConfiguration:(id)cfg {
     id inst = %orig;
-    if (inst) {
-        sfrActiveFolderView = (UIView *)inst;
-        sfrCollectTree((UIView *)inst);
-    }
+    if (inst) sfrActiveFolderView = (UIView *)inst;
     return inst;
 }
-- (void)layoutSubviews {
-    %orig;
-    if (!sfrTracked.count || (sfrNow() - sfrLastCollect) > 1.0) sfrCollectTree((UIView *)self);
-    sfrUpdateTracked();
-}
-- (void)setBounds:(CGRect)bounds { %orig; sfrUpdateTracked(); }
-- (void)setFrame:(CGRect)frame { %orig; sfrUpdateTracked(); }
-- (void)setCornerRadius:(double)r { %orig; sfrUpdateTracked(); }
+- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
+- (void)setBounds:(CGRect)bounds { %orig; sfrApplyTree((UIView *)self); }
+- (void)setFrame:(CGRect)frame { %orig; sfrApplyTree((UIView *)self); }
+- (void)setCornerRadius:(double)r { %orig; sfrApplyTree((UIView *)self); }
 %end
 
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    sfrLogOnce(1 << 0, "SFR 1.1.0 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 1.2.0 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
-    sfrUpdateTracked();
+    UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
+    if (bg) sfrApplyTree(bg);
+    sfrApplyTree((UIView *)self);
+    UIView *fv = sfrActiveFolderView;
+    if (fv) sfrApplyTree(fv);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) {
         sfrActiveFolderView = (UIView *)view;
-        sfrCollectTree((UIView *)view);
-        sfrUpdateTracked();
+        sfrApplyTree((UIView *)view);
     }
-    sfrLogOnce(1 << 1, "SFR 1.1.0 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 1.2.0 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
 %hook SBFloatyFolderBackgroundClipView
-- (void)layoutSubviews {
-    %orig;
-    if (!sfrTracked.count) sfrCollectTree((UIView *)self);
-    sfrUpdateTracked();
-}
-- (void)setBounds:(CGRect)bounds { %orig; sfrUpdateTracked(); }
-- (void)setCornerRadius:(double)r { %orig; sfrUpdateTracked(); }
+- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
+- (void)setBounds:(CGRect)bounds { %orig; sfrApplyTree((UIView *)self); }
+- (void)setCornerRadius:(double)r { %orig; sfrApplyTree((UIView *)self); }
 %end
 
 %hook MTMaterialView
@@ -374,39 +325,29 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
-    sfrLogOnce(1 << 2, "SFR 1.1.0 active: zoom animator frame hook hit");
-    sfrUpdateTracked();
+    sfrLogOnce(1 << 2, "SFR 1.2.0 active: zoom animator frame hook hit");
+    UIView *fv = sfrActiveFolderView;
+    UIView *fi = sfrActiveFolderIcon;
+    if (fv) sfrApplyTree(fv);
+    if (fi) sfrApplyTree(fi);
 }
 %end
 
 %hook SBFolderIconBackgroundView
-- (void)layoutSubviews {
-    %orig;
-    if (!sfrTracked.count) sfrCollectTree((UIView *)self);
-    sfrUpdateTracked();
-}
+- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
 %end
 
 %hook SBFolderIconView
-- (void)layoutSubviews {
-    %orig;
-    if (!sfrTracked.count) sfrCollectTree((UIView *)self);
-    sfrUpdateTracked();
-}
+- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
 %end
 
 // SnowBoard 自定义文件夹窗口（若已 dlopen 则 %hook 生效；未加载则 Substrate 安全 no-op）
 %hook SparkFolderWindow
-- (void)layoutSubviews {
-    %orig;
-    if (!sfrTracked.count) sfrCollectTree((UIView *)self);
-    sfrUpdateTracked();
-}
+- (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
 %end
 
 %ctor {
     %init;
-    sfrTracked = [NSHashTable weakObjectsHashTable];
     sfrReloadPrefs(YES);
     CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
     if (nc) {
@@ -417,5 +358,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 1.1.0 loaded into SpringBoard");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 1.2.0 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 1.2.0 fix: radius denom 228 clamp + disableActions=1");
 }
