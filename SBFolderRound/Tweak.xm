@@ -32,10 +32,7 @@
 #include <math.h>
 #include <string.h>
 
-#ifndef kCACornerCurveContinuous
-#define kCACornerCurveContinuous ((CACornerCurve)@"continuous")
-#endif
-
+// iOS 15 SDK 已提供 kCACornerCurveContinuous（extern 常量，非宏），直接用，勿写 #ifndef 兜底覆盖
 #define SFR_DOMAIN      @"com.spark.snowboardprefs"
 #define SFR_KEY_RADIUS  @"CustomCornerRadius"
 #define SFR_KEY_ENABLE  @"CustomCornerRadiusEnabled"
