@@ -83,6 +83,14 @@ static void dc5LogDirect(const char *msg) {
 static UIView *__weak dc5ActiveFolderView = nil;
 static UIView *__weak dc5ActiveFolderIcon = nil;
 
+// ---- 5.0.4：文件夹动画窗口（严格限定拦截只在开合动画的 1.2s 内生效，静态零影响）----
+static double dc5AnimStart = -1000.0;
+static int dc5AnimInjectCount = 0;  // addAnimation:forKey: 命中 transform 动画的次数
+static int dc5SetterHitTotal = 0;   // setTransform: 写入被改成 scale 的次数
+static int dc5AnimCallCount = 0;    // animator 回调次数（判定是否逐帧）
+static double dc5CachedScale = 1.0; // SnowBoard 图标放大倍数缓存（动画期只读，不读 plist）
+static void dc5RefreshScaleCache(void); // 前置声明（定义见 dc5IconScale 处）
+
 // ---- 偏好（事件驱动重读，0.25s 节流；通知到达可强制重读）----
 static BOOL     dc5Enabled = NO;
 static CGFloat  dc5Corner  = 13.0;
@@ -133,9 +141,10 @@ static void dc5ReloadPrefs(BOOL force) {
         if (r < 0) r = 0;
         if (r > 30) r = 30;
         dc5Corner = r;
+        dc5RefreshScaleCache();
         char msg[200];
-        snprintf(msg, sizeof(msg), "DC5 5.0.3 PREFS enabled=%d corner=%.1f domain=%s",
-                 dc5Enabled ? 1 : 0, dc5Corner, [DC5_DOMAIN UTF8String]);
+        snprintf(msg, sizeof(msg), "DC5 5.0.4 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+                 dc5Enabled ? 1 : 0, dc5Corner, dc5CachedScale, [DC5_DOMAIN UTF8String]);
         dc5LogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
 }
@@ -166,18 +175,24 @@ static void dc5ReloadPrefs(BOOL force) {
 // ====================================================================
 
 // 读取 SnowBoard 当前图标放大倍数（关=1.0）
-static double dc5IconScale(void) {
+// 5.0.4：scale 缓存。动画期 addAnimation 是高频路径，绝不能每次读 plist。
+// 在 dc5ReloadPrefs（事件驱动/通知）里算一次，动画期只读缓存值。
+static void dc5RefreshScaleCache(void) {
+    double s = 1.0;
     @try {
         id en = dc5PrefValue(@"CustomIconSizeEnabled");
         BOOL on = [en isKindOfClass:[NSNumber class]] ? [en boolValue] : NO;
-        if (!on) return 1.0;
-        id sz = dc5PrefValue(@"CustomIconSize");
-        double s = [sz isKindOfClass:[NSNumber class]] ? [sz doubleValue] : 1.0;
-        if (s < 0.5) s = 0.5;
-        if (s > 1.5) s = 1.5;
-        return s;
-    } @catch (NSException *e) { return 1.0; }
+        if (on) {
+            id sz = dc5PrefValue(@"CustomIconSize");
+            s = [sz isKindOfClass:[NSNumber class]] ? [sz doubleValue] : 1.0;
+            if (s < 0.5) s = 0.5;
+            if (s > 1.5) s = 1.5;
+        }
+    } @catch (NSException *e) { s = 1.0; }
+    dc5CachedScale = s;
 }
+
+static double dc5IconScale(void) { return dc5CachedScale; }
 
 // 判断一个 view 是否是"文件夹里的图标视图"（SBIconView / SBFolderIconView 及子类）
 static BOOL dc5IsIconView(UIView *v) {
@@ -231,9 +246,77 @@ static void dc5DiagScale(double fraction, double scale, BOOL hit, int hits,
     if ((dc5DiagTick++ % 6) != 0) return;   // 每 6 帧记一次，避免刷屏/耗电
     char buf[280];
     CGFloat fa = fv ? fv.transform.a : -1;
-    snprintf(buf, sizeof(buf), "DC5DIAG 5.0.3 f=%.3f scale=%.3f hit=%d hits=%d preA=%.3f fvA=%.3f",
-             fraction, scale, hit ? 1 : 0, hits, preA, fa);
+    snprintf(buf, sizeof(buf), "DC5DIAG 5.0.4 f=%.3f scale=%.3f hit=%d hits=%d preA=%.3f fvA=%.3f inj=%d setter=%d calls=%d",
+             fraction, scale, hit ? 1 : 0, hits, preA, fa,
+             dc5AnimInjectCount, dc5SetterHitTotal, dc5AnimCallCount);
     dc5LogDirect(buf);
+}
+
+// ---- 5.0.4 核心：在 CA 动画写入源把 SnowBoard scale 乘进 transform ----
+// 5.0.3 证明"动画后补 model layer"无效：CoreAnimation 动画期间渲染 presentation layer，
+// 屏幕看到的是系统算出的 identity→target 缩放，结束后才回落到我们补的 model 值 = "先小后大"。
+// 正解：动画添加前改 CABasicAnimation 的 fromValue/toValue（CATransform3D / CGAffineTransform），
+// 把缩放分量 m11/m22（a/d）乘以 SnowBoard 倍数，动画全程就是放大态，presentation layer 自然正确。
+// 只在文件夹动画窗口 + 图标 layer + transform 动画三重条件下生效，静态零影响。
+
+static BOOL dc5InAnimWindow(void) {
+    return (dc5Now() - dc5AnimStart) < 1.2;
+}
+
+// 判断 layer 是否属于图标视图（delegate/view 类名含 SBIconView / SBFolderIconView）
+static BOOL dc5IsIconLayer(CALayer *layer) {
+    if (!layer) return NO;
+    @try {
+        id del = [layer delegate];
+        const char *cn = del ? object_getClassName(del) : object_getClassName(layer);
+        if (!cn) return NO;
+        return strstr(cn, "SBIconView") != NULL || strstr(cn, "SBFolderIconView") != NULL;
+    } @catch (NSException *e) { return NO; }
+}
+
+// 把 NSValue 里的 transform 缩放分量乘以 scale（保留位移 m41/m42/m43、旋转、z）
+static NSValue *dc5ScaleTransformValue(id val, double sc) {
+    if (![val isKindOfClass:[NSValue class]]) return nil;
+    const char *ct = [(NSValue *)val objCType];
+    @try {
+        if (strcmp(ct, @encode(CATransform3D)) == 0) {
+            CATransform3D t = [(NSValue *)val CATransform3DValue];
+            t.m11 *= sc; t.m22 *= sc;
+            return [NSValue valueWithCATransform3D:t];
+        }
+        if (strcmp(ct, @encode(CGAffineTransform)) == 0) {
+            CGAffineTransform t = [(NSValue *)val CGAffineTransformValue];
+            t.a *= sc; t.d *= sc;
+            return [NSValue valueWithCGAffineTransform:t];
+        }
+    } @catch (NSException *e) {}
+    return nil;
+}
+
+// 对 CAPropertyAnimation（CABasicAnimation / CAKeyframeAnimation）注入 scale
+static void dc5InjectScaleIntoAnim(CAAnimation *anim, double sc) {
+    @try {
+        if ([anim isKindOfClass:[CABasicAnimation class]]) {
+            CABasicAnimation *ba = (CABasicAnimation *)anim;
+            NSValue *nf = dc5ScaleTransformValue([ba fromValue], sc);
+            NSValue *nt = dc5ScaleTransformValue([ba toValue], sc);
+            if (nf) [ba setFromValue:nf];
+            if (nt) [ba setToValue:nt];
+            if (nf || nt) dc5AnimInjectCount++;
+        } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
+            CAKeyframeAnimation *ka = (CAKeyframeAnimation *)anim;
+            NSArray *vals = [ka values];
+            if (vals && vals.count) {
+                NSMutableArray *nv = [NSMutableArray arrayWithCapacity:vals.count];
+                BOOL changed = NO;
+                for (id v in vals) {
+                    NSValue *s = dc5ScaleTransformValue(v, sc);
+                    if (s) { [nv addObject:s]; changed = YES; } else { [nv addObject:v ?: [NSNull null]]; }
+                }
+                if (changed) { [ka setValues:nv]; dc5AnimInjectCount++; }
+            }
+        }
+    } @catch (NSException *e) {}
 }
 
 // SnowBoard 设置刷新通知 —— 只监听，不发、不写别家 plist。
@@ -396,20 +479,22 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
+    dc5AnimStart = dc5Now();   // 5.0.4：early 开窗，确保后续 addAnimation 被注入
     %orig;
-    dc5LogOnce(1 << 0, "DC5 5.0.3 active: setFloatyFolderCrossfadeFraction hook hit");
+    dc5LogOnce(1 << 0, "DC5 5.0.4 active: setFloatyFolderCrossfadeFraction hook hit");
     dc5ActiveFolderIcon = (UIView *)self;
     UIView *fv = dc5ActiveFolderView;
     if (fv) dc5ApplyTree(fv);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
+    dc5AnimStart = dc5Now();   // 5.0.4：最早的开合入口，先开窗再加动画
     %orig;
     dc5ActiveFolderIcon = (UIView *)self;
     if (view) {
         dc5ActiveFolderView = (UIView *)view;
         dc5ApplyTree((UIView *)view);
     }
-    dc5LogOnce(1 << 1, "DC5 5.0.3 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    dc5LogOnce(1 << 1, "DC5 5.0.4 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -432,14 +517,33 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 }
 %end
 
-// 缩放动画逐帧核心：文件夹从图标放大到全屏 / 收回图标都走这里。
-// 5.0.3：%orig 后①补回被系统覆盖的 SnowBoard 图标 scale（修"先变小再恢复"）；
-//        ②恢复逐帧圆角重写（1.2.2 误删导致方圆形切换），靠幂等去重杜绝抖动/掉帧。
+// ---- 5.0.4：CA 动画注入 —— 在动画【加入 layer 前】把 scale 乘进 transform 值 ----
+// 这是"动画期间稳定图标尺寸"的正解：动画的 presentation layer 全程带 SnowBoard 倍数，
+// 而不是靠事后补 model layer（5.0.3 已证明无效）。窗口外一步 %orig 返回，零开销。
+%hook CALayer
+- (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
+    if (!dc5InAnimWindow()) { %orig; return; }
+    @try {
+        double sc = dc5IconScale();
+        if (sc > 1.001 && dc5IsIconLayer(self) &&
+            [key isKindOfClass:[NSString class]] &&
+            [key rangeOfString:@"transform"].location != NSNotFound) {
+            dc5InjectScaleIntoAnim(anim, sc);
+        }
+    } @catch (NSException *e) {}
+    %orig;
+}
+%end
+
+// 缩放动画核心：文件夹从图标放大到全屏 / 收回图标都走这里。
+// 5.0.4：%orig【之前】打开动画窗口，让内部 addAnimation 能被注入；%orig 后保留
+//        ①model layer 兜底补偿（无害）②逐帧圆角重写（1.2.2 误删导致方圆形切换）。
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
+    dc5AnimStart = dc5Now();          // 必须在 %orig 前：内部会 addAnimation
+    dc5AnimCallCount++;
     %orig;
-    dc5LogOnce(1 << 2, "DC5 5.0.3 active: zoom animator frame hook hit");
-    // 5.0.3 核心：动画每一帧把 SnowBoard 的图标 scale 补回被系统重置的视图
+    dc5LogOnce(1 << 2, "DC5 5.0.4 active: zoom animator frame hook hit");
     double sc = dc5IconScale();
     BOOL hit = NO;
     int hits = 0;
@@ -449,7 +553,7 @@ static BOOL dc5IsInsideFolder(UIView *v) {
     UIView *fi = dc5ActiveFolderIcon;
     if (fi && sc > 1.001) hits += dc5RestoreIconScale(fi, sc, &hit, &preA);
     dc5DiagScale(fraction, sc, hit, hits, preA, fv);
-    if (hit) dc5LogOnce(1 << 8, "DC5 5.0.3 scale restore hit (folder icon transform was reset by zoom animator)");
+    if (hit) dc5LogOnce(1 << 8, "DC5 5.0.4 scale restore hit (folder icon transform was reset by zoom animator)");
     if (!dc5Enabled) return;
     if (fv) dc5ApplyTree(fv);
 }
@@ -472,6 +576,6 @@ static BOOL dc5IsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, dc5Notify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.3 loaded into SpringBoard");
-    dc5LogOnce(1 << 6, "DC5 5.0.3 fix: per-frame restore SnowBoard icon scale (no stale idempotency key)");
+    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.4 loaded into SpringBoard");
+    dc5LogOnce(1 << 6, "DC5 5.0.4 fix: inject SnowBoard scale into CA transform animation (presentation layer)");
 }

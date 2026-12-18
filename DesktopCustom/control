@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
 Name: 桌面自定义 · SnowBoard 设置入口与文件夹圆角动画
-Version: 5.0.3
+Version: 5.0.4
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -9,8 +9,11 @@ Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
 Description: 自包含的 SnowBoard 设置入口 + 文件夹开合圆角动画增强插件。
- 5.0.3 修复：文件夹开合动画每一帧补回被系统重置的 SnowBoard 图标 scale，彻底消除
- "调大图标后 9 个图标先变小再恢复"（5.0.2 的历史幂等键导致从第二帧起失效）。
+ 5.0.4 修复：真机日志证明 5.0.3 每帧都补进了 scale 却仍"先小后大"——根因是屏幕渲染走
+ CoreAnimation 的 presentation layer，事后写 model layer 不影响动画帧。5.0.4 改为在 CA
+ 动画加入 layer 前把 SnowBoard 倍数直接乘进 transform 的 from/to 值，动画全程就是放大态，
+ 彻底消除"调大图标后 9 个图标先变小再恢复"。静态零影响、零 timer、零外部依赖。
+ 5.0.3 修复：删除历史幂等键，每帧基于当前 transform 状态补 scale（真机确认写入生效）。
  5.0.0 架构重写：桌面图标大小、图标圆角、widget、角标、主题包全部交给已安装的 SnowBoard
  本体执行，本插件不再 hook 图标层——彻底消除跨插件同时改图标导致的"改大小后开合动画
  放大又缩小、方形圆形背景来回切换"。
