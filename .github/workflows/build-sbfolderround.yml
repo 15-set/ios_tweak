@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-2.2.0
+name: build-sbfolderround-v1-2.2.1
 
 on:
   push:
@@ -81,7 +81,7 @@ jobs:
           if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
             echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
           fi
-          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.0 CA 动画 scale 锁）
+          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.1 每层按自身 model 锁 scale）
           MISSING=""
           for s in "2.2.0" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
@@ -95,14 +95,14 @@ jobs:
                    "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
                    "addAnimation:" "forKey:" "transform" "transform-2" "SBIconView" \
                    "setFromValue:" "setToValue:" "setValues:" "valueWithCATransform3D:" "SFRFIX key=" \
-                   "SFR ctor: SBFolderRound 2.2.0" "SFR 2.2.0 PREFS enabled=" \
-                   "SFR 2.2.0 active: zoom animator hook hit" \
-                   "SFR 2.2.0 FIX: lock SBIconView CA transform scale in folder animation window"; do
+                   "SFR ctor: SBFolderRound 2.2.1" "SFR 2.2.1 PREFS enabled=" \
+                   "SFR 2.2.1 active: zoom animator hook hit" \
+                   "SFR 2.2.1 FIX: lock each SBIconView layer model scale (parent 1.0 x child 1.04)"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
-          # 2.2.0 修复：CALayer addAnimation 锁 CA transform scale，事件驱动无 timer
-          echo "2.2.0 FIX: CALayer addAnimation locks SBIconView CA transform scale in folder window, no setTransform hook, no timer"
+          # 2.2.1 修复：CALayer addAnimation 按每层自身 model 锁 CA transform scale，事件驱动无 timer
+          echo "2.2.1 FIX: CALayer addAnimation locks each layer model scale (parent 1.0 x child 1.04), no setTransform hook, no timer"
           if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
             echo "::error::含 SnowBoard 本体硬依赖"; exit 1
           fi
