@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-2.2.9
+name: build-sbfolderround-v1-2.2.10
 
 on:
   push:
@@ -81,9 +81,9 @@ jobs:
           if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
             echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
           fi
-          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.9 删幂等缓存恢复每帧写圆角 + 零 transform 写入 + 只读诊断）
+          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.10 纯诊断版：SFRDIR 方向 + NSValue 解析修正 + 圆角/零transform沿用2.2.9）
           MISSING=""
-          for s in "2.2.9" "SBFolderRound.log" \
+          for s in "2.2.10" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
                    "ForceCustomCornerRadius" "CustomCornerRadiusEnabled" \
                    "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
@@ -96,15 +96,15 @@ jobs:
                    "addAnimation:" "forKey:" "transform" "SBIconView" \
                    "setTransform:" "CABasicAnimation" "fromValue" "toValue" "doubleValue" \
                    "SFRANIM3 owner=" "SFRTREE3 cls=" "presentationLayer" \
-                   "SFRXFRM3 a=" \
-                   "SFR ctor: SBFolderRound 2.2.9" "SFR 2.2.9 PREFS enabled=" \
-                   "SFR 2.2.9 active: zoom animator hook hit (transform untouched)" \
-                   "SFR 2.2.9 FIX: restore native transform compensation (transform 1.040->1.000 / transform-2 0.962->1.000); ZERO transform writes; round-only"; do
+                   "SFRXFRM3 a=" "SFRDIR frac=" "dir=" "kp=" "DIAG-ONLY" "sfrAnimScale" \
+                   "SFR ctor: SBFolderRound 2.2.10" "SFR 2.2.10 PREFS enabled=" \
+                   "SFR 2.2.10 active: zoom animator hook hit (transform untouched)" \
+                   "SFR 2.2.10 FIX: restore native transform compensation (transform 1.040->1.000 / transform-2 0.962->1.000); ZERO transform writes; round-only"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
-          # 2.2.9：删幂等缓存恢复每帧写圆角，零 transform 写入，事件驱动无 timer
-          echo "2.2.9 FIX: restore native transform compensation, ZERO transform writes, round-only, no timer"
+          # 2.2.10：删幂等缓存恢复每帧写圆角，零 transform 写入，事件驱动无 timer
+          echo "2.2.10 FIX: restore native transform compensation, ZERO transform writes, round-only, no timer"
           if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
             echo "::error::含 SnowBoard 本体硬依赖"; exit 1
           fi
