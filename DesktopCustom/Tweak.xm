@@ -1,4 +1,4 @@
-// DesktopCustom 5.0.2 —— 文件夹圆角动画增强（三合一基础版）
+// DesktopCustom 5.0.3 —— 文件夹圆角动画增强（三合一基础版）
 //
 // 【5.0.0 架构重写 · 用户 2026-12-18 定稿】
 //   本插件从此【只做一件事】：文件夹打开/关闭动画时，背景圆角连续跟随 SnowBoard 的圆角设置，
@@ -134,28 +134,35 @@ static void dc5ReloadPrefs(BOOL force) {
         if (r > 30) r = 30;
         dc5Corner = r;
         char msg[200];
-        snprintf(msg, sizeof(msg), "DC5 5.0.2 PREFS enabled=%d corner=%.1f domain=%s",
+        snprintf(msg, sizeof(msg), "DC5 5.0.3 PREFS enabled=%d corner=%.1f domain=%s",
                  dc5Enabled ? 1 : 0, dc5Corner, [DC5_DOMAIN UTF8String]);
         dc5LogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
 }
 
 // ====================================================================
-// 5.0.2 修复：文件夹开合动画期间，SBIconView 的 SnowBoard 放大 scale 被系统覆盖 →
+// 5.0.3 修复：文件夹开合动画期间，SBIconView 的 SnowBoard 放大 scale 被系统覆盖 →
 // "调大图标后 9 个图标先变小再恢复"。
 //
-// 【根因 · 三重实证】SnowBoard 改图标大小不靠 iconImageInfo、也不靠位图：
+// 【根因 · 四重实证】SnowBoard 改图标大小不靠 iconImageInfo、也不靠位图：
 //   它给 SBIconView 设一个常驻 CGAffineTransformMakeScale(CustomIconSize)
 //   （二进制实证 setTransform: / forceIconViewSizeUpdate: / configureIconView:forIcon: /
 //     CGAffineTransformMakeScale / [SnowBoard] setting scale to 1）。
-//   文件夹开合动画里 SBFolderIconZoomAnimator 会对同一批 SBIconView 重设 transform
-//   做缩放，覆盖掉 SnowBoard 的 scale → 图标瞬间回原生尺寸（变小），
+//   文件夹开合动画里 SBFolderIconZoomAnimator 在【每一帧】对同一批 SBIconView
+//   重设 transform 做缩放，覆盖掉 SnowBoard 的 scale → 图标瞬间回原生尺寸（变小），
 //   动画结束 SnowBoard 再施加 scale（恢复）。这就是"先变小再恢复"的机理。
 //
-// 【修法】缩放动画逐帧在 %orig 之后，把 SnowBoard 的 scale 补偿回被系统重置的图标视图。
-//   全程尺寸一致、零二次放大（只补回 SnowBoard 自己的倍数，不多不少）。
+// 【5.0.2 为什么没修好 · 真机日志实证】DesktopCustom.log 末尾：
+//   DC5DIAG 5.0.2 ... hit=1 → hit=0 → hit=0
+//   5.0.2 用关联对象 dc5ScaleCompKey 记录"我已补过 1.05"，于是第二帧起
+//   fabs(applied - scale)>0.01 为假 → 永久跳过补偿；图标被系统每帧重置后再无人补回。
+//   等于只修了第一帧，用户看到"还是老样子"。
+//
+// 【5.0.3 修法】删除历史幂等键，改为【基于当前 transform 状态】判断：
+//   每次回调读当前 transform，只要 a/d 不等于目标 scale（=被系统重置/缩小了）就写回；
+//   已是目标倍数天然跳过。逐帧补偿、不记历史 → 每帧都稳住，且无需关联对象（省内存）。
 //   纯 UIView.transform 操作：不碰单例、不改位图、不改 iconImageInfo、不改圆角。
-//   有幂等保护 + 只在 scale≠1 时生效 + 动画结束不再触碰 → 静态零影响、零耗电。
+//   只在 scale≠1 时生效 + 基于当前值幂等 → 静态零影响、零耗电、零内存累积。
 // ====================================================================
 
 // 读取 SnowBoard 当前图标放大倍数（关=1.0）
@@ -172,8 +179,6 @@ static double dc5IconScale(void) {
     } @catch (NSException *e) { return 1.0; }
 }
 
-static char dc5ScaleCompKey;   // 记录本视图已补偿的 scale，幂等去重
-
 // 判断一个 view 是否是"文件夹里的图标视图"（SBIconView / SBFolderIconView 及子类）
 static BOOL dc5IsIconView(UIView *v) {
     if (!v) return NO;
@@ -181,27 +186,33 @@ static BOOL dc5IsIconView(UIView *v) {
     return strstr(cn, "SBIconView") != NULL || strstr(cn, "SBFolderIconView") != NULL;
 }
 
-// 递归给文件夹视图树里的图标补回 SnowBoard scale；只对"transform 已被重置"(接近 identity)的补。
-// 用 weak 不持有；有界 budget；幂等（记录上次补偿值，相同跳过）。
-static void dc5RestoreIconScale(UIView *root, double scale, BOOL *didHit) {
-    if (!root || scale <= 1.001 || ![root isKindOfClass:[UIView class]]) return;
+// 5.0.3 核心：递归给文件夹视图树里的图标补回 SnowBoard scale。
+// 【关键改动 1】删掉 5.0.2 的 dc5ScaleCompKey 历史幂等键（真机日志证明它把第二帧起
+//   全部补偿都挡掉了）。改为【基于当前 transform 状态】判断，不记历史。
+// 【关键改动 2】用户诉求是"动画期间稳定图标尺寸"：只要缩放分量 a/d 偏离目标 scale
+//   就强制写回，但【保留当前位移 tx/ty】——文件夹开合的图标位移动画照常进行，只有
+//   尺寸被锁定为 SnowBoard 的倍数。这覆盖"纯缩放"与"带位移动画"两种中间态。
+// 写完 a/d 就等于 scale，下一帧若未被重置则天然跳过（幂等）；被重置则再补（不漏帧）。
+// 用 weak 不持有 + 有界 budget 200；不写任何关联对象（零内存累积）。
+// 返回命中数；firstPreA 回填第一个被重置图标的补偿前 a（诊断用）。
+static int dc5RestoreIconScale(UIView *root, double scale, BOOL *didHit, double *firstPreA) {
+    if (!root || scale <= 1.001 || ![root isKindOfClass:[UIView class]]) return 0;
     NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
     NSInteger budget = 200;
+    int hits = 0;
     for (NSUInteger i = 0; i < queue.count && budget-- > 0; i++) {
         UIView *v = [queue objectAtIndex:i];
         if (![v isKindOfClass:[UIView class]]) continue;
         @try {
             if (dc5IsIconView(v)) {
                 CGAffineTransform t = v.transform;
-                // 系统重置成 identity（a≈1 且无位移）→ SnowBoard scale 被冲掉了，补回
-                if (fabs(t.a - 1.0) < 0.02 && fabs(t.d - 1.0) < 0.02 &&
-                    fabs(t.tx) < 0.5 && fabs(t.ty) < 0.5) {
-                    NSNumber *applied = objc_getAssociatedObject(v, &dc5ScaleCompKey);
-                    if (!applied || fabs([applied doubleValue] - scale) > 0.01) {
-                        v.transform = CGAffineTransformMakeScale(scale, scale);
-                        objc_setAssociatedObject(v, &dc5ScaleCompKey, @(scale), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        if (didHit) *didHit = YES;
-                    }
+                // 基于当前值的判据：缩放分量不等于目标 scale 就补（不再看历史 applied）
+                if (fabs(t.a - scale) > 0.01 || fabs(t.d - scale) > 0.01) {
+                    if (firstPreA) *firstPreA = t.a;
+                    // 锁定尺寸为 scale，保留位移（不破坏文件夹开合的位置动画）
+                    v.transform = CGAffineTransformMake(scale, 0, 0, scale, t.tx, t.ty);
+                    hits++;
+                    if (didHit) *didHit = YES;
                 }
             }
         } @catch (NSException *e) {}
@@ -209,17 +220,19 @@ static void dc5RestoreIconScale(UIView *root, double scale, BOOL *didHit) {
             if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
         }
     }
+    return hits;
 }
 
-// 5.0.2 诊断（限流，写到 DesktopCustom.log）：记录动画每帧的 scale 状态，
+// 5.0.3 诊断（限流，写到 DesktopCustom.log）：记录动画每帧的 scale 状态与命中数，
 // 若修复未生效，可据此一次定位到底哪一层 transform 被覆盖。
 static int dc5DiagTick = 0;
-static void dc5DiagScale(double fraction, double scale, BOOL hit, UIView *fv) {
+static void dc5DiagScale(double fraction, double scale, BOOL hit, int hits,
+                         double preA, UIView *fv) {
     if ((dc5DiagTick++ % 6) != 0) return;   // 每 6 帧记一次，避免刷屏/耗电
-    char buf[240];
+    char buf[280];
     CGFloat fa = fv ? fv.transform.a : -1;
-    snprintf(buf, sizeof(buf), "DC5DIAG 5.0.2 f=%.3f scale=%.3f hit=%d fvA=%.3f",
-             fraction, scale, hit ? 1 : 0, fa);
+    snprintf(buf, sizeof(buf), "DC5DIAG 5.0.3 f=%.3f scale=%.3f hit=%d hits=%d preA=%.3f fvA=%.3f",
+             fraction, scale, hit ? 1 : 0, hits, preA, fa);
     dc5LogDirect(buf);
 }
 
@@ -384,7 +397,7 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    dc5LogOnce(1 << 0, "DC5 5.0.2 active: setFloatyFolderCrossfadeFraction hook hit");
+    dc5LogOnce(1 << 0, "DC5 5.0.3 active: setFloatyFolderCrossfadeFraction hook hit");
     dc5ActiveFolderIcon = (UIView *)self;
     UIView *fv = dc5ActiveFolderView;
     if (fv) dc5ApplyTree(fv);
@@ -396,7 +409,7 @@ static BOOL dc5IsInsideFolder(UIView *v) {
         dc5ActiveFolderView = (UIView *)view;
         dc5ApplyTree((UIView *)view);
     }
-    dc5LogOnce(1 << 1, "DC5 5.0.2 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    dc5LogOnce(1 << 1, "DC5 5.0.3 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -420,21 +433,23 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 %end
 
 // 缩放动画逐帧核心：文件夹从图标放大到全屏 / 收回图标都走这里。
-// 5.0.2：%orig 后①补回被系统覆盖的 SnowBoard 图标 scale（修"先变小再恢复"）；
+// 5.0.3：%orig 后①补回被系统覆盖的 SnowBoard 图标 scale（修"先变小再恢复"）；
 //        ②恢复逐帧圆角重写（1.2.2 误删导致方圆形切换），靠幂等去重杜绝抖动/掉帧。
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
-    dc5LogOnce(1 << 2, "DC5 5.0.2 active: zoom animator frame hook hit");
-    // 5.0.2 核心：动画期间把 SnowBoard 的图标 scale 补回被系统重置的视图
+    dc5LogOnce(1 << 2, "DC5 5.0.3 active: zoom animator frame hook hit");
+    // 5.0.3 核心：动画每一帧把 SnowBoard 的图标 scale 补回被系统重置的视图
     double sc = dc5IconScale();
     BOOL hit = NO;
+    int hits = 0;
+    double preA = -1.0;
     UIView *fv = dc5ActiveFolderView;
-    if (fv && sc > 1.001) dc5RestoreIconScale(fv, sc, &hit);
+    if (fv && sc > 1.001) hits += dc5RestoreIconScale(fv, sc, &hit, &preA);
     UIView *fi = dc5ActiveFolderIcon;
-    if (fi && sc > 1.001) dc5RestoreIconScale(fi, sc, &hit);
-    dc5DiagScale(fraction, sc, hit, fv);
-    if (hit) dc5LogOnce(1 << 8, "DC5 5.0.2 scale restore hit (folder icon transform was reset by zoom animator)");
+    if (fi && sc > 1.001) hits += dc5RestoreIconScale(fi, sc, &hit, &preA);
+    dc5DiagScale(fraction, sc, hit, hits, preA, fv);
+    if (hit) dc5LogOnce(1 << 8, "DC5 5.0.3 scale restore hit (folder icon transform was reset by zoom animator)");
     if (!dc5Enabled) return;
     if (fv) dc5ApplyTree(fv);
 }
@@ -457,6 +472,6 @@ static BOOL dc5IsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, dc5Notify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.2 loaded into SpringBoard");
-    dc5LogOnce(1 << 6, "DC5 5.0.2 fix: restore SnowBoard icon scale during folder zoom");
+    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.3 loaded into SpringBoard");
+    dc5LogOnce(1 << 6, "DC5 5.0.3 fix: per-frame restore SnowBoard icon scale (no stale idempotency key)");
 }

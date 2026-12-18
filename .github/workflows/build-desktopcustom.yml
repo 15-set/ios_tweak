@@ -1,4 +1,4 @@
-name: build-desktopcustom-v1-5.0.2
+name: build-desktopcustom-v1-5.0.3
 
 on:
   push:
@@ -101,14 +101,14 @@ jobs:
           echo "B=$B"
           "$LIPO" -info "$RUNNER_TEMP/DesktopCustomPrefs"
 
-          # REQUIRED 铁律（5.0.2 新架构）：只放真正编进二进制的字符串字面量
+          # REQUIRED 铁律（5.0.3）：只放真正编进二进制的字符串字面量
           # dylib = 文件夹圆角动画；真相源 = SnowBoard 的 com.spark.snowboardprefs（用户明确要求）
-          for s in "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" "ForceCustomCornerRadius" "DesktopCustom.log" "dc5Geom" "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" "com.spark.snowboard.refreshComplete" "SBFloatyFolderView" "SBFolderIconImageView" "SBFloatyFolderBackgroundClipView" "MTMaterialView" "SBFolderIconZoomAnimator" "SparkFolderWindow" "SBIcon" "SBFolderIcon" "SBFTouchPassThrough" "Legibility" "Label" "PageControl" "Badge" "GridWrapper" "SBFolderBackgroundView" "SBFloatyFolderScrollView" "sparkFolderBackgroundLayer" "sb_folderBackgroundLayer" "setCornerCurve:" "layoutSubviews" "setBounds:" "setFrame:" "setCornerRadius:" "initWithConfiguration:" "setFloatyFolderCrossfadeFraction:" "prepareToCrossfadeWithFloatyFolderView:" "allowFolderInteraction:" "_performAnimationToFraction:" "withCentralAnimationSettings:" "DC5 5.0.2 PREFS enabled" "DC5 5.0.2 active: setFloatyFolderCrossfadeFraction" "DC5 5.0.2 active: zoom animator frame hook hit" "DC5 ctor: DesktopCustom 5.0.2 loaded into SpringBoard" "DC5 5.0.2 fix: restore SnowBoard icon scale during folder zoom" "CustomIconSize" "CustomIconSizeEnabled" "SBFolderIconView" "DC5DIAG" "scale restore hit"; do
+          for s in "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" "ForceCustomCornerRadius" "DesktopCustom.log" "dc5Geom" "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" "com.spark.snowboard.refreshComplete" "SBFloatyFolderView" "SBFolderIconImageView" "SBFloatyFolderBackgroundClipView" "MTMaterialView" "SBFolderIconZoomAnimator" "SparkFolderWindow" "SBIcon" "SBFolderIcon" "SBFTouchPassThrough" "Legibility" "Label" "PageControl" "Badge" "GridWrapper" "SBFolderBackgroundView" "SBFloatyFolderScrollView" "sparkFolderBackgroundLayer" "sb_folderBackgroundLayer" "setCornerCurve:" "layoutSubviews" "setBounds:" "setFrame:" "setCornerRadius:" "initWithConfiguration:" "setFloatyFolderCrossfadeFraction:" "prepareToCrossfadeWithFloatyFolderView:" "allowFolderInteraction:" "_performAnimationToFraction:" "withCentralAnimationSettings:" "DC5 5.0.3 PREFS enabled" "DC5 5.0.3 active: setFloatyFolderCrossfadeFraction" "prepareToCrossfadeWithFloatyFolderView hook hit" "DC5 5.0.3 active: zoom animator frame hook hit" "DC5 ctor: DesktopCustom 5.0.3 loaded into SpringBoard" "DC5 5.0.3 fix: per-frame restore SnowBoard icon scale" "CustomIconSize" "CustomIconSizeEnabled" "SBFolderIconView" "DC5DIAG 5.0.3" "scale restore hit"; do
             grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 缺字符串 $s"; exit 1; }
           done
-          # 5.0.2 铁律：dylib 必须读 SnowBoard 真相源（不再是旧的"禁止 snowboard 痕迹"）
+          # 5.0.3 铁律：dylib 必须读 SnowBoard 真相源（不再是旧的"禁止 snowboard 痕迹"）
           grep -q "com.spark.snowboardprefs" "$RUNNER_TEMP/DesktopCustom.dylib" || { echo "FATAL: dylib 未读 SnowBoard 域"; exit 1; }
-          # 5.0.2 铁律：图标大小/圆角功能已删除，dylib 绝不出现旧图标 hook 痕迹
+          # 5.0.3 铁律：图标大小/圆角功能已删除，dylib 绝不出现旧图标 hook 痕迹
           for s in "SBIconListGridLayoutConfiguration" "iconImageInfoForGridSizeClass:" "generateIconImageWithInfo:" "DIAG ROUNDIMG" "dcWritingInfo" "CornerEnabled"; do
             if grep -q "$s" "$RUNNER_TEMP/DesktopCustom.dylib"; then echo "FATAL: dylib 残留旧图标功能 $s"; exit 1; fi
           done
