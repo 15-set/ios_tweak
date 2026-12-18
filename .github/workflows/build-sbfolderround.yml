@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-2.2.2
+name: build-sbfolderround-v1-2.2.3
 
 on:
   push:
@@ -81,9 +81,9 @@ jobs:
           if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
             echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
           fi
-          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.2 SBIconView + crossfade 快照层锁 scale）
+          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.3 通用 scale 锁 + SFRTREE2 诊断）
           MISSING=""
-          for s in "2.2.0" "SBFolderRound.log" \
+          for s in "2.2.3" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
                    "ForceCustomCornerRadius" "CustomIconSize" "CustomIconSizeEnabled" \
                    "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
@@ -94,15 +94,16 @@ jobs:
                    "setFloatyFolderCrossfadeFraction:" \
                    "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
                    "addAnimation:" "forKey:" "transform" "transform-2" "SBIconView" \
-                   "setFromValue:" "setToValue:" "setValues:" "valueWithCATransform3D:" "SFRFIX key=" \
-                   "SFR ctor: SBFolderRound 2.2.2" "SFR 2.2.2 PREFS enabled=" \
-                   "SFR 2.2.2 active: zoom animator hook hit" \
-                   "SFR 2.2.2 FIX: lock SBIconView + crossfade snapshot layers model scale"; do
+                   "setFromValue:" "setToValue:" "setValues:" "valueWithCATransform3D:" \
+                   "SFRFIX key=" "SFRFIX skip owner=" "SFRTREE2 cls=" "presentationLayer" \
+                   "SFR ctor: SBFolderRound 2.2.3" "SFR 2.2.3 PREFS enabled=" \
+                   "SFR 2.2.3 active: zoom animator hook hit" \
+                   "SFR 2.2.3 FIX: generic scale lock (no hardcoded owner/value) + SFRTREE2 diag"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
-          # 2.2.2 修复：CALayer addAnimation 锁 SBIconView + 快照补偿对 model scale，事件驱动无 timer
-          echo "2.2.2 FIX: CALayer addAnimation locks SBIconView + crossfade snapshot model scale, no setTransform hook, no timer"
+          # 2.2.3 修复：CALayer addAnimation 通用 scale 锁 + SFRTREE2 诊断，事件驱动无 timer
+          echo "2.2.3 FIX: CALayer addAnimation generic scale lock + SFRTREE2 diag, no hardcoded values, no setTransform hook, no timer"
           if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
             echo "::error::含 SnowBoard 本体硬依赖"; exit 1
           fi
