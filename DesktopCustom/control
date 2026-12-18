@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
 Name: 桌面自定义 · SnowBoard 设置入口与文件夹圆角动画
-Version: 5.0.0
+Version: 5.0.1
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -9,7 +9,7 @@ Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
 Description: 自包含的 SnowBoard 设置入口 + 文件夹开合圆角动画增强插件。
- 5.0.0 架构重写：桌面图标大小、图标圆角、widget、角标、主题包全部交给已安装的 SnowBoard
+ 5.0.1 架构重写：桌面图标大小、图标圆角、widget、角标、主题包全部交给已安装的 SnowBoard
  本体执行，本插件不再 hook 图标层——彻底消除跨插件同时改图标导致的"改大小后开合动画
  放大又缩小、方形圆形背景来回切换"。
  设置面板统一暴露 SnowBoard 全部主题/图标选项，直接读写 com.spark.snowboardprefs，
