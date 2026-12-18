@@ -1,43 +1,20 @@
-// SBFolderRound 2.2.6 —— 根治"调大图标后文件夹开合 9 个图标缩放"
-//   （2.2.6 停止在 SBIconView 上打转，转攻真正载体：transform.scale.x/y/xy 快照层动画）
-// 【2.2.6 根因（SBFolderRound-6.log 决定性实证，六版首次锁对目标）】
-//   ① 2.2.4 段 SFRTREE2 200 条全 model=1.000 pres=1.000 —— SBIconView 全程被锁死没缩放，
-//      但用户仍看到缩放 => 缩放载体根本不是 SBIconView。前六版全锁错了对象。
-//   ② 日志有 558 条 transform.scale.x/y/xy-<UUID> 动画，owner=UIView/
-//      SBFTouchPassThroughView/CAShapeLayer/CATransformLayer —— iOS15 文件夹开合快照载体。
-//      前六版 key 只精确匹配 transform/transform-2，这些全漏。
-//   ③ 这些动画值是 NSNumber 标量，旧 sfrScaleOf 只认 NSValue → 返回 -999 →
-//      被当成"无缩放"放行（日志满屏 from=-999 to=-999 即铁证）。
-//   ④ 2.2.5 的 setTransform 放大态锚点 + CA max 双锁 → SFRANCH 在 1.0/1.04 横跳，
-//      pres=1.082(=1.04²) 双重叠加，自己制造了"打开关闭都缩放一下"。
-// 【2.2.6 正解】
-//   ① 解析器 sfrScaleOf/sfrValueWithScale 补 NSNumber 支持 —— 终于读到快照层真实 scale。
-//   ② CA hook key 从"精确 transform/transform-2"放宽到"任何含 transform 的 key"，
-//      覆盖 scale.x/y/xy + UUID 后缀；owner 含 UIView/CALayer 系快照层（排系统 UI/圆角 mask）。
-//   ③ lock 目标统一回"该层动画前自身 model 稳态"全程固定，绝不跟随放大态横跳 ——
-//      消灭 2.2.5 的 1.082 双重叠加。
-//   ④ SBIconView setTransform 降级为纯诊断不改值 —— 彻底不在 model 层制造横跳。
-//   ⑤ 只碰 transform* 动画，圆角 mask.path/cornerRadius 一概放行 —— 背景圆角动画不受影响。
-//   铁律不变：纯 OC hook、零外部依赖、只读 SnowBoard 域、RootHide arm64e 自包含、无 timer。
+// SBFolderRound 2.2.7 —— 根治"调图标大小后文件夹开合图标缩放"
+// 【八版失败根因（SBFolderRound-7.log 铁证，与用户现象完全一致）】
+//   - 用户把图标调到 1.05（PREFS scale=1.050），开关文件夹时 9 个图标 transform
+//     整体在 1.000 <-> 1.040 跳：SFRTREE2 model=1.000 x318 / model=1.040 x238；
+//     SFRXFRM 逐帧写 a=1.040 / a=1.000。1.040≈1/0.962 正是图标放大 1.05 带来的
+//     额外 scale —— 这就解释了"调大→开关放大、调小→开关缩小"。
+//   - 2.2.4 只锁 SBIconView 的 model(1.000)，漏了快照层 transform.scale.x/y/xy → 无效。
+//   - 2.2.6 只锁 CA 动画但 lock 取会跳变的 model.m11(1.0/1.04)，两条轨道锁到不同值
+//     （transform 锁 1.000、transform-2 锁 1.040）→ 仍跳；且快照层增量动画被 changed 判据 skip。
+// 【2.2.7 正解】不再读取任何会跳变的 model 值，统一钉死 identity(1.000)：
+//   ① setTransform: 窗口期内强制 scale(a,d)=1.000，保留位移(tx,ty)/旋转(b,c)，重入保护。
+//   ② addAnimation: 窗口期内所有 transform 系动画（含 scale.x/y/xy+UUID、byValue、
+//      keyframe values）的 scale 分量无条件置 1.000，保留 translation，不再判断 changed。
+//   ③ 圆角 mask.path/cornerRadius 一律不碰，背景圆角动画不受影响。
+//   ④ 纯事件驱动、无 timer、weak 引用、只读 SnowBoard 域、RootHide arm64e 自包含。
 //
-//   以下为历史链（存档）：
-//   真凶链（三份真机日志实证）：
-//     2.1.0 诊断：owner=SBIconView transform 1.040→1.000 / transform-2 0.962→1.000，
-//                 SFRTREE model=1.040 pres=1.000 反复切 —— 缩放发生在 CA presentation layer。
-//     2.2.1：每层锁自身 model 稳态（父 1.0 / 子 1.04）—— 放大消失，"好点了但仍缩放"。
-//     2.2.2：试图补锁 owner 精确 UIView + 写死 0.8/1.25 的快照补偿对；SBFolderRound-3.log
-//            实证 2.2.2 段 137 条 SFRFIX 全是 SBIconView，快照层一条没锁到 —— 图标从 1.0
-//            调到 1.05 后系统补偿值改变，硬编码全部失配 → 行为退回 2.2.1。
-//   2.2.3 正解：
-//     ① owner 去掉 class 精确 UIView，改"含 UIView 且非系统 UI（状态栏/开关器/电池/touch）"；
-//     ② 快照层不再写死 0.8/1.25，凡 scale 前后有明显变化即锁该层自身 model 稳态；
-//     ③ 窗口期 0.7s→1.5s 覆盖快照层动画；
-//     ④ 加 SFRTREE2 诊断（限频 0.05s）记录 model vs presentation —— 若 lock 生效，两者应相等；
-//     ⑤ 加 SFRFIX skip 诊断（限频 32）记录被放行的 UIView 动画，下次日志可一次定位漏网层。
-//   铁律：纯 OC 方法 hook，零外部 tweak 依赖，只读 com.spark.snowboardprefs，
-//         窗口期外 addAnimation hook 只有两次廉价判断，无 timer/轮询，weak + 有界，
-//         RootHide arm64e 自包含。圆角 1.2.1 逐帧基线不动。
-
+//   历史链（存档）：2.2.0~2.2.6 均围绕"锁哪一层/锁什么值"打转，详见备份 .bak-pre*。
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -151,7 +128,7 @@ static void sfrReloadPrefs(BOOL force) {
         }
         sfrCachedScale = s;
         char msg[220];
-        snprintf(msg, sizeof(msg), "SFR 2.2.6 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+        snprintf(msg, sizeof(msg), "SFR 2.2.7 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
                  sfrEnabled ? 1 : 0, sfrCorner, sfrCachedScale, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -295,139 +272,71 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 //   只改 scale 分量（CGAffineTransform.a/d 或 CATransform3D.m11/m22），
 //   位移(tx,ty)/旋转(b,c)/透视分量原样保留 —— 只消灭缩放，不碰位移动画。
 // ====================================================================
-static double sfrScaleOf(id val) {
-    if (!val) return -999.0;
-    // 2.2.6 决定性修复：transform.scale.x/y/xy 的值是 NSNumber 标量，
-    // 前五版只认 NSValue → 全部返回 -999 → 当成"无缩放"放行。这是六版无效的真正根因。
-    if ([val isKindOfClass:[NSNumber class]]) return [(NSNumber *)val doubleValue];
-    if (![val isKindOfClass:[NSValue class]]) return -999.0;
-    const char *ct = [(NSValue *)val objCType];
-    @try {
-        if (strcmp(ct, @encode(CATransform3D)) == 0)
-            return [(NSValue *)val CATransform3DValue].m11;
-        if (strcmp(ct, @encode(CGAffineTransform)) == 0)
-            return [(NSValue *)val CGAffineTransformValue].a;
-    } @catch (NSException *e) {}
-    return -999.0;
-}
+// ====================================================================
+// 2.2.7 核心：把文件夹开合期间所有 transform 缩放统一钉死为 identity(1.000)
+// ====================================================================
+static BOOL sfrSettingTransform = NO;   // 重入保护：%orig 内部再写 transform 不二次处理
 
-static id sfrValueWithScale(id val, double scale) {
+// 把动画值里的 scale 分量改成 1.000，保留位移/旋转；非 scale 类型返回 nil 表示不碰。
+static id sfrIdentityOf(id val, NSString *kp) {
     if (!val) return nil;
-    // 2.2.6：NSNumber 标量原样类型返回（transform.scale.x/y/xy 需要 NSNumber）
-    if ([val isKindOfClass:[NSNumber class]]) return [NSNumber numberWithDouble:scale];
+    BOOL isScaleKey = (kp && [kp rangeOfString:@"scale"].location != NSNotFound);
+    if ([val isKindOfClass:[NSNumber class]]) {
+        // transform.scale.x/y/xy 的单值（含 byValue 增量）；其他 NSNumber 不碰
+        return isScaleKey ? [NSNumber numberWithDouble:1.0] : nil;
+    }
     if (![val isKindOfClass:[NSValue class]]) return nil;
     const char *ct = [(NSValue *)val objCType];
     @try {
         if (strcmp(ct, @encode(CATransform3D)) == 0) {
-            CATransform3D t = [(NSValue *)val CATransform3DValue];
-            t.m11 = scale; t.m22 = scale;
-            return [NSValue valueWithCATransform3D:t];
+            CATransform3D m = [(NSValue *)val CATransform3DValue];
+            m.m11 = 1.0; m.m22 = 1.0;              // 保留 m41/m42 位移、m33
+            return [NSValue valueWithCATransform3D:m];
         }
         if (strcmp(ct, @encode(CGAffineTransform)) == 0) {
-            CGAffineTransform t = [(NSValue *)val CGAffineTransformValue];
-            t.a = scale; t.d = scale;
-            return [NSValue valueWithCGAffineTransform:t];
+            CGAffineTransform m = [(NSValue *)val CGAffineTransformValue];
+            m.a = 1.0; m.d = 1.0;                  // 保留 tx/ty 位移
+            return [NSValue valueWithCGAffineTransform:m];
         }
     } @catch (NSException *e) {}
     return nil;
 }
 
-// ====================================================================
-// 2.2.3 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
-// ====================================================================
-// 2.2.6 决定性重写：
-//   【六版无效根因】SBFolderRound-6.log 硬证据：
-//     ① 2.2.4 段 SFRTREE2 200 条全 model=1.000 pres=1.000 —— SBIconView 全程没缩放，
-//        但用户仍看到缩放 => 缩放载体根本不是 SBIconView。
-//     ② 日志有 558 条 transform.scale.x/y/xy-<UUID> 动画，owner=UIView/
-//        SBFTouchPassThroughView/CAShapeLayer/CATransformLayer —— 这才是 iOS15 文件夹
-//        开合的快照缩放载体。前六版 key 只精确匹配 transform/transform-2，全漏。
-//     ③ 这些动画值是 NSNumber 标量，旧 sfrScaleOf 只认 NSValue → from/to=-999 →
-//        "无缩放"放行（日志里满屏 from=-999 to=-999 就是解析失败铁证）。
-//     ④ 2.2.5 的放大态 max(from,to)=1.04 + setTransform 锚点双锁 → pres=1.082(1.04²)，
-//        自己制造了"打开关闭都缩放一下"。
-//   【本版正解】
-//     - key 匹配放宽到任何含 "transform" 的 key（覆盖 scale.x/y/xy + UUID 后缀）。
-//     - 解析器 + 重写器补 NSNumber 支持。
-//     - lock 目标统一回"该层动画前自身 model 稳态"，全程固定，绝不跟随放大态横跳。
-//     - owner：SBIconView + 所有 UIView 系快照层（含 CATransformLayer/CAShapeLayer，
-//       但排除状态栏/电池/开关器/圆角 mask），凡 scale 前后变化即锁。
-//     - 只碰 transform* 动画，圆角(mask.path/cornerRadius)动画完全不碰，背景动画不受影响。
 %hook CALayer
 - (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
-    // 快速前置判断：窗口期外只有两次廉价比较
-    if (anim && key && sfrNow() < sfrFolderAnimUntil &&
-        [(id)key rangeOfString:@"transform"].location != NSNotFound) {
+    // 窗口期外只有两次廉价比较
+    if (anim && key && sfrNow() < sfrFolderAnimUntil) {
         @try {
             NSString *kp = [(id)anim keyPath];
-            // 只处理 transform 系动画；圆角 mask.path / cornerRadius 一律放行
+            // 只碰 transform 系动画；圆角 mask.path/cornerRadius 一概放行
             if (kp && [kp rangeOfString:@"transform"].location != NSNotFound) {
                 id d = [self delegate];
                 const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
-                // 系统 UI 黑名单：状态栏/电池/开关器/touch/控制中心 —— 不碰
                 BOOL isSysUI = (ocn && (strstr(ocn, "UIStatusBar") || strstr(ocn, "_UIBattery") ||
                                         strstr(ocn, "SBFluidSwitcher") || strstr(ocn, "SBFTouchPassThrough") ||
                                         strstr(ocn, "ControlCenter")));
                 if (!isSysUI) {
-                    // 2.2.6：凡是 transform scale 动画都读数值（NSValue + NSNumber 双支持）
-                    double fromScale = -999.0;
-                    double toScale = -999.0;
+                    BOOL did = NO;
                     if ([anim isKindOfClass:[CABasicAnimation class]]) {
                         CABasicAnimation *ba = (CABasicAnimation *)anim;
-                        fromScale = sfrScaleOf([ba fromValue]);
-                        toScale   = sfrScaleOf([ba toValue]);
+                        id v;
+                        if ((v = [ba fromValue])) { id n = sfrIdentityOf(v, kp); if (n) { [ba setFromValue:n]; did = YES; } }
+                        if ((v = [ba toValue]))   { id n = sfrIdentityOf(v, kp); if (n) { [ba setToValue:n]; did = YES; } }
+                        if ((v = [ba byValue]))   { id n = sfrIdentityOf(v, kp); if (n) { [ba setByValue:n]; did = YES; } }
                     } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
-                        NSArray *vs = [(CAKeyframeAnimation *)anim values];
+                        CAKeyframeAnimation *ka = (CAKeyframeAnimation *)anim;
+                        NSArray *vs = [ka values];
                         if (vs.count) {
-                            fromScale = sfrScaleOf([vs objectAtIndex:0]);
-                            toScale   = sfrScaleOf([vs lastObject]);
+                            NSMutableArray *nv = [NSMutableArray arrayWithCapacity:vs.count];
+                            for (id v in vs) { id x = sfrIdentityOf(v, kp); [nv addObject:(x ?: v)]; }
+                            [ka setValues:nv]; did = YES;
                         }
                     }
-                    #define SFR_LOCK_VALID(x) ((x) > 0.2 && (x) < 10.0)
-                    // 关键：lock = 该 layer 动画前的 model scale，全程固定。
-                    // 对 CATransformLayer/UIView 快照层，model.m11 就是它的稳态 scale；
-                    // 对 NSNumber 型 transform.scale.x/y，用当前 model.m11 单值回填。
-                    double modelM = [self transform].m11;
-                    double lock = SFR_LOCK_VALID(modelM) ? modelM : -999.0;
-                    // 若 model 异常但动画两端有效且接近，取两端均值兜底（不取 max，避免放大）
-                    if (!SFR_LOCK_VALID(lock) && SFR_LOCK_VALID(fromScale) && SFR_LOCK_VALID(toScale)) {
-                        lock = (fromScale + toScale) * 0.5;
-                    }
-                    // 只要有 scale 变化（>0.005）就锁；NSNumber 型之前全被 -999 放行，现在能读到真值
-                    BOOL changed = (SFR_LOCK_VALID(fromScale) && SFR_LOCK_VALID(toScale) &&
-                                    fabs(fromScale - toScale) > 0.005);
-                    if (changed && SFR_LOCK_VALID(lock)) {
-                        BOOL did = NO;
-                        if ([anim isKindOfClass:[CABasicAnimation class]]) {
-                            CABasicAnimation *ba = (CABasicAnimation *)anim;
-                            id nf = sfrValueWithScale([ba fromValue], lock);
-                            id nt = sfrValueWithScale([ba toValue], lock);
-                            if (nf) { [ba setFromValue:nf]; did = YES; }
-                            if (nt) { [ba setToValue:nt]; did = YES; }
-                        } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
-                            CAKeyframeAnimation *ka = (CAKeyframeAnimation *)anim;
-                            NSArray *vs = [ka values];
-                            if (vs.count) {
-                                NSMutableArray *nv = [NSMutableArray arrayWithCapacity:vs.count];
-                                for (id v in vs) {
-                                    id x = sfrValueWithScale(v, lock);
-                                    [nv addObject:(x ?: v)];
-                                }
-                                [ka setValues:nv]; did = YES;
-                            }
-                        }
-                        if (did && ((sfrFixTick++ % 8) == 0)) {
-                            char buf[280];
-                            snprintf(buf, sizeof(buf), "SFRFIX key=%s owner=%s from=%.3f to=%.3f model=%.3f lock=%.3f n=%d",
-                                     [key UTF8String] ?: "?", ocn ?: "?", fromScale, toScale, modelM, lock, sfrFixTick);
-                            sfrLogDirect(buf);
-                        }
-                    } else if ((sfrFixTick % 16) == 0) {
-                        // 放行诊断：记录含 transform 但被跳过的动画（便于一次判死）
-                        char b2[240];
-                        snprintf(b2, sizeof(b2), "SFRFIX skip owner=%s key=%s from=%.3f to=%.3f model=%.3f",
-                                 ocn ?: "?", [key UTF8String] ?: "?", fromScale, toScale, modelM);
-                        sfrLogDirect(b2);
+                    if (did && ((sfrFixTick++ % 16) == 0)) {
+                        char buf[220];
+                        snprintf(buf, sizeof(buf), "SFRFIX2 owner=%s key=%s -> identity",
+                                 ocn ?: "?", [key UTF8String] ?: "?");
+                        sfrLogDirect(buf);
                     }
                 }
             }
@@ -437,25 +346,24 @@ static id sfrValueWithScale(id val, double scale) {
 }
 %end
 
-// ====================================================================
-// 2.2.4 核心 HOOK：SBIconView model 层 setTransform: 逐 view 锚点锁
-//   日志实证：缩放在 2.2.3 后已不在 presentation（21/21 model==pres），
-//   而在 SBIconView 自身 model transform 被逐帧写成 1.0/1.04 离散值。
-//   正解：每个 view 进窗口第一次写 transform 时记下它的稳态 a 作锚点，
-//   之后每帧把 scale 拉回该锚点（各锁各的，不用全局值），位移/旋转原样保留。
-//   这样窗口内 model 全程恒定 → 2.2.3 的 CA 锁把 presentation 也锁成同一值 → 双重恒定。
-// ====================================================================
-// 2.2.6：SBIconView setTransform 从"锚点强锁"降级为"纯诊断、不改值"。
-//   理由：SBFolderRound-6.log 证明 2.2.4 已把 SBIconView model/pres 全锁成 1.000 仍无效，
-//   而 2.2.5 的放大态锚点 + CA max 双锁造成 pres=1.082 双重叠加（自造缩放）。
-//   故本版彻底不在 model 层动 SBIconView，全部交给 CA hook 统一锁 transform.scale 载体。
+// 2.2.7：SBIconView model 层也钉死 identity —— 防止动画结束后 presentation 回落到跳变 model。
 %hook SBIconView
 - (void)setTransform:(CGAffineTransform)t {
-    if (sfrNow() < sfrFolderAnimUntil && t.a > 0.2 && t.a < 10.0 &&
-        ((sfrAnchTick++ % 32) == 0)) {
-        char buf[200];
-        snprintf(buf, sizeof(buf), "SFRXFRM cls=SBIconView a=%.3f", t.a);
-        sfrLogDirect(buf);
+    if (!sfrSettingTransform && sfrNow() < sfrFolderAnimUntil && t.a > 0.2 && t.a < 10.0) {
+        @try {
+            if (fabs(t.a - 1.0) > 0.002 || fabs(t.d - 1.0) > 0.002) {
+                CGAffineTransform fixed = CGAffineTransformMake(1.0, t.b, t.c, 1.0, t.tx, t.ty);
+                if ((sfrAnchTick++ % 32) == 0) {
+                    char buf[200];
+                    snprintf(buf, sizeof(buf), "SFRXFRM2 in=%.3f -> 1.000", t.a);
+                    sfrLogDirect(buf);
+                }
+                sfrSettingTransform = YES;
+                %orig(fixed);
+                sfrSettingTransform = NO;
+                return;
+            }
+        } @catch (NSException *e) {}
     }
     %orig;
 }
@@ -478,7 +386,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.6 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.7 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -490,7 +398,7 @@ static id sfrValueWithScale(id val, double scale) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.6 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.7 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -517,7 +425,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.6 active: zoom animator hook hit");
+    sfrLogOnce(1 << 2, "SFR 2.2.7 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -541,6 +449,6 @@ static id sfrValueWithScale(id val, double scale) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.6 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.6 FIX: lock NSNumber scale.x/y/xy snapshot layers + NSValue parser, no model-layer jump");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.7 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.7 FIX: pin all transform scale to identity 1.000 (model + CA + byValue + keyframe) during folder animation");
 }
