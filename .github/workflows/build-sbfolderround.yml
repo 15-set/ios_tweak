@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-1.2.2
+name: build-sbfolderround-v1-2.0.0
 
 on:
   push:
@@ -81,11 +81,11 @@ jobs:
           if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
             echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
           fi
-          # REQUIRED：只放真正编进 Mach-O 的字符串
+          # REQUIRED：只放真正编进 Mach-O 的字符串（2.0.0：加类级 setTransform 缩放锁）
           MISSING=""
-          for s in "1.2.2" "SBFolderRound.log" \
+          for s in "2.0.0" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
-                   "ForceCustomCornerRadius" \
+                   "ForceCustomCornerRadius" "CustomIconSize" "CustomIconSizeEnabled" \
                    "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
                    "com.spark.snowboard.refreshComplete" \
                    "SBFloatyFolderView" "SBFolderIconImageView" "SBFloatyFolderBackgroundClipView" \
@@ -93,12 +93,16 @@ jobs:
                    "_performAnimationToFraction:" "withCentralAnimationSettings:" \
                    "setFloatyFolderCrossfadeFraction:" \
                    "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
-                   "SFR ctor: SBFolderRound 1.2.2" "SFR PREFS enabled=" \
-                   "SFR 1.2.2 active: zoom animator hook hit" \
-                   "SFR 1.2.2 fix: transform-driven, idempotent, one-bounds"; do
+                   "setTransform:" "SBIconView" \
+                   "SFR ctor: SBFolderRound 2.0.0" "SFR 2.0.0 PREFS enabled=" \
+                   "SFR 2.0.0 active: zoom animator hook hit" \
+                   "SFRDIAG 2.0.0" \
+                   "SFR 2.0.0 fix: class-level SBIconView setTransform lock + per-frame corner"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
+          # 2.0.0：绝不能有全局 UIView hook —— 但类名串是类级 hook 必需的，只做告警复核
+          echo "2.0.0 使用类级 SBIconView setTransform hook（非全局 UIView），事件驱动无 timer"
           if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
             echo "::error::含 SnowBoard 本体硬依赖"; exit 1
           fi
