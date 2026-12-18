@@ -1,6 +1,6 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 2.2.0
+Version: 2.2.1
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -11,8 +11,8 @@ Description: SnowBoard 增强插件，只做两件事：①文件夹背景圆角
  跟随、圆↔方无跳变；②根治调大图标后开合动画的缩放问题。
  完全自包含，不依赖 SnowBoard 以外的任何插件，只读 SnowBoard 的偏好域。
  圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），逐帧全树重写、实时生效。
- 2.2.0 修复：2.1.0 诊断锁定真凶——缩放来自 CoreAnimation presentation layer，
- 系统对 SBIconView.layer 施加 transform/transform-2 动画把放大态 1.04 硬拉回 1.0。
- 本版下沉到 CA 动画源头 addAnimation:forKey:，仅在文件夹动画窗口内把这些动画
- 的 scale 分量锁为稳态值、位移原样保留，图标全程不缩放；用户未放大图标时零介入。
+ 2.2.1 修复：真凶来自 CoreAnimation presentation layer，系统在 SBIconView.layer
+ 施加 transform/transform-2 缩放动画。本版下沉到 addAnimation:forKey:，在文件夹
+ 动画窗口内把每层 scale 锁为该 layer 动画前自身 model 稳态（父层 1.0、子层 1.04，
+ 乘积恒定），位移原样保留；修正 2.2.0 误用动画起点兜底导致的开合放大一下回归。
  1.2.1 背景圆角逐帧基线保留（1.2.2 误删逐帧重写导致方圆形切换已回退）。
