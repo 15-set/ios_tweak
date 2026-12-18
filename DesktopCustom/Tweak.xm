@@ -448,7 +448,6 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 %ctor {
     %init;
     dc5ReloadPrefs(YES);
-    dc5LastIconSize = dc5CurrentIconSize();  // 基线：装包时当前大小，避免首次刷新误触发
     CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
     if (nc) {
         CFNotificationCenterAddObserver(nc, NULL, dc5Notify,
