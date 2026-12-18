@@ -1,4 +1,4 @@
-// DesktopCustom 5.0.1 —— 文件夹圆角动画增强（三合一基础版）
+// DesktopCustom 5.0.2 —— 文件夹圆角动画增强（三合一基础版）
 //
 // 【5.0.0 架构重写 · 用户 2026-12-18 定稿】
 //   本插件从此【只做一件事】：文件夹打开/关闭动画时，背景圆角连续跟随 SnowBoard 的圆角设置，
@@ -67,6 +67,18 @@ static void dc5LogOnce(unsigned int bit, const char *msg) {
     } @catch (NSException *e) {}
 }
 
+// ---- 诊断日志（调用处自行限频）：直接追加写，不去重 ----
+static void dc5LogDirect(const char *msg) {
+    @try {
+        const char *paths[] = {[DC5_LOG_MAIN fileSystemRepresentation], [DC5_LOG_JB fileSystemRepresentation]};
+        for (int i = 0; i < 2; i++) {
+            if (!paths[i]) continue;
+            FILE *f = fopen(paths[i], "a");
+            if (f) { fprintf(f, "%s\n", msg); fclose(f); }
+        }
+    } @catch (NSException *e) {}
+}
+
 // ---- 活跃视图（weak，避免持有已关闭文件夹导致内存滞留）----
 static UIView *__weak dc5ActiveFolderView = nil;
 static UIView *__weak dc5ActiveFolderIcon = nil;
@@ -122,101 +134,93 @@ static void dc5ReloadPrefs(BOOL force) {
         if (r > 30) r = 30;
         dc5Corner = r;
         char msg[200];
-        snprintf(msg, sizeof(msg), "DC5 5.0.1 PREFS enabled=%d corner=%.1f domain=%s",
+        snprintf(msg, sizeof(msg), "DC5 5.0.2 PREFS enabled=%d corner=%.1f domain=%s",
                  dc5Enabled ? 1 : 0, dc5Corner, [DC5_DOMAIN UTF8String]);
         dc5LogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
 }
 
 // ====================================================================
-// 5.0.1 修复：改图标大小后，文件夹九宫格预览缓存同步重建。
-// 九宫格预览不是 9 个独立小视图，而是 SBFolderIconImageCache 里的一张合成位图。
-// SnowBoard 改 CustomIconSize 后只刷桌面图标缓存，不会换掉 SBFolderIconImageCache，
-// 于是开合动画先显示旧尺寸的九宫格预览（=用户看到的"9 个图标先缩放"），
-// 切到真实文件夹视图时才用新尺寸重绘（=还原）。4.7.5 有这段重置，5.0.0 重写误删。
-// 这里只做【缓存重建】，绝不烘焙圆角/不改图标 size/size 交给 SnowBoard，避免跨插件冲突。
-// 只在图标大小真正变化时触发一次（延迟等 SnowBoard 先应用新 size），圆角变化不触发。
+// 5.0.2 修复：文件夹开合动画期间，SBIconView 的 SnowBoard 放大 scale 被系统覆盖 →
+// "调大图标后 9 个图标先变小再恢复"。
+//
+// 【根因 · 三重实证】SnowBoard 改图标大小不靠 iconImageInfo、也不靠位图：
+//   它给 SBIconView 设一个常驻 CGAffineTransformMakeScale(CustomIconSize)
+//   （二进制实证 setTransform: / forceIconViewSizeUpdate: / configureIconView:forIcon: /
+//     CGAffineTransformMakeScale / [SnowBoard] setting scale to 1）。
+//   文件夹开合动画里 SBFolderIconZoomAnimator 会对同一批 SBIconView 重设 transform
+//   做缩放，覆盖掉 SnowBoard 的 scale → 图标瞬间回原生尺寸（变小），
+//   动画结束 SnowBoard 再施加 scale（恢复）。这就是"先变小再恢复"的机理。
+//
+// 【修法】缩放动画逐帧在 %orig 之后，把 SnowBoard 的 scale 补偿回被系统重置的图标视图。
+//   全程尺寸一致、零二次放大（只补回 SnowBoard 自己的倍数，不多不少）。
+//   纯 UIView.transform 操作：不碰单例、不改位图、不改 iconImageInfo、不改圆角。
+//   有幂等保护 + 只在 scale≠1 时生效 + 动画结束不再触碰 → 静态零影响、零耗电。
 // ====================================================================
-static BOOL dc5PreviewResetScheduled = NO;
-static double dc5LastIconSize = 1.0;
 
-static void dc5RefreshOneIconImage(id iconView) {
-    if (!iconView) return;
-    @try {
-        SEL sIcon = @selector(icon);
-        id icon = [iconView respondsToSelector:sIcon] ? ((id (*)(id, SEL))objc_msgSend)(iconView, sIcon) : nil;
-        if (icon && [icon respondsToSelector:@selector(purgeCachedImages)])
-            ((void (*)(id, SEL))objc_msgSend)(icon, @selector(purgeCachedImages));
-        if ([iconView respondsToSelector:@selector(clearCachedImages)])
-            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(clearCachedImages));
-        if ([iconView respondsToSelector:@selector(_clearCachedImages)])
-            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(_clearCachedImages));
-        if ([iconView respondsToSelector:@selector(reloadIconImage)])
-            ((void (*)(id, SEL))objc_msgSend)(iconView, @selector(reloadIconImage));
-        if ([iconView respondsToSelector:@selector(updateImageAnimated:)])
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(iconView, @selector(updateImageAnimated:), NO);
-    } @catch (NSException *e) {}
-}
-
-static void dc5ResetFolderPreviewCache(void) {
-    @try {
-        Class icCls = objc_getClass("SBIconController");
-        if (!icCls || ![icCls respondsToSelector:@selector(sharedInstance)]) return;
-        id ctrl = ((id (*)(id, SEL))objc_msgSend)((id)icCls, @selector(sharedInstance));
-        if (!ctrl) return;
-        SEL selRoot = NSSelectorFromString(@"_rootFolderController");
-        id rootFC = [ctrl respondsToSelector:selRoot] ? ((id (*)(id, SEL))objc_msgSend)(ctrl, selRoot) : nil;
-        if (!rootFC) return;
-
-        // ① reload 图标模型（让 SnowBoard 用新 size 重新生成单图标）
-        SEL selModel = @selector(iconModel);
-        id model = [rootFC respondsToSelector:selModel] ? ((id (*)(id, SEL))objc_msgSend)(rootFC, selModel) : nil;
-        if (model && [model respondsToSelector:@selector(reloadIcons)])
-            ((void (*)(id, SEL))objc_msgSend)(model, @selector(reloadIcons));
-
-        // ② 换掉 SBFolderIconImageCache：旧合成预览图作废 → 用新 size 重合成
-        Class ficCls = objc_getClass("SBFolderIconImageCache");
-        SEL selGet = NSSelectorFromString(@"folderIconImageCache");
-        SEL selSet = NSSelectorFromString(@"setFolderIconImageCache:");
-        if (ficCls && [rootFC respondsToSelector:selGet] && [rootFC respondsToSelector:selSet]) {
-            id oldCache = ((id (*)(id, SEL))objc_msgSend)(rootFC, selGet);
-            SEL selInitLayout = NSSelectorFromString(@"initWithListLayout:");
-            SEL selListLayout = NSSelectorFromString(@"listLayout");
-            id newCache = nil;
-            if ([ficCls instancesRespondToSelector:selInitLayout] && oldCache &&
-                [oldCache respondsToSelector:selListLayout]) {
-                id layout = ((id (*)(id, SEL))objc_msgSend)(oldCache, selListLayout);
-                if (layout) {
-                    id alloced = ((id (*)(id, SEL))objc_msgSend)((id)ficCls, @selector(alloc));
-                    newCache = ((id (*)(id, SEL, id))objc_msgSend)(alloced, selInitLayout, layout);
-                }
-            }
-            if (!newCache) {
-                id alloced = ((id (*)(id, SEL))objc_msgSend)((id)ficCls, @selector(alloc));
-                newCache = ((id (*)(id, SEL))objc_msgSend)(alloced, @selector(init));
-            }
-            if (newCache) ((void (*)(id, SEL, id))objc_msgSend)(rootFC, selSet, newCache);
-        }
-
-        // ③ 刷新当前展示中的图标视图（清缓存 + 重载 image）
-        SEL selEnum = NSSelectorFromString(@"enumerateDisplayedIconViewsUsingBlock:");
-        if ([rootFC respondsToSelector:selEnum]) {
-            void (^blk)(id) = ^(id iv) { dc5RefreshOneIconImage(iv); };
-            ((void (*)(id, SEL, id))objc_msgSend)(rootFC, selEnum, blk);
-        }
-        dc5LogOnce(1 << 7, "DC5 5.0.1 folder preview cache reset on icon size change");
-    } @catch (NSException *e) {}
-}
-
-// 读取当前生效的图标大小（开=CustomIconSize，关=1.0）
-static double dc5CurrentIconSize(void) {
+// 读取 SnowBoard 当前图标放大倍数（关=1.0）
+static double dc5IconScale(void) {
     @try {
         id en = dc5PrefValue(@"CustomIconSizeEnabled");
         BOOL on = [en isKindOfClass:[NSNumber class]] ? [en boolValue] : NO;
         if (!on) return 1.0;
         id sz = dc5PrefValue(@"CustomIconSize");
-        return [sz isKindOfClass:[NSNumber class]] ? [sz doubleValue] : 1.0;
+        double s = [sz isKindOfClass:[NSNumber class]] ? [sz doubleValue] : 1.0;
+        if (s < 0.5) s = 0.5;
+        if (s > 1.5) s = 1.5;
+        return s;
     } @catch (NSException *e) { return 1.0; }
+}
+
+static char dc5ScaleCompKey;   // 记录本视图已补偿的 scale，幂等去重
+
+// 判断一个 view 是否是"文件夹里的图标视图"（SBIconView / SBFolderIconView 及子类）
+static BOOL dc5IsIconView(UIView *v) {
+    if (!v) return NO;
+    const char *cn = object_getClassName(v) ?: "";
+    return strstr(cn, "SBIconView") != NULL || strstr(cn, "SBFolderIconView") != NULL;
+}
+
+// 递归给文件夹视图树里的图标补回 SnowBoard scale；只对"transform 已被重置"(接近 identity)的补。
+// 用 weak 不持有；有界 budget；幂等（记录上次补偿值，相同跳过）。
+static void dc5RestoreIconScale(UIView *root, double scale, BOOL *didHit) {
+    if (!root || scale <= 1.001 || ![root isKindOfClass:[UIView class]]) return;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+    NSInteger budget = 200;
+    for (NSUInteger i = 0; i < queue.count && budget-- > 0; i++) {
+        UIView *v = [queue objectAtIndex:i];
+        if (![v isKindOfClass:[UIView class]]) continue;
+        @try {
+            if (dc5IsIconView(v)) {
+                CGAffineTransform t = v.transform;
+                // 系统重置成 identity（a≈1 且无位移）→ SnowBoard scale 被冲掉了，补回
+                if (fabs(t.a - 1.0) < 0.02 && fabs(t.d - 1.0) < 0.02 &&
+                    fabs(t.tx) < 0.5 && fabs(t.ty) < 0.5) {
+                    NSNumber *applied = objc_getAssociatedObject(v, &dc5ScaleCompKey);
+                    if (!applied || fabs([applied doubleValue] - scale) > 0.01) {
+                        v.transform = CGAffineTransformMakeScale(scale, scale);
+                        objc_setAssociatedObject(v, &dc5ScaleCompKey, @(scale), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        if (didHit) *didHit = YES;
+                    }
+                }
+            }
+        } @catch (NSException *e) {}
+        for (UIView *s in [v subviews]) {
+            if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+        }
+    }
+}
+
+// 5.0.2 诊断（限流，写到 DesktopCustom.log）：记录动画每帧的 scale 状态，
+// 若修复未生效，可据此一次定位到底哪一层 transform 被覆盖。
+static int dc5DiagTick = 0;
+static void dc5DiagScale(double fraction, double scale, BOOL hit, UIView *fv) {
+    if ((dc5DiagTick++ % 6) != 0) return;   // 每 6 帧记一次，避免刷屏/耗电
+    char buf[240];
+    CGFloat fa = fv ? fv.transform.a : -1;
+    snprintf(buf, sizeof(buf), "DC5DIAG 5.0.2 f=%.3f scale=%.3f hit=%d fvA=%.3f",
+             fraction, scale, hit ? 1 : 0, fa);
+    dc5LogDirect(buf);
 }
 
 // SnowBoard 设置刷新通知 —— 只监听，不发、不写别家 plist。
@@ -224,18 +228,6 @@ static void dc5Notify(CFNotificationCenterRef center, void *observer,
                       CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     dc5ForceReload = YES;
     dc5ReloadPrefs(YES);
-    // 只在图标大小变化时重建九宫格预览缓存；圆角等其他变化不触发
-    double cur = dc5CurrentIconSize();
-    if (fabs(cur - dc5LastIconSize) < 0.005) return;
-    dc5LastIconSize = cur;
-    if (dc5PreviewResetScheduled) return;
-    dc5PreviewResetScheduled = YES;
-    // 延迟等 SnowBoard 先应用新 size；一次性 dispatch，非常驻 timer
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        dc5ResetFolderPreviewCache();
-        dc5PreviewResetScheduled = NO;
-    });
 }
 
 // ---- 连续半径：短边 60→288pt 单调线性插值，全程无阶跃、无回落 ----
@@ -392,7 +384,7 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    dc5LogOnce(1 << 0, "DC5 5.0.1 active: setFloatyFolderCrossfadeFraction hook hit");
+    dc5LogOnce(1 << 0, "DC5 5.0.2 active: setFloatyFolderCrossfadeFraction hook hit");
     dc5ActiveFolderIcon = (UIView *)self;
     UIView *fv = dc5ActiveFolderView;
     if (fv) dc5ApplyTree(fv);
@@ -404,7 +396,7 @@ static BOOL dc5IsInsideFolder(UIView *v) {
         dc5ActiveFolderView = (UIView *)view;
         dc5ApplyTree((UIView *)view);
     }
-    dc5LogOnce(1 << 1, "DC5 5.0.1 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    dc5LogOnce(1 << 1, "DC5 5.0.2 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -428,13 +420,22 @@ static BOOL dc5IsInsideFolder(UIView *v) {
 %end
 
 // 缩放动画逐帧核心：文件夹从图标放大到全屏 / 收回图标都走这里。
-// 5.0.0 恢复逐帧重写（1.2.2 误删导致方圆形切换），靠幂等去重杜绝抖动/掉帧。
+// 5.0.2：%orig 后①补回被系统覆盖的 SnowBoard 图标 scale（修"先变小再恢复"）；
+//        ②恢复逐帧圆角重写（1.2.2 误删导致方圆形切换），靠幂等去重杜绝抖动/掉帧。
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     %orig;
-    dc5LogOnce(1 << 2, "DC5 5.0.1 active: zoom animator frame hook hit");
-    if (!dc5Enabled) return;
+    dc5LogOnce(1 << 2, "DC5 5.0.2 active: zoom animator frame hook hit");
+    // 5.0.2 核心：动画期间把 SnowBoard 的图标 scale 补回被系统重置的视图
+    double sc = dc5IconScale();
+    BOOL hit = NO;
     UIView *fv = dc5ActiveFolderView;
+    if (fv && sc > 1.001) dc5RestoreIconScale(fv, sc, &hit);
+    UIView *fi = dc5ActiveFolderIcon;
+    if (fi && sc > 1.001) dc5RestoreIconScale(fi, sc, &hit);
+    dc5DiagScale(fraction, sc, hit, fv);
+    if (hit) dc5LogOnce(1 << 8, "DC5 5.0.2 scale restore hit (folder icon transform was reset by zoom animator)");
+    if (!dc5Enabled) return;
     if (fv) dc5ApplyTree(fv);
 }
 %end
@@ -457,6 +458,6 @@ static BOOL dc5IsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, dc5Notify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.1 loaded into SpringBoard");
-    dc5LogOnce(1 << 6, "DC5 5.0.1 fix: folder preview cache rebuild on icon size change");
+    dc5LogOnce(1 << 3, "DC5 ctor: DesktopCustom 5.0.2 loaded into SpringBoard");
+    dc5LogOnce(1 << 6, "DC5 5.0.2 fix: restore SnowBoard icon scale during folder zoom");
 }
