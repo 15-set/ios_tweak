@@ -1,4 +1,8 @@
-// SBFolderRound 2.2.1 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
+// SBFolderRound 2.2.2 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
+//   （2.2.2 在 2.2.1 基础上补漏：2.2.1 只锁了 SBIconView 本体层，放大消失；
+//     SBFolderRound-2.log 实证残留缩放来自 owner=UIView 的 crossfade 快照补偿对
+//     transform 0.800→1.000 / transform-2 1.250→1.000（0.8×1.25=1.0），
+//     2.2.2 把这对也按各自 model 稳态锁死，彻底消除缩小放大动画）
 //   （2.2.1 修正 2.2.0 的"放大一下"回归：lock 恒取各 layer 自身 model 稳态，
 //     父层 transform 稳态=1.0 锁 1.0、子层 transform-2 稳态=1.04 锁 1.04，
 //     乘积恒定 1.04；不再用动画 from 兜底把父层抬到 1.04 造成 1.08 放大）
@@ -12,7 +16,7 @@
 //   放大的图标(1.04)硬拉回 1.0，动画后再弹回。之前 7 版全 hook UIView 的 setTransform:
 //   改的是 model layer，永远追不上正在跑 CA 动画的 presentation layer，故全部无效。
 //
-// 【2.2.1 正解】下沉到 CA 动画源头：CALayer addAnimation:forKey: 里，仅在"文件夹动画窗口"
+// 【2.2.2 正解】下沉到 CA 动画源头：CALayer addAnimation:forKey: 里，仅在"文件夹动画窗口"
 //   内、owner 为 SBIconView、key 为 transform/transform-2 的动画上，把 from/to 的 scale
 //   分量锁死为"该 layer 动画前 model.m11"（各层锁各自稳态：父 1.0、子 1.04，乘积恒定），
 //   位移(tx,ty)/旋转(b,c)原样保留。于是 scale 全程恒定，只有位移动画，缩放彻底消失。
@@ -130,7 +134,7 @@ static void sfrReloadPrefs(BOOL force) {
         }
         sfrCachedScale = s;
         char msg[220];
-        snprintf(msg, sizeof(msg), "SFR 2.2.1 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+        snprintf(msg, sizeof(msg), "SFR 2.2.2 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
                  sfrEnabled ? 1 : 0, sfrCorner, sfrCachedScale, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -252,7 +256,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 
 // ====================================================================
-// 2.2.1 核心：CA transform 动画 scale 锁定工具
+// 2.2.2 核心：CA transform 动画 scale 锁定工具
 //   只改 scale 分量（CGAffineTransform.a/d 或 CATransform3D.m11/m22），
 //   位移(tx,ty)/旋转(b,c)/透视分量原样保留 —— 只消灭缩放，不碰位移动画。
 // ====================================================================
@@ -287,7 +291,7 @@ static id sfrValueWithScale(id val, double scale) {
 }
 
 // ====================================================================
-// 2.2.1 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
+// 2.2.2 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
 // ====================================================================
 %hook CALayer
 - (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
@@ -297,16 +301,37 @@ static id sfrValueWithScale(id val, double scale) {
         @try {
             id d = [self delegate];
             const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
-            // 只针对真正的 SBIconView（SBFolderIconImageView/BadgeView 等不含该连续子串）
-            if (ocn && strstr(ocn, "SBIconView")) {
+            // 2.2.2：两类 owner 都要处理
+            //   isIcon = SBIconView 本体层（2.2.1 已修：父 1.0 × 子 1.04）
+            //   isSnap = 纯 UIView 的 crossfade 快照层（SBFolderRound-2.log 硬证据：
+            //            owner=UIView transform 0.800→1.000 / transform-2 1.250→1.000
+            //            补偿对 0.8×1.25=1.0，正是残留的"缩小放大动画"）
+            //   注意 owner 必须 class 精确等于 UIView，避免误伤 UIStatusBar_* /
+            //   SBFluidSwitcherContentView / _UIBatteryView 等状态栏/开关器动画。
+            BOOL isIcon = (ocn && strstr(ocn, "SBIconView"));
+            BOOL isSnap = (ocn && strcmp(ocn, "UIView") == 0);
+            if (isIcon || isSnap) {
                 NSString *kp = [(id)anim keyPath];
                 if (kp && [kp rangeOfString:@"transform"].location != NSNotFound) {
                     double fromScale = -999.0;
+                    double toScale = -999.0;
                     if ([anim isKindOfClass:[CABasicAnimation class]]) {
-                        fromScale = sfrScaleOf([(CABasicAnimation *)anim fromValue]);
+                        CABasicAnimation *ba = (CABasicAnimation *)anim;
+                        fromScale = sfrScaleOf([ba fromValue]);
+                        toScale   = sfrScaleOf([ba toValue]);
                     } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
                         NSArray *vs = [(CAKeyframeAnimation *)anim values];
-                        if (vs.count) fromScale = sfrScaleOf([vs objectAtIndex:0]);
+                        if (vs.count) {
+                            fromScale = sfrScaleOf([vs objectAtIndex:0]);
+                            toScale   = sfrScaleOf([vs lastObject]);
+                        }
+                    }
+                    // 快照层必须严格匹配 crossfade 补偿对特征才介入，其余 UIView 一律放行
+                    BOOL proceed = YES;
+                    if (isSnap && !isIcon) {
+                        BOOL pairA = (fabs(fromScale - 0.8) < 0.03 && fabs(toScale - 1.0) < 0.03);
+                        BOOL pairB = (fabs(fromScale - 1.25) < 0.03 && fabs(toScale - 1.0) < 0.03);
+                        proceed = (pairA || pairB);
                     }
                     // ===== 2.2.1 关键修正（本次核心）=====
                     // 2.2.0 踩坑实证（SBFolderRound-1.log）：
@@ -321,7 +346,7 @@ static id sfrValueWithScale(id val, double scale) {
                     #define SFR_LOCK_VALID(x) ((x) > 0.2 && (x) < 10.0)
                     double modelM = [self transform].m11;
                     double lock = SFR_LOCK_VALID(modelM) ? modelM : -999.0;
-                    if (SFR_LOCK_VALID(lock)) {
+                    if (proceed && SFR_LOCK_VALID(lock)) {
                         BOOL did = NO;
                         if ([anim isKindOfClass:[CABasicAnimation class]]) {
                             CABasicAnimation *ba = (CABasicAnimation *)anim;
@@ -343,8 +368,8 @@ static id sfrValueWithScale(id val, double scale) {
                         }
                         if (did && ((sfrFixTick++ % 8) == 0)) {
                             char buf[260];
-                            snprintf(buf, sizeof(buf), "SFRFIX key=%s owner=%s from=%.3f model=%.3f lock=%.3f n=%d",
-                                     [key UTF8String] ?: "?", ocn, fromScale, [self transform].m11, lock, sfrFixTick);
+                            snprintf(buf, sizeof(buf), "SFRFIX key=%s owner=%s from=%.3f to=%.3f model=%.3f lock=%.3f n=%d",
+                                     [key UTF8String] ?: "?", ocn, fromScale, toScale, [self transform].m11, lock, sfrFixTick);
                             sfrLogDirect(buf);
                         }
                     }
@@ -373,7 +398,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.1 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.2 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -385,7 +410,7 @@ static id sfrValueWithScale(id val, double scale) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.1 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.2 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -412,7 +437,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.1 active: zoom animator hook hit");
+    sfrLogOnce(1 << 2, "SFR 2.2.2 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -436,6 +461,6 @@ static id sfrValueWithScale(id val, double scale) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.1 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.1 FIX: lock each SBIconView layer model scale (parent 1.0 x child 1.04)");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.2 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.2 FIX: lock SBIconView + crossfade snapshot layers model scale");
 }
