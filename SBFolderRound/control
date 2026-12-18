@@ -1,19 +1,19 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 1.2.2
+Version: 2.0.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
 Section: Tweaks
 Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
-Description: 让 SnowBoard 的文件夹背景圆角在开合动画中连续跟随、圆↔方无跳变。
- 完全自包含，不依赖 SnowBoard 以外的任何插件；只改文件夹背景圆角动画这一件事，
- 不碰 App 图标、九宫格、角标、小组件与图标大小。
- 圆角值跟随 SnowBoard 的「自定义圆角」设置（CustomCornerRadius），实时生效。
- 1.2.2 修复「调大/调小桌面图标后开合动画放大又缩小、不丝滑」：开合动画本就是
- transform(scale) 缩放，圆角随 transform 自动等比跟随；旧版逐帧按 bounds 重写
- 圆角与重建 mask.path 会与 transform 叠加成二次缩放（放大又缩小）+ 掉帧。
- 改为写入幂等（尺寸/半径未变跳过）+ 逐帧不再重写 + cornerRadius 与 mask.path
- 统一基准 + 收紧材质层安全门，杜绝误伤图标。
- 1.1.0 曾改 cold/hot 分离导致动画新 layer 漏写、圆角不跟随，已回退该架构。
+Description: SnowBoard 增强插件，只做两件事：①文件夹背景圆角在开合动画中连续
+ 跟随、圆↔方无跳变；②调大图标后开合动画期间锁定图标尺寸，消除先变小再恢复。
+ 完全自包含，不依赖 SnowBoard 以外的任何插件，只读 SnowBoard 的偏好域。
+ 圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），逐帧全树重写、实时生效。
+ 2.0.0 缩放真根因：前几版在动画回调事后补 model、注入 CA 动画全部无效——
+ 真机日志证明 f=1.000 恒定（该回调只在收尾调）、preA=1.000（每帧图标 transform
+ 被打回 identity）。真正打回尺寸的是逐帧的 SBIconView setTransform: 写入。
+ 2.0.0 改为类级 hook SBIconView setTransform:，在写入瞬间把接近 identity 的
+ transform 锁定为 SnowBoard 图标倍数（保留位移），配合动画窗口与逐帧树补兜底。
+ 1.2.1 背景圆角逐帧基线保留（1.2.2 误删逐帧重写导致方圆形切换已回退）。
