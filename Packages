@@ -637,6 +637,26 @@ Icon: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn/icon.png
 SileoDepiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.json
 Depiction: https://temple002.github.io/zhuifeng/depictions/sharehotspotvpn.html
 
+Package: com.colorblack.keyboardflow
+Architecture: iphoneos-arm64e
+Version: 0.1.0
+Maintainer: ColorBlack
+Installed-Size: 680
+Depends: mobilesubstrate | ellekit, preferenceloader, firmware (>= 15.0)
+Filename: debs/键盘流畅度-0.1.0-RootHide-诊断预热原型.deb
+Size: 36820
+MD5sum: 4db2431097e98172450eaa9d7a302968
+SHA1: 747a03c2698f9cc6e1a240f0403ab71287a78a2c
+SHA256: 5ec1f7d3f9de96c08d388f25f5940ecf617681a711ca5496c96bb13762fef8ea
+SHA512: 1582d4f75b2cee370a44897ba3ce1a3d6348a91deccf31b0b81b53dadc41c695e3331fd90d80bda94854c6da571107831d7837814f6342d8e81a870f0f3aa89a
+Section: Tweaks
+Description: 微信输入法键盘生命周期诊断、微信宿主键盘框架预热及 SpringBoard 独立诊断。
+ 只注入 com.apple.SpringBoard、com.tencent.xin 与 com.tencent.wetype.keyboard。
+ 不包含通用越狱检测绕过，不承诺消除第三方键盘扩展的全部冷启动卡顿。
+Tag: compatible_min::ios15.0
+Name: 键盘流畅度（RootHide）
+Author: ColorBlack
+
 Package: byg.iosios.net.events
 Architecture: iphoneos-arm64
 Version: 1.0
