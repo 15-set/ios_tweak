@@ -57,6 +57,44 @@ Description: 增加注释版本
 Name: insulation 添加注释隐根版
 Author: be-huge & doimty, King
 
+Package: com.chargelimiter.mod
+Architecture: iphoneos-arm64
+Version: 1.17.5
+Maintainer: bswbw
+Installed-Size: 1293
+Depends: firmware (>= 15.0)
+Filename: debs/com.chargelimiter.mod_1.17.5_ios15.deb
+Size: 198828
+MD5sum: 59928eee5222a67322661e2560c31034
+SHA1: b447e58fa45326ff87ad8ecb6220f9ed4d232630
+SHA256: d8a24f834222ac1da16f4d7fb7694702570946f38a2213cf9dcab31a3c9a1e99
+SHA512: 26ba7b58ac4d010c03b01d703f1d605db27c12ec995811606ad8e2d8d62d31afe141186711be8b543a8e619b8ab2b7816f35ffb5365a924d40ebc55d634b1423
+Section: King
+Description: 优化了一些细节
+Name: ChargeLimiter
+Author: bswbw, King
+
+Package: com.jtis.sneakycam
+Architecture: iphoneos-arm64e
+Version: 2.0.7
+Maintainer: JTISVN Repo
+Installed-Size: 560
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate, preferenceloader, oldabi
+Filename: debs/com.jtis.sneakycam_2.0.7_iphoneos-arm64e.deb
+Size: 104084
+MD5sum: c36fb7d4becf4e84aaddb6b9bcffa9de
+SHA1: b801c8a8ae1c4256257e474f228615073c1aa161
+SHA256: 9027bdac031b3c6f27ff9afc3ae11211890758aae42f7e09a143cb35b2acf447
+SHA512: 142d05595d3ac32fd3a270b4ee5f40395f42bf51007d8f0394afd35c259003b684a5c04d7a44b07b498cd0af1b1259646e44f2e1999fed444b6d27d61eeb4c8d
+Section: King
+Description: Chụp ảnh hoặc quay video kín đáo bất cứ đâu, ngay cả khi màn hình của bạn tắt.
+Name: SneakyCam (Roothide)
+Author: SparkDev
+SileoDepiction: https://jtisvn.github.io/sileodepictions/SneakyCam.json
+Depiction: https://jtisvn.github.io/depictions/SneakyCam.html
+Icon: https://jtisvn.github.io/sectionIcons/SneakyCam.png
+
 Package: com.netskao.batterycycletime
 Architecture: iphoneos-arm64e
 Version: 0.2.4
@@ -78,6 +116,23 @@ Description: 电池周期 - 屏幕亮屏/熄屏时长统计。安装后直接开
 Name: 电池周期
 Author: Ntonia, King
 Icon: https://raw.githubusercontent.com/ytj291148207-design/Ntonia-PreferenceLoader/battery-cycle-time/BatteryCycleTime/icon/icon-sileo.png
+
+Package: oldabi
+Architecture: iphoneos-arm64e
+Version: 2.0.1+roothide-1
+Maintainer: Nightwind
+Installed-Size: 68
+Depends: ellekit (>= 0.4), cy+cpu.arm64e, firmware (>= 15.0)
+Filename: debs/oldabi_2.0.1_roothide-1_iphoneos-arm64e.deb
+Size: 3230
+MD5sum: 0921bde066ba31af91cae0c698bfe9b4
+SHA1: e00af52776e864f70735fa70d28207504ebfb737
+SHA256: 5db6b7c544b6afe1dd719ca29caf0cfb0c869d2855f33662ad7fd68097b04af1
+SHA512: f214f752ebd6066907cd947307e0bc42b95e0b90f846bf748ce8b5db12da23eced2e060577446bdd27012c3ed5d3a519740adb28dd5ef69e2473d0273e838191
+Section: King
+Description: Support for legacy arm64e ABI in iOS 15.0+
+Name: Legacy arm64e Support
+Author: Nightwind
 
 Package: org.coolstar.sileo
 Architecture: iphoneos-arm64e
@@ -121,6 +176,24 @@ Description: 基于 Color Black 的 Bottom-x 增强修改，作者 King。
 Name: 全局返回
 Author: King
 Icon: https://raw.githubusercontent.com/15-set/ios_tweak/rightswipe-v2/rockstar-icon/icon@3x.png
+
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.6.1
+Maintainer: Huayuarc, King
+Installed-Size: 240
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-v30.deb
+Size: 30606
+MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
+SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
+SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
+SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
+Section: King
+Description: 进行了一些细节上的优化
+Name: 手机亮屏
+Author: Ntonia, King
 
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
@@ -286,23 +359,6 @@ Name: IPSLog
 Author: Axs <qiaozhani000@163.com>
 Icon: https://axs66.github.io/pro/icon/ips.png
 
-Package: com.chargelimiter.mod
-Architecture: iphoneos-arm64
-Version: 1.17.5
-Maintainer: bswbw
-Installed-Size: 1293
-Depends: firmware (>= 15.0)
-Filename: debs/com.chargelimiter.mod_1.17.5_ios15.deb
-Size: 198828
-MD5sum: 59928eee5222a67322661e2560c31034
-SHA1: b447e58fa45326ff87ad8ecb6220f9ed4d232630
-SHA256: d8a24f834222ac1da16f4d7fb7694702570946f38a2213cf9dcab31a3c9a1e99
-SHA512: 26ba7b58ac4d010c03b01d703f1d605db27c12ec995811606ad8e2d8d62d31afe141186711be8b543a8e619b8ab2b7816f35ffb5365a924d40ebc55d634b1423
-Section: Tweaks
-Description: 优化了一些细节
-Name: ChargeLimiter
-Author: bswbw, King
-
 Package: com.dvntm.cc18s
 Architecture: iphoneos-arm64e
 Version: 0.0.3
@@ -342,27 +398,6 @@ Section: Tweaks
 Description: Pin screenshots on the screen.
 Name: Snapper 3
 Author: Jonathan Winger-lang
-
-Package: com.jtis.sneakycam
-Architecture: iphoneos-arm64e
-Version: 2.0.7
-Maintainer: JTISVN Repo
-Installed-Size: 560
-Pre-Depends: rootless-compat(>= 0.9)
-Depends: mobilesubstrate, preferenceloader, oldabi
-Filename: debs/com.jtis.sneakycam_2.0.7_iphoneos-arm64e.deb
-Size: 104084
-MD5sum: c36fb7d4becf4e84aaddb6b9bcffa9de
-SHA1: b801c8a8ae1c4256257e474f228615073c1aa161
-SHA256: 9027bdac031b3c6f27ff9afc3ae11211890758aae42f7e09a143cb35b2acf447
-SHA512: 142d05595d3ac32fd3a270b4ee5f40395f42bf51007d8f0394afd35c259003b684a5c04d7a44b07b498cd0af1b1259646e44f2e1999fed444b6d27d61eeb4c8d
-Section: Tweaks
-Description: Chụp ảnh hoặc quay video kín đáo bất cứ đâu, ngay cả khi màn hình của bạn tắt.
-Name: SneakyCam (Roothide)
-Author: SparkDev
-SileoDepiction: https://jtisvn.github.io/sileodepictions/SneakyCam.json
-Depiction: https://jtisvn.github.io/depictions/SneakyCam.html
-Icon: https://jtisvn.github.io/sectionIcons/SneakyCam.png
 
 Package: com.layii.ccrnd
 Architecture: iphoneos-arm64e
@@ -520,23 +555,6 @@ Name: Hello Snapper3
 Author: zqbb
 SileoDepiction: https://rootless.002599.xyz/web/com.zqbb.savephotos
 
-Package: oldabi
-Architecture: iphoneos-arm64e
-Version: 2.0.1+roothide-1
-Maintainer: Nightwind
-Installed-Size: 68
-Depends: ellekit (>= 0.4), cy+cpu.arm64e, firmware (>= 15.0)
-Filename: debs/oldabi_2.0.1_roothide-1_iphoneos-arm64e.deb
-Size: 3230
-MD5sum: 0921bde066ba31af91cae0c698bfe9b4
-SHA1: e00af52776e864f70735fa70d28207504ebfb737
-SHA256: 5db6b7c544b6afe1dd719ca29caf0cfb0c869d2855f33662ad7fd68097b04af1
-SHA512: f214f752ebd6066907cd947307e0bc42b95e0b90f846bf748ce8b5db12da23eced2e060577446bdd27012c3ed5d3a519740adb28dd5ef69e2473d0273e838191
-Section: Tweaks
-Description: Support for legacy arm64e ABI in iOS 15.0+
-Name: Legacy arm64e Support
-Author: Nightwind
-
 Package: ws.hbang.newterm33
 Architecture: iphoneos-arm64e
 Version: 3.0~beta1-2048
@@ -598,24 +616,6 @@ Section: Tweaks
 Description: 屏蔽快捷指令自动化通知!
 Name: 屏蔽快捷指令自动化通知
 Author: zqbb
-
-Package: com.netskao.batterycycleembedded
-Architecture: iphoneos-arm64e
-Version: 0.6.1
-Maintainer: Huayuarc, King
-Installed-Size: 240
-Pre-Depends: rootless-compat (>= 0.9)
-Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/手机亮屏-v30.deb
-Size: 30606
-MD5sum: 31ee683eaa8e0cdf75583f19c8b3602f
-SHA1: 2e05e4c66bafebe0d1084e6d35b0a4ecea4e6249
-SHA256: f63248b3459d05d409e3dc0d0ee34141ad9b2ac5a59d32d63eee9c6b96247054
-SHA512: 8245ad5b2aeba382e3fef6d73d6dcbe784668b3ec156a2492c985f560093c8f836aadcd05008c94faa0809c2e3991d7db09af4c4fbd305c5ce3ed2f72bc87de4
-Section: Tweaks
-Description: 进行了一些细节上的优化
-Name: 手机亮屏
-Author: Ntonia, King
 
 Package: com.sharehotspotvpn.tweak
 Architecture: iphoneos-arm64e
