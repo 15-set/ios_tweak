@@ -6,93 +6,131 @@
 	<array>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>桌面自定义 · 图标大小与圆角</string>
-			<key>footerText</key><string>完全独立实现，无需任何第三方插件。图标大小与圆角均作用于主屏幕桌面图标；文件夹外框背景与开合动画圆角连续过渡。改完返回桌面查看。</string>
+			<key>label</key><string>SnowBoard 设置 · 图标与主题（统一入口）</string>
+			<key>footerText</key><string>本页所有选项直接写入 SnowBoard 的偏好，由已安装的 SnowBoard 本体执行图标大小、圆角、主题与文件夹背景。本插件另负责文件夹开合动画圆角连续跟随。改完返回桌面查看。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSGroupCell</string>
+			<key>label</key><string>主题</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>总开关</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
+			<key>label</key><string>启用 SnowBoard</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
 			<key>key</key><string>Enabled</string>
 			<key>default</key><true/>
 		</dict>
 		<dict>
+			<key>cell</key><string>PSButtonCell</string>
+			<key>label</key><string>立即刷新图标与主题</string>
+			<key>action</key><string>applyChanges</string>
+		</dict>
+		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>图标大小</string>
-			<key>footerText</key><string>拖动滑块会自动打开此开关，桌面图标立即改变。</string>
+			<key>label</key><string>图标选项</string>
+			<key>footerText</key><string>与 SnowBoard「图标选项」完全一致。圆角与大小缩放由 SnowBoard 本体执行；拖动滑块后自动生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>启用图标大小</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>IconSizeEnabled</string>
+			<key>label</key><string>自定义圆角</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomCornerRadiusEnabled</string>
 			<key>default</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSliderCell</string>
-			<key>label</key><string>大小倍率</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>IconSize</string>
-			<key>min</key><real>0.5</real>
-			<key>max</key><real>1.5</real>
-			<key>default</key><real>1.0</real>
-			<key>showValue</key><true/>
-		</dict>
-		<dict>
-			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>图标圆角</string>
-			<key>footerText</key><string>桌面图标与文件夹外框背景同时变圆角，文件夹开合动画中圆角连续跟随。拖动滑块会自动打开此开关。</string>
-		</dict>
-		<dict>
-			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>启用图标圆角</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>CornerEnabled</string>
-			<key>default</key><true/>
-		</dict>
-		<dict>
-			<key>cell</key><string>PSSliderCell</string>
-			<key>label</key><string>圆弧度</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>CornerRadius</string>
+			<key>label</key><string>圆角大小</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomCornerRadius</string>
 			<key>min</key><real>0</real>
 			<key>max</key><real>30</real>
 			<key>default</key><real>13</real>
 			<key>showValue</key><true/>
 		</dict>
 		<dict>
-			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>桌面小组件圆角</string>
-			<key>footerText</key><string>默认关闭：小组件保持系统原样，不被裁切、内容完整。开启后仅给小组件背景加温和圆角，不会遮住里面显示的文字和内容。</string>
-		</dict>
-		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>启用小组件圆角</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>WidgetCornerEnabled</string>
+			<key>label</key><string>自定义图标大小</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomIconSizeEnabled</string>
 			<key>default</key><false/>
 		</dict>
 		<dict>
-			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>文件夹动画</string>
-			<key>footerText</key><string>开启后文件夹背景圆角在开合动画中逐帧跟随，动画连续顺滑。</string>
+			<key>cell</key><string>PSSliderCell</string>
+			<key>label</key><string>图标大小倍率</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomIconSize</string>
+			<key>min</key><real>0.3</real>
+			<key>max</key><real>1.5</real>
+			<key>default</key><real>1.0</real>
+			<key>showValue</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSSwitchCell</string>
-			<key>label</key><string>背景圆角跟随动画</string>
-			<key>defaults</key><string>com.king.desktopcustom</string>
-			<key>key</key><string>FolderFollow</string>
+			<key>label</key><string>角标跟随缩放</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>CustomIconSizeBadgesEnabled</string>
+			<key>default</key><true/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>隐藏图标名称</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>HideLabels</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>隐藏名称圆点</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>HideLabelDots</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>隐藏图标触摸效果</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>HideIconOverlays</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>强制旧版主题</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>ForceLegacyThemes</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>强制 3x 图标</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>Force3Icons</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>隐藏弹窗图标名称</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>HidePopUp</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>在 CarPlay 中加载</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>LoadInCarPlay</string>
+			<key>default</key><false/>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSSwitchCell</string>
+			<key>label</key><string>角标主题化</string>
+			<key>defaults</key><string>com.spark.snowboardprefs</string>
+			<key>key</key><string>BadgeTheming</string>
 			<key>default</key><true/>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
-			<key>label</key><string>手动应用</string>
-			<key>footerText</key><string>一般改完会立即生效；如桌面在后台没刷新，点下面的按钮再回桌面。安装后仍需手动注销一次。</string>
-		</dict>
-		<dict>
-			<key>cell</key><string>PSButtonCell</string>
-			<key>label</key><string>立即应用到桌面</string>
-			<key>action</key><string>dcApplyNow</string>
+			<key>label</key><string>文件夹动画圆角（本插件核心）</string>
+			<key>footerText</key><string>文件夹开合时背景圆角连续跟随上方「圆角大小」，无放大缩小抖动、无方圆形跳变。由上方「自定义圆角」开关统一控制，无需单独设置。</string>
 		</dict>
 	</array>
 </dict>

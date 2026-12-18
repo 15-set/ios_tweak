@@ -1,6 +1,6 @@
 Package: com.king.desktopcustom
-Name: 桌面自定义（图标大小·圆角）
-Version: 4.7.5
+Name: 桌面自定义 · SnowBoard 设置入口与文件夹圆角动画
+Version: 5.0.0
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -8,15 +8,13 @@ Section: Tweaks
 Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
 Recommends: preferenceloader
-Description: 独立实现的桌面图标大小与圆角插件，直接 hook SpringBoard，无需任何第三方引擎。
- 主屏图标大小可调；图标与文件夹外框都能变圆角，开合动画连续跟随。
- 4.7.5：修复桌面 App 图标圆角被系统每次布局重算覆盖——接管 SBIconImageCrossfadeView
-  的圆角遮罩重算（_updateCornerMask / prepareGeometry / updateCorners / setMaskedCorners:），
-  系统算完立刻把目标圆角写回；同时接管图标本体 layer 的原生 squircle 裁切
-  （外层容器圆了但内层仍按原生 ccr 裁切，视觉依旧不变）与渲染层 iconImageInfo。
- 4.7.3：接管渲染层 iconImageInfo（continuousCornerRadius），让系统按我们的值裁切图标。
- 4.7.2：修复拖圆角/大小滑块桌面图标不实时跟随——通知到达后 SpringBoard 仍读到 cfprefsd 旧缓存值；重读改为以设置面板落盘的 plist 文件为真相源，改值即生效。
- 圆角保持 Squircle 连续曲线（超椭圆，随滑块平滑渐变），文件夹开合九宫格无收缩抖动。
- 桌面 App 图标随滑块实时变圆、拉满近正圆；文件夹九宫格与文件夹内图标同步跟随。
- 角标完整不裁切，widget 保持原生。
- 设置 > 桌面自定义；总开关关闭即还原原生。
+Description: 自包含的 SnowBoard 设置入口 + 文件夹开合圆角动画增强插件。
+ 5.0.0 架构重写：桌面图标大小、图标圆角、widget、角标、主题包全部交给已安装的 SnowBoard
+ 本体执行，本插件不再 hook 图标层——彻底消除跨插件同时改图标导致的"改大小后开合动画
+ 放大又缩小、方形圆形背景来回切换"。
+ 设置面板统一暴露 SnowBoard 全部主题/图标选项，直接读写 com.spark.snowboardprefs，
+ 改值即通知 SnowBoard 重绘。
+ 插件自身只做一件事：文件夹开合动画时背景圆角连续跟随 SnowBoard 的圆角设置——逐帧
+ 重写 + 幂等去重 + 统一 bounds 基准 + continuous 圆角曲线，无放大缩小抖动、无方圆形跳变。
+ 需配合 SnowBoard 本体使用；设置 > 桌面自定义；圆角开关关闭即还原原生。
+ .
