@@ -1,4 +1,4 @@
-name: build-sbfolderround-v1-2.2.6
+name: build-sbfolderround-v1-2.2.7
 
 on:
   push:
@@ -81,9 +81,9 @@ jobs:
           if otool -L "$RUNNER_TEMP/SBFolderRound.dylib" | grep -qE '/var/jb|/Library/Frameworks/CydiaSubstrate'; then
             echo "::error::仍含 rootless/rootful 绝对路径"; exit 1
           fi
-          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.6 NSNumber scale.x/y/xy 快照层锁定 + NSValue 双解析）
+          # REQUIRED：只放真正编进 Mach-O 的字符串（2.2.7 全部 transform 缩放钉死 identity 1.000 + 重入保护）
           MISSING=""
-          for s in "2.2.6" "SBFolderRound.log" \
+          for s in "2.2.7" "SBFolderRound.log" \
                    "com.spark.snowboardprefs" "CustomCornerRadius" "CustomCornerRadiusEnabled" \
                    "ForceCustomCornerRadius" "CustomIconSize" "CustomIconSizeEnabled" \
                    "com.spark.snowboard.refresh" "com.spark.snowboard.refreshAllIcons" \
@@ -93,19 +93,19 @@ jobs:
                    "_performAnimationToFraction:" "withCentralAnimationSettings:" \
                    "setFloatyFolderCrossfadeFraction:" \
                    "prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:" \
-                   "addAnimation:" "forKey:" "transform" "transform-2" "SBIconView" \
+                   "addAnimation:" "forKey:" "transform" "SBIconView" \
                    "setTransform:" "NSNumber" "NSValue" "doubleValue" "objCType" \
                    "setFromValue:" "setToValue:" "setValues:" "valueWithCATransform3D:" \
-                   "SFRFIX key=" "SFRFIX skip owner=" "SFRTREE2 cls=" "presentationLayer" \
-                   "SFRXFRM cls=SBIconView" \
-                   "SFR ctor: SBFolderRound 2.2.6" "SFR 2.2.6 PREFS enabled=" \
-                   "SFR 2.2.6 active: zoom animator hook hit" \
-                   "SFR 2.2.6 FIX: lock NSNumber scale.x/y/xy snapshot layers + NSValue parser, no model-layer jump"; do
+                   "SFRFIX2 owner=" "SFRTREE2 cls=" "presentationLayer" \
+                   "SFRXFRM2 in=" "setByValue:" "byValue" "valueWithCGAffineTransform:" \
+                   "SFR ctor: SBFolderRound 2.2.7" "SFR 2.2.7 PREFS enabled=" \
+                   "SFR 2.2.7 active: zoom animator hook hit" \
+                   "SFR 2.2.7 FIX: pin all transform scale to identity 1.000 (model + CA + byValue + keyframe) during folder animation"; do
             grep -q "$s" "$RUNNER_TEMP/SBFolderRound.dylib" || MISSING="$MISSING [$s]"
           done
           if [ -n "$MISSING" ]; then echo "::warning::缺字符串$MISSING（本地精确校验复核）"; else echo "字符串校验通过"; fi
-          # 2.2.6 修复：转攻真正缩放载体 transform.scale.x/y/xy（NSNumber），NSValue 双解析，model 层不横跳，事件驱动无 timer
-          echo "2.2.6 FIX: lock NSNumber transform.scale.x/y/xy snapshot layers + NSValue parser, no model-layer jump, no timer"
+          # 2.2.7 修复：所有 transform 缩放钉死 identity 1.000，重入保护，事件驱动无 timer
+          echo "2.2.7 FIX: pin all transform scale to identity 1.000, reentry guard, no timer"
           if grep -q "SnowBoardBase.dylib" "$RUNNER_TEMP/SBFolderRound.dylib"; then
             echo "::error::含 SnowBoard 本体硬依赖"; exit 1
           fi
