@@ -1,16 +1,20 @@
-// SBFolderRound 2.2.4 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
-//   （2.2.4 转攻 model 层源头：逐 SBIconView 锚点锁 setTransform: scale 分量）
-// 【2.2.4 根因（SBFolderRound-4.log 21 组 SFRFIX↔SFRTREE2 配对实证）】
-//   2.2.3 的 CA 锁确实生效：21/21 组 model==pres（1.000/1.000 或 1.040/1.040），
-//   presentation layer 已无独立缩放。但 symptom 仍在 → 缩放源不在 CA 动画层，
-//   而在 SBIconView 自身 model transform 被逐帧 setTransform: 写成 1.0/1.04
-//   （老日志 SFRXFRM: SBIconView a=1.000 x124 / a=1.040 x65，离散值无中间帧）。
-//   2.0.0 曾 hook setTransform: 但用全局 scale=1.05 覆盖所有 identity 写入，
-//   把稳态本就 1.0 的层抬到 1.05 → 开合放大回归；2.1.0 证明 CA presentation
-//   追不上所以撤销。2.2.4 两个前提都变了：presentation 已被锁成=model，
-//   且改为【每个 view 各自记住窗口开启时自身的稳态 scale 作为锚点】，
-//   逐帧只把 scale 分量拉回该 view 自己的锚点，保留 tx/ty/旋转 —— 既不放大也不缩小。
-//   锚点用 weak 语义 NSMapTable + 窗口结束即清空，无 timer/轮询（事件驱动）。
+// SBFolderRound 2.2.5 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
+//   （2.2.5 修正 2.2.4 的锁目标方向反转：改为跟随系统传入的放大态）
+// 【2.2.5 根因（SBFolderRound-5.log 决定性实证）】
+//   2.2.4 的锚点锁【生效了但锁反了方向】：日志 SFRANCH 14 条全是
+//   `in=1.040 base=1.000 -> 1.000`，SFRFIX `from=1.040 to=1.000 model=1.000 lock=1.000`。
+//   即：系统传入的目标稳态是 1.040（图标调大到 1.05 后的正确大小），
+//   但 2.2.4 把锚点采成 self.transform.a 的旧值 1.000（开窗瞬间动画未起），
+//   于是每帧把系统想要的放大态按回 1.0；窗口结束锁失效→系统恢复 1.04。
+//   "开合时缩到 1.0、关掉弹回 1.04" 正是用户看到的缩放再还原 —— 2.2.4 自己制造的。
+// 【2.2.5 正解】
+//   ① setTransform: 锚点取【系统传入的目标态 t.a】（放大态 1.04），不再取旧 self.transform.a；
+//      若后续出现更大放大态（首帧记到旧值）则更新锚点；t.a≈1.0 的层记 1.0 不抬升。
+//   ② CA addAnimation: 对 SBIconView 取动画两端中的放大态（max(from,to)，1.04）为 lock，
+//      让 presentation 全程保持放大态，与窗口外一致；对快照/父层仍锁自身 model（1.0），
+//      绝不抬升 —— 逐层判断，避开 2.0.0 用全局 1.05 把本该 1.0 的层抬高的坑。
+//   ③ 结果：窗口内外图标都恒为放大态 1.04，无 1.0↔1.04 跳变 → 不再缩放。
+//   ④ 保留 weak NSMapTable + 窗口过期清空 + 重入保护，无 timer/轮询（事件驱动）。
 //   铁律不变：纯 OC hook、零外部依赖、只读 SnowBoard 域、RootHide arm64e 自包含。
 //
 //   以下为历史链（存档）：
@@ -151,7 +155,7 @@ static void sfrReloadPrefs(BOOL force) {
         }
         sfrCachedScale = s;
         char msg[220];
-        snprintf(msg, sizeof(msg), "SFR 2.2.4 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+        snprintf(msg, sizeof(msg), "SFR 2.2.5 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
                  sfrEnabled ? 1 : 0, sfrCorner, sfrCachedScale, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -390,6 +394,16 @@ static id sfrValueWithScale(id val, double scale) {
                     #define SFR_LOCK_VALID(x) ((x) > 0.2 && (x) < 10.0)
                     double modelM = [self transform].m11;
                     double lock = SFR_LOCK_VALID(modelM) ? modelM : -999.0;
+                    // 2.2.5 核心修正：对 SBIconView，lock 目标取动画两端的【放大态】
+                    //   （max(from,to)，日志里是 1.040），与 setTransform 锚点一致。
+                    //   2.2.4 锁 model=1.000（开窗瞬间旧值）→ presentation 全程 1.0，
+                    //   窗口结束系统恢复 1.04 → "缩放再还原"。本版让窗口内外都保持放大态。
+                    //   逐层判断：动画两端没有放大态（hi<=1.005）的层仍用自身 model，
+                    //   绝不抬升本就 1.0 的父层/快照层 —— 避开 2.0.0 全局放大坑。
+                    if (isIcon && SFR_LOCK_VALID(fromScale) && SFR_LOCK_VALID(toScale)) {
+                        double hi = (fromScale > toScale) ? fromScale : toScale;
+                        if (hi > 1.005 && hi < 10.0) lock = hi;
+                    }
                     if (proceed && SFR_LOCK_VALID(lock)) {
                         BOOL did = NO;
                         if ([anim isKindOfClass:[CABasicAnimation class]]) {
@@ -441,13 +455,29 @@ static id sfrValueWithScale(id val, double scale) {
             if (!sfrViewAnchors) sfrViewAnchors = [NSMapTable weakToStrongObjectsMapTable];
             NSNumber *anchor = [sfrViewAnchors objectForKey:self];
             if (!anchor) {
-                // 关键：锚点取 %orig 之前的当前 model 稳态（self.transform.a），
-                // 绝不用传入的 t.a —— 首次写入的 t.a 可能已是系统打回的 1.0。
-                double steady = ((UIView *)self).transform.a;
-                if (!(steady > 0.2 && steady < 10.0)) steady = t.a;
-                [sfrViewAnchors setObject:[NSNumber numberWithDouble:steady] forKey:self];
+                // 2.2.5 核心修正（2.2.4 锁反方向的根因）：
+                //   2.2.4 取 %orig 前的 self.transform.a 作锚点 = 开窗瞬间的旧值 1.000，
+                //   而系统传入的 t.a=1.040 才是图标调大后的目标稳态。结果把 1.04 按回 1.0，
+                //   窗口结束系统恢复 1.04 → 用户看到"缩放再还原"。
+                //   2.2.5 改取传入的 t.a（系统目标态）为锚点：系统想要多大就锁多大。
+                //   物理范围兜底已在入口 t.a∈(0.2,10) 做过。
+                [sfrViewAnchors setObject:[NSNumber numberWithDouble:t.a] forKey:self];
+                // 2.2.5 决定性诊断：首帧采到的锚点值（限频 32）——日志里应是 1.040 而非 1.000，
+                // 直接判定"锚点方向是否改对"。2.2.4 的日志这里采的是旧值 1.000。
+                if ((sfrAnchTick++ % 32) == 0) {
+                    char buf[200];
+                    snprintf(buf, sizeof(buf), "SFRANCH0 in=%.3f anchor=%.3f n=%d",
+                             t.a, t.a, sfrAnchTick);
+                    sfrLogDirect(buf);
+                }
             } else {
                 double base = [anchor doubleValue];
+                // 2.2.5：若该 view 首帧采到的是旧值（如 1.0），后续系统给出更大放大态（1.04）
+                // 则把锚点更新到放大态 —— 保证锚点跟随"系统最终想要的放大稳态"，不锁死在旧值。
+                if (t.a > base + 0.01) {
+                    base = t.a;
+                    [sfrViewAnchors setObject:[NSNumber numberWithDouble:base] forKey:self];
+                }
                 if (fabs(t.a - base) > 0.002) {
                     // 逐帧拉回自身锚点，只改 scale(a/d)，保留位移(tx,ty)与旋转(b,c)
                     sfrSettingTransform = YES;
@@ -486,7 +516,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.4 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.5 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -498,7 +528,7 @@ static id sfrValueWithScale(id val, double scale) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.4 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.5 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -525,7 +555,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.4 active: zoom animator hook hit");
+    sfrLogOnce(1 << 2, "SFR 2.2.5 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -549,6 +579,6 @@ static id sfrValueWithScale(id val, double scale) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.4 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.4 FIX: per-view setTransform anchor + CA presentation lock");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.5 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.5 FIX: lock to system zoom-in scale (from t.a / anim max), not stale 1.0");
 }
