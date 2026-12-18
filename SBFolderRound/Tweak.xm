@@ -75,9 +75,6 @@ static volatile BOOL sfrForceReload = NO;
 
 static double sfrNow(void) { return (double)CFAbsoluteTimeGetCurrent(); }
 
-static double sfrAnimStart = -1000.0;
-static BOOL sfrInAnimWindow(void) { return (sfrNow() - sfrAnimStart) < 2.0; }
-
 // 诊断限流计数
 static int sfrAnimTick = 0;
 static int sfrXfrmTick = 0;
@@ -372,7 +369,6 @@ static void sfrDumpIconTree(UIView *root) {
 
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
-    sfrAnimStart = sfrNow();
     %orig;
     sfrLogOnce(1 << 0, "SFR 2.1.0 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
@@ -388,7 +384,6 @@ static void sfrDumpIconTree(UIView *root) {
     if (fv) sfrApplyTree(fv);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
-    sfrAnimStart = sfrNow();
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
@@ -417,7 +412,6 @@ static void sfrDumpIconTree(UIView *root) {
 
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
-    sfrAnimStart = sfrNow();
     %orig;
     sfrLogOnce(1 << 2, "SFR 2.1.0 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
