@@ -1,4 +1,4 @@
-// SBFolderRound 2.2.8 —— 恢复系统原生文件夹缩放动画 + 保留背景圆角连续跟随
+// SBFolderRound 2.2.9 —— 恢复系统原生文件夹缩放动画 + 保留背景圆角连续跟随
 //
 // 【为什么从 2.2.7 回退到零 transform 干预（本次核心决策）】
 //   2.2.0~2.2.7 八版一直在 hook transform（CA addAnimation + SBIconView setTransform），
@@ -15,6 +15,13 @@
 //   正解（本版）：不再写任何 transform 值，把缩放动画 100% 交还系统原生补偿对；
 //   本 tweak 只做它本分的事——文件夹背景圆角连续跟随。并用只读诊断日志实证
 //   原生补偿动画完整在跑、图标未被干预（SFRXFRM3/SFRANIM3/SFRTREE3）。
+//
+// 【2.2.9 修复：圆角方形↔圆形切换回归】
+//   2.2.8 退回 pre200(1.2.2) 老基线做零 transform 改造时，把早已废弃的
+//   SFR_GEOM_KEY 幂等缓存一起带了回来：只比 w/h/r，差值<0.5 就 return。
+//   文件夹动画期间系统会反复覆盖背景圆角/mask，缓存命中后我方跳过重画 →
+//   系统方形状态残留 → 背景方↔圆跳变（真机日志 SBFolderRound-9 实证）。
+//   2.2.9 删掉该缓存，恢复 2.2.7 的每帧强制写 cornerRadius + mask.path。
 //
 // 只做一件事：文件夹打开/关闭动画过程中，背景圆角连续跟随 SnowBoard 的圆角设置，
 // 圆↔方无跳变、无回弹、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小 / transform。
@@ -40,7 +47,6 @@
 #define SFR_KEY_FORCE   @"ForceCustomCornerRadius"
 #define SFR_LOG_MAIN    @"/var/mobile/Library/Logs/SBFolderRound.log"
 #define SFR_LOG_JB      @"/var/jb/var/mobile/Library/Logs/SBFolderRound.log"
-#define SFR_GEOM_KEY    "sfrGeom122"
 
 // ---- 一次性日志（静态位标记，避免逐帧刷屏）----
 static unsigned int sfrLoggedBits = 0;
@@ -134,7 +140,7 @@ static void sfrReloadPrefs(BOOL force) {
         if (r > 30) r = 30;
         sfrCorner = r;
         char msg[200];
-        snprintf(msg, sizeof(msg), "SFR 2.2.8 PREFS enabled=%d corner=%.1f (domain=%s)",
+        snprintf(msg, sizeof(msg), "SFR 2.2.9 PREFS enabled=%d corner=%.1f (domain=%s)",
                  sfrEnabled ? 1 : 0, sfrCorner, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -165,7 +171,10 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
     return rSmall + (rLarge - rSmall) * t;
 }
 
-// ---- 给单个 layer 写 continuous 圆角 + 同步 mask.path（幂等）----
+// ---- 给单个 layer 写 continuous 圆角 + 同步 mask.path ----
+// 2.2.9：删掉 SFR_GEOM_KEY 幂等缓存。血泪教训(4.6.0 DIAG-17 / 2.2.8 回归)：
+//   只比几何参数的缓存会在系统把圆角改回方形后因 rad 未变而 return，
+//   导致圆角不跟随 → 文件夹动画方形↔圆形切换。改为每帧强制写（同 2.2.7）。
 static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
     if (!sfrEnabled || !layer) return;
     @try {
@@ -173,14 +182,6 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
         if (w <= 0 || h <= 0) return;
         CGFloat rad = sfrRadiusForBounds(bounds);
         if (rad <= 0) return;
-
-        NSDictionary *g = objc_getAssociatedObject(layer, SFR_GEOM_KEY);
-        if (g) {
-            CGFloat pw = [g[@"w"] doubleValue];
-            CGFloat ph = [g[@"h"] doubleValue];
-            CGFloat pr = [g[@"r"] doubleValue];
-            if (fabs(pw - w) < 0.5 && fabs(ph - h) < 0.5 && fabs(pr - rad) < 0.5) return;
-        }
 
         [CATransaction begin];
         @try {
@@ -199,8 +200,6 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
         } @finally {
             [CATransaction commit];
         }
-        objc_setAssociatedObject(layer, SFR_GEOM_KEY,
-            @{@"w":@(w), @"h":@(h), @"r":@(rad)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (NSException *e) {}
 }
 
@@ -315,7 +314,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkDiag();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.8 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.9 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -327,7 +326,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.8 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.9 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -355,7 +354,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkDiag();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.8 active: zoom animator hook hit (transform untouched)");
+    sfrLogOnce(1 << 2, "SFR 2.2.9 active: zoom animator hook hit (transform untouched)");
     if (sfrActiveFolderView) sfrApplyTree((UIView *)sfrActiveFolderView);
 }
 %end
@@ -415,6 +414,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.8 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.8 FIX: restore native transform compensation (transform 1.040->1.000 / transform-2 0.962->1.000); ZERO transform writes; round-only");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.9 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.9 FIX: restore native transform compensation (transform 1.040->1.000 / transform-2 0.962->1.000); ZERO transform writes; round-only");
 }
