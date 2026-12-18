@@ -1,6 +1,6 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 2.2.3
+Version: 2.2.4
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -11,12 +11,12 @@ Description: SnowBoard 增强插件，只做两件事：①文件夹背景圆角
  跟随、圆↔方无跳变；②根治调大图标后开合动画的缩放问题。
  完全自包含，不依赖 SnowBoard 以外的任何插件，只读 SnowBoard 的偏好域。
  圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），逐帧全树重写、实时生效。
- 2.2.3 修复：2.2.2 把快照层写死为 owner 精确 UIView + 补偿值 0.8/1.25，图标从
- 1.0 调到 1.05 后系统补偿值改变导致全部失配（真机日志 137 条 SFRFIX 全是
- SBIconView，快照层一条未锁）。本版去掉硬编码：owner 含 UIView 即候选快照层
- （黑名单排除状态栏/开关器/电池/touch），凡动画 scale 前后有明显变化即锁该层
- 自身 model 稳态；窗口期 0.7s→1.5s 覆盖快照动画。位移原样保留。
- 另加 SFRTREE2 诊断（model vs presentation，限频）与 SFRFIX skip 放行日志，
- 便于一次定位；不耗电、无 timer。
+ 2.2.4 修复（真机 SBFolderRound-4.log 21 组配对实证）：2.2.3 的 CA 锁已生效
+ （21/21 model==pres），但缩放源在 SBIconView 自身 model transform 被逐帧写成
+ 1.0/1.04。本版从源头锁：每个图标各自记下进窗口时的稳态 scale 作锚点，逐帧只
+ 把 scale 拉回自身锚点（各锁各的、不用全局值，避免 2.0.0 的放大回归），保留位移
+ 与旋转；与 2.2.3 的 CA presentation 锁形成双保险。weak 锚点、窗口结束即清空，
+ 无 timer 无轮询。加 SFRANCH 诊断记录每次拉回。
+ 2.2.3：去掉快照层硬编码，owner 含 UIView 即候选、按自身稳态锁；加 SFRTREE2。
  2.2.1 修掉 2.2.0 误用动画起点兜底导致的开合放大一下回归。
  1.2.1 背景圆角逐帧基线保留（1.2.2 误删逐帧重写导致方圆形切换已回退）。
