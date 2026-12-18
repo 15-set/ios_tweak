@@ -6,10 +6,14 @@
       "pkgs": [
         "com.dangkhoa.hotspotpro",
         "byg.iosios.net.smartbatteryios15",
+        "com.be-huge.insulation",
         "com.netskao.batterycycletime",
         "org.coolstar.sileo",
         "com.king.globalback",
-        "com.be-huge.insulation"
+        "com.chargelimiter.mod",
+        "com.jtis.sneakycam",
+        "oldabi",
+        "com.netskao.batterycycleembedded"
       ]
     },
     {
