@@ -1,25 +1,25 @@
-// SBFolderRound 2.1.0 —— 【纯诊断版】定位"调大图标后文件夹开合缩放"的真凶
+// SBFolderRound 2.2.0 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
 //
-// 【为什么要这个版本】
-//   2.0.0 类级 hook SBIconView setTransform:，真机日志 setter=1593 / tree=789 —— hook
-//   疯狂命中，画面却纹丝不动。这证明：动画期间屏幕上被缩放的视图，不是我改的 model
-//   layer SBIconView，而是 CoreAnimation presentation layer / crossfade 快照。
-//   前 7 版全部死在"补 model layer transform"这一个错误假设上。
-//   本版不改任何尺寸逻辑（补偿全部撤掉），只记录决定性证据，一次锁定真凶。
+// 【真凶：来自 2.1.0 诊断日志 SBFolderRound (1).log 的硬证据】
+//   SFRANIM owner=SBIconView key=transform   from=1.040 to=1.000   (反复出现)
+//   SFRANIM owner=SBIconView key=transform-2 from=0.962 to=1.000   (0.962 = 1/1.04)
+//   SFRTREE cls=SBIconView model=1.040 pres=1.040 / pres=1.000     (反复切换)
+//   结论：缩放发生在 CoreAnimation 的 presentation layer —— 系统 SBFolderIconZoomAnimator
+//   对 SBIconView.layer 加 "transform"/"transform-2" 的 CABasicAnimation，把 SnowBoard
+//   放大的图标(1.04)硬拉回 1.0，动画后再弹回。之前 7 版全 hook UIView 的 setTransform:
+//   改的是 model layer，永远追不上正在跑 CA 动画的 presentation layer，故全部无效。
 //
-// 【四个诊断点】
-//   SFRANIM  : CALayer addAnimation:forKey: 里 key 含 transform 的动画，记录 delegate
-//              类名 + from/to 的 scale(m11) —— 找出谁在做缩放动画、缩到多少。
-//   SFRXFD   : SnowBoard 钩的 crossfade 方法 prepareToCrossfadeImageWithView:...，
-//              记录 self/view 类名与 transform —— 看清 crossfade 传入谁。
-//   SFRXFRM  : SBIconView setTransform: 每次写入的 a 值 + 类名 —— 谁在写 identity。
-//   SFRTREE  : 文件夹树里类名含 Icon 的视图，同时记录 model.transform.a 与
-//              presentationLayer.transform.m11 —— 【决定性】两者不同即证明屏幕走
-//              presentation layer，改 model 永远无效。
+// 【2.2.0 正解】下沉到 CA 动画源头：CALayer addAnimation:forKey: 里，仅在"文件夹动画窗口"
+//   内、owner 为 SBIconView、key 为 transform/transform-2 的动画上，把 from/to 的 scale
+//   分量锁死为"动画前该 layer 的稳态 scale"（即 model layer 当前 m11，正常=用户放大值），
+//   位移(tx,ty)/旋转(b,c)原样保留。于是 scale 全程恒定，只有位移动画，缩放彻底消失。
+//   lock 取值自适应：优先 model.m11；异常时退回动画 from 值；再退回 SnowBoard 设置值。
+//   若 lock≈1（用户没放大图标）则完全不改动，正常文件夹动画零影响。
 //
 // 【圆角基线】保留用户认可的 1.2.1 逐帧全树重写，不动。
 // 铁律：纯 OC 方法 hook，零外部 tweak 依赖，只读 com.spark.snowboardprefs，
-//       诊断日志严格限流，无 timer/轮询，weak + 有界，RootHide arm64e 自包含。
+//       窗口期外 addAnimation hook 只有两次廉价判断，无 timer/轮询，weak + 有界，
+//       RootHide arm64e 自包含。
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -73,12 +73,15 @@ static double   sfrCachedScale = 1.0;
 static double   sfrLastReloadTime = -1000.0;
 static volatile BOOL sfrForceReload = NO;
 
-static double sfrNow(void) { return (double)CFAbsoluteTimeGetCurrent(); }
+// 文件夹动画窗口：开合期间为 now+0.7s，窗口外 addAnimation hook 不做任何深度判断
+static double sfrFolderAnimUntil = 0.0;
+static void sfrMarkFolderAnim(void) {
+    double until = (double)CFAbsoluteTimeGetCurrent() + 0.7;
+    if (until > sfrFolderAnimUntil) sfrFolderAnimUntil = until;
+}
+static int sfrFixTick = 0;
 
-// 诊断限流计数
-static int sfrAnimTick = 0;
-static int sfrXfrmTick = 0;
-static int sfrTreeTick = 0;
+static double sfrNow(void) { return (double)CFAbsoluteTimeGetCurrent(); }
 
 static id sfrPrefFromFiles(NSString *key) {
     NSString *rel = [SFR_DOMAIN stringByAppendingString:@".plist"];
@@ -125,7 +128,7 @@ static void sfrReloadPrefs(BOOL force) {
         }
         sfrCachedScale = s;
         char msg[220];
-        snprintf(msg, sizeof(msg), "SFR 2.1.0 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+        snprintf(msg, sizeof(msg), "SFR 2.2.0 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
                  sfrEnabled ? 1 : 0, sfrCorner, sfrCachedScale, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -247,9 +250,11 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 
 // ====================================================================
-// 诊断工具：取 NSValue 里 transform 的缩放分量 m11
+// 2.2.0 核心：CA transform 动画 scale 锁定工具
+//   只改 scale 分量（CGAffineTransform.a/d 或 CATransform3D.m11/m22），
+//   位移(tx,ty)/旋转(b,c)/透视分量原样保留 —— 只消灭缩放，不碰位移动画。
 // ====================================================================
-static double sfrValM11(id val) {
+static double sfrScaleOf(id val) {
     if (![val isKindOfClass:[NSValue class]]) return -999.0;
     const char *ct = [(NSValue *)val objCType];
     @try {
@@ -261,95 +266,94 @@ static double sfrValM11(id val) {
     return -999.0;
 }
 
-static const char *sfrOwnerName(CALayer *layer) {
+static id sfrValueWithScale(id val, double scale) {
+    if (![val isKindOfClass:[NSValue class]]) return nil;
+    const char *ct = [(NSValue *)val objCType];
     @try {
-        id del = [layer delegate];
-        const char *cn = del ? object_getClassName(del) : object_getClassName(layer);
-        return cn ?: "?";
-    } @catch (NSException *e) { return "?"; }
-}
-
-// dump 文件夹树里类名含 Icon 的视图：【model vs presentation】决定性对比
-static void sfrDumpIconTree(UIView *root) {
-    if (!root) return;
-    @try {
-        NSMutableArray *q = [NSMutableArray arrayWithObject:root];
-        int budget = 80, shown = 0;
-        for (NSUInteger i = 0; i < q.count && budget-- > 0; i++) {
-            UIView *v = [q objectAtIndex:i];
-            if (![v isKindOfClass:[UIView class]]) continue;
-            for (UIView *s in [v subviews])
-                if ([s isKindOfClass:[UIView class]]) [q addObject:s];
-            const char *cn = object_getClassName(v) ?: "";
-            if (!strstr(cn, "Icon")) continue;
-            double ma = v.transform.a;
-            double pa = -999.0;
-            CALayer *pl = [v.layer presentationLayer];
-            if (pl) pa = pl.transform.m11;
-            char buf[260];
-            snprintf(buf, sizeof(buf), "SFRTREE cls=%s model=%.3f pres=%.3f", cn, ma, pa);
-            sfrLogDirect(buf);
-            if (++shown >= 14) break;
+        if (strcmp(ct, @encode(CATransform3D)) == 0) {
+            CATransform3D t = [(NSValue *)val CATransform3DValue];
+            t.m11 = scale; t.m22 = scale;
+            return [NSValue valueWithCATransform3D:t];
+        }
+        if (strcmp(ct, @encode(CGAffineTransform)) == 0) {
+            CGAffineTransform t = [(NSValue *)val CGAffineTransformValue];
+            t.a = scale; t.d = scale;
+            return [NSValue valueWithCGAffineTransform:t];
         }
     } @catch (NSException *e) {}
+    return nil;
 }
 
 // ====================================================================
-// 诊断 HOOKS
+// 2.2.0 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
 // ====================================================================
-
-// ① transform 动画：谁在做缩放动画、from/to scale 多少
 %hook CALayer
 - (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
-    @try {
-        if (key && [key rangeOfString:@"transform"].location != NSNotFound) {
-            if ((sfrAnimTick++ % 4) == 0) {
-                double frm = -999.0, to = -999.0;
-                if ([anim isKindOfClass:[CABasicAnimation class]]) {
-                    frm = sfrValM11([(CABasicAnimation *)anim fromValue]);
-                    to  = sfrValM11([(CABasicAnimation *)anim toValue]);
-                } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
-                    NSArray *vs = [(CAKeyframeAnimation *)anim values];
-                    if (vs.count) { frm = sfrValM11([vs objectAtIndex:0]); to = sfrValM11([vs lastObject]); }
+    // 快速前置判断：任何一步不满足立刻 %orig，窗口期外开销可忽略
+    if (anim && key && sfrNow() < sfrFolderAnimUntil &&
+        ([key isEqualToString:@"transform"] || [key isEqualToString:@"transform-2"])) {
+        @try {
+            id d = [self delegate];
+            const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
+            // 只针对真正的 SBIconView（SBFolderIconImageView/BadgeView 等不含该连续子串）
+            if (ocn && strstr(ocn, "SBIconView")) {
+                NSString *kp = [anim keyPath];
+                if (kp && [kp rangeOfString:@"transform"].location != NSNotFound) {
+                    double fromScale = -999.0;
+                    if ([anim isKindOfClass:[CABasicAnimation class]]) {
+                        fromScale = sfrScaleOf([(CABasicAnimation *)anim fromValue]);
+                    } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
+                        NSArray *vs = [(CAKeyframeAnimation *)anim values];
+                        if (vs.count) fromScale = sfrScaleOf([vs objectAtIndex:0]);
+                    }
+                    // lock 自适应：日志有两种起点 from=1.040（放大态）与 from=0.962
+                    // (系统补偿 1/1.04)。两者必须归一化到同一个稳态 1.04，否则
+                    // transform-2 会被锁到 0.962 令图标反而变小。
+                    // 方向由 sfrCachedScale 判定（>1 调大，<1 调小），把候选 x 与 1/x
+                    // 中与方向同侧者取为稳态；model 优先（动画前真实态），from 兜底。
+                    #define SFR_LOCK_VALID(x) ((x) > 0.2 && (x) < 10.0 && fabs((x) - 1.0) > 0.005)
+                    BOOL enlarge = (sfrCachedScale >= 1.0);
+                    double modelM = [self transform].m11;
+                    double candModel = enlarge ? (modelM >= 1.0 ? modelM : 1.0 / modelM)
+                                               : (modelM <= 1.0 ? modelM : 1.0 / modelM);
+                    double candFrom  = enlarge ? (fromScale >= 1.0 ? fromScale : 1.0 / fromScale)
+                                               : (fromScale <= 1.0 ? fromScale : 1.0 / fromScale);
+                    double lock = -999.0;
+                    if (SFR_LOCK_VALID(candModel)) lock = candModel;
+                    if (!SFR_LOCK_VALID(lock) && SFR_LOCK_VALID(candFrom)) lock = candFrom;
+                    if (!SFR_LOCK_VALID(lock) && SFR_LOCK_VALID(sfrCachedScale)) lock = sfrCachedScale;
+                    // 用户没放大图标（lock≈1）：完全不改动，正常动画零影响
+                    if (SFR_LOCK_VALID(lock)) {
+                        BOOL did = NO;
+                        if ([anim isKindOfClass:[CABasicAnimation class]]) {
+                            CABasicAnimation *ba = (CABasicAnimation *)anim;
+                            id nf = sfrValueWithScale([ba fromValue], lock);
+                            id nt = sfrValueWithScale([ba toValue], lock);
+                            if (nf) { [ba setFromValue:nf]; did = YES; }
+                            if (nt) { [ba setToValue:nt]; did = YES; }
+                        } else if ([anim isKindOfClass:[CAKeyframeAnimation class]]) {
+                            CAKeyframeAnimation *ka = (CAKeyframeAnimation *)anim;
+                            NSArray *vs = [ka values];
+                            if (vs.count) {
+                                NSMutableArray *nv = [NSMutableArray arrayWithCapacity:vs.count];
+                                for (id v in vs) {
+                                    id x = sfrValueWithScale(v, lock);
+                                    [nv addObject:(x ?: v)];
+                                }
+                                [ka setValues:nv]; did = YES;
+                            }
+                        }
+                        if (did && ((sfrFixTick++ % 8) == 0)) {
+                            char buf[260];
+                            snprintf(buf, sizeof(buf), "SFRFIX key=%s owner=%s from=%.3f model=%.3f lock=%.3f n=%d",
+                                     [key UTF8String] ?: "?", ocn, fromScale, [self transform].m11, lock, sfrFixTick);
+                            sfrLogDirect(buf);
+                        }
+                    }
                 }
-                char buf[280];
-                snprintf(buf, sizeof(buf), "SFRANIM owner=%s key=%s from=%.3f to=%.3f",
-                         sfrOwnerName(self), [key UTF8String] ?: "?", frm, to);
-                sfrLogDirect(buf);
             }
-        }
-    } @catch (NSException *e) {}
-    %orig;
-}
-%end
-
-// ② crossfade：SnowBoard 钩的核心方法，记录传入的视图
-%hook SBIconImageView
-- (void)prepareToCrossfadeImageWithView:(id)view crossfadeType:(int)type maskCorners:(BOOL)mc trueCrossfade:(BOOL)tc anchorPoint:(CGPoint)ap {
-    @try {
-        const char *vcn = view ? object_getClassName(view) : "nil";
-        double va = -999.0, sa = -999.0;
-        if ([view isKindOfClass:[UIView class]]) va = ((UIView *)view).transform.a;
-        sa = ((UIView *)self).transform.a;
-        char buf[280];
-        snprintf(buf, sizeof(buf), "SFRXFD self=%s view=%s va=%.3f sa=%.3f",
-                 object_getClassName(self) ?: "?", vcn, va, sa);
-        sfrLogDirect(buf);
-    } @catch (NSException *e) {}
-    %orig;
-}
-%end
-
-// ③ setTransform 写入：纯记录，不改参数
-%hook SBIconView
-- (void)setTransform:(CGAffineTransform)t {
-    @try {
-        if ((sfrXfrmTick++ % 12) == 0) {
-            char buf[220];
-            snprintf(buf, sizeof(buf), "SFRXFRM cls=%s a=%.3f", object_getClassName(self) ?: "?", t.a);
-            sfrLogDirect(buf);
-        }
-    } @catch (NSException *e) {}
+        } @catch (NSException *e) {}
+    }
     %orig;
 }
 %end
@@ -369,25 +373,21 @@ static void sfrDumpIconTree(UIView *root) {
 
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
+    sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.1.0 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.0 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
-    // 诊断：dump model vs presentation
-    if ((sfrTreeTick++ % 4) == 0) {
-        UIView *fv = sfrActiveFolderView;
-        if (fv) sfrDumpIconTree(fv);
-        sfrDumpIconTree((UIView *)self);
-    }
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
     UIView *fv = sfrActiveFolderView;
     if (fv) sfrApplyTree(fv);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
+    sfrMarkFolderAnim();
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.1.0 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.0 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -412,8 +412,9 @@ static void sfrDumpIconTree(UIView *root) {
 
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
+    sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.1.0 active: zoom animator hook hit");
+    sfrLogOnce(1 << 2, "SFR 2.2.0 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -437,6 +438,6 @@ static void sfrDumpIconTree(UIView *root) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.1.0 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.1.0 DIAGNOSTIC build: log addAnimation/crossfade/model-vs-presentation");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.0 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.0 FIX: lock SBIconView CA transform scale in folder animation window");
 }
