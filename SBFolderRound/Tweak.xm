@@ -1,4 +1,4 @@
-// SBFolderRound 2.2.9 —— 恢复系统原生文件夹缩放动画 + 保留背景圆角连续跟随
+// SBFolderRound 2.2.10 —— 恢复系统原生文件夹缩放动画 + 保留背景圆角连续跟随
 //
 // 【为什么从 2.2.7 回退到零 transform 干预（本次核心决策）】
 //   2.2.0~2.2.7 八版一直在 hook transform（CA addAnimation + SBIconView setTransform），
@@ -16,12 +16,19 @@
 //   本 tweak 只做它本分的事——文件夹背景圆角连续跟随。并用只读诊断日志实证
 //   原生补偿动画完整在跑、图标未被干预（SFRXFRM3/SFRANIM3/SFRTREE3）。
 //
-// 【2.2.9 修复：圆角方形↔圆形切换回归】
+// 【2.2.9 已修：圆角方形↔圆形切换回归】
 //   2.2.8 退回 pre200(1.2.2) 老基线做零 transform 改造时，把早已废弃的
 //   SFR_GEOM_KEY 幂等缓存一起带了回来：只比 w/h/r，差值<0.5 就 return。
 //   文件夹动画期间系统会反复覆盖背景圆角/mask，缓存命中后我方跳过重画 →
 //   系统方形状态残留 → 背景方↔圆跳变（真机日志 SBFolderRound-9 实证）。
 //   2.2.9 删掉该缓存，恢复 2.2.7 的每帧强制写 cornerRadius + mask.path。
+//
+// 【2.2.10 本版：纯方向诊断，功能零改动】
+//   圆角修复、零 transform 写入全部沿用 2.2.9。仅补诊断：
+//   · SFRDIR  —— fraction 升降判定方向（+1 展开 / -1 关闭）
+//   · SFRANIM3 带 dir + keyPath + 修正后的 from/to（NSValue 也能解析）
+//   · SFRXFRM3 / SFRTREE3 带 dir
+//   目的：确认"关闭文件夹放大一下"那笔 a=1.040 到底发生在展开还是关闭。
 //
 // 只做一件事：文件夹打开/关闭动画过程中，背景圆角连续跟随 SnowBoard 的圆角设置，
 // 圆↔方无跳变、无回弹、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小 / transform。
@@ -99,6 +106,30 @@ static void sfrMarkDiag(void) {
     if (until > sfrDiagUntil) sfrDiagUntil = until;
 }
 
+// ---- 2.2.10 方向诊断（纯只读）----
+// 方向：+1 展开(fraction 上升) / -1 关闭(fraction 下降) / 0 未知。
+// 在 _performAnimationToFraction 里根据连续 fraction 的升降判定，
+// 然后在 setTransform / addAnimation 日志里带上 dir 标记，用来确认
+// "放大那一笔 a=1.040" 到底发生在展开还是关闭。
+static int    sfrDir = 0;
+static double sfrLastFraction = -1.0;
+static double sfrDirLastLog = 0.0;
+
+// 把 CA 动画的 from/to 值解析成 scale：NSNumber 直接取；NSValue(CATransform3D/CGAffineTransform) 取 m11/a。
+// 之前只读 NSNumber，导致 NSValue 一律落到 -999，看不到 1.040/0.962 真实值。
+static double sfrAnimScale(id v) {
+    if (!v) return -999.0;
+    if ([v isKindOfClass:[NSNumber class]]) return [v doubleValue];
+    if ([v isKindOfClass:[NSValue class]]) {
+        const char *ct = [(NSValue *)v objCType];
+        if (ct && strcmp(ct, @encode(CATransform3D)) == 0)
+            return [(NSValue *)v CATransform3DValue].m11;
+        if (ct && strcmp(ct, @encode(CGAffineTransform)) == 0)
+            return [(NSValue *)v CGAffineTransformValue].a;
+    }
+    return -999.0;
+}
+
 // 从 SnowBoard plist 文件读（真相源，清 cfprefsd 缓存后仍可用）；找不到再回退 CFPreferences。
 static id sfrPrefFromFiles(NSString *key) {
     NSString *rel = [SFR_DOMAIN stringByAppendingString:@".plist"];
@@ -140,7 +171,7 @@ static void sfrReloadPrefs(BOOL force) {
         if (r > 30) r = 30;
         sfrCorner = r;
         char msg[200];
-        snprintf(msg, sizeof(msg), "SFR 2.2.9 PREFS enabled=%d corner=%.1f (domain=%s)",
+        snprintf(msg, sizeof(msg), "SFR 2.2.10 PREFS enabled=%d corner=%.1f (domain=%s)",
                  sfrEnabled ? 1 : 0, sfrCorner, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -172,7 +203,7 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
 }
 
 // ---- 给单个 layer 写 continuous 圆角 + 同步 mask.path ----
-// 2.2.9：删掉 SFR_GEOM_KEY 幂等缓存。血泪教训(4.6.0 DIAG-17 / 2.2.8 回归)：
+// 每帧强制写（同 2.2.7）。血泪教训(4.6.0 DIAG-17 / 2.2.8 回归)：
 //   只比几何参数的缓存会在系统把圆角改回方形后因 rad 未变而 return，
 //   导致圆角不跟随 → 文件夹动画方形↔圆形切换。改为每帧强制写（同 2.2.7）。
 static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
@@ -264,8 +295,8 @@ static void sfrApplyTree(UIView *root) {
                 double ma = v.transform.a;
                 CALayer *pl = v.layer.presentationLayer;
                 double pa = pl ? pl.transform.m11 : -999.0;
-                char db[200];
-                snprintf(db, sizeof(db), "SFRTREE3 cls=%s model=%.3f pres=%.3f", cn, ma, pa);
+                char db[220];
+                snprintf(db, sizeof(db), "SFRTREE3 cls=%s model=%.3f pres=%.3f dir=%+d", cn, ma, pa, sfrDir);
                 sfrLogDirect(db);
                 if (++shown >= 4) break;
             }
@@ -314,7 +345,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkDiag();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.9 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.10 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -326,7 +357,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.9 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.10 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -354,7 +385,21 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkDiag();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.9 active: zoom animator hook hit (transform untouched)");
+    sfrLogOnce(1 << 2, "SFR 2.2.10 active: zoom animator hook hit (transform untouched)");
+    // 方向判定：连续 fraction 上升=展开(+1)，下降=关闭(-1)
+    if (sfrLastFraction >= 0.0) {
+        double df = fraction - sfrLastFraction;
+        if (df > 0.0005) sfrDir = 1;
+        else if (df < -0.0005) sfrDir = -1;
+    }
+    sfrLastFraction = fraction;
+    double nd = sfrNow();
+    if (nd < sfrDiagUntil && (nd - sfrDirLastLog) > 0.02) {
+        sfrDirLastLog = nd;
+        char buf[160];
+        snprintf(buf, sizeof(buf), "SFRDIR frac=%.4f dir=%+d (READ-ONLY)", fraction, sfrDir);
+        sfrLogDirect(buf);
+    }
     if (sfrActiveFolderView) sfrApplyTree((UIView *)sfrActiveFolderView);
 }
 %end
@@ -371,12 +416,11 @@ static BOOL sfrIsInsideFolder(UIView *v) {
                 id d = [self delegate];
                 const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
                 if (ocn && strstr(ocn, "SBIcon")) {
-                    id f = [ba fromValue], t = [ba toValue];
-                    double fs = [f isKindOfClass:[NSNumber class]] ? [f doubleValue] : -999.0;
-                    double ts = [t isKindOfClass:[NSNumber class]] ? [t doubleValue] : -999.0;
-                    char buf[200];
-                    snprintf(buf, sizeof(buf), "SFRANIM3 owner=%s key=%s from=%.3f to=%.3f (READ-ONLY)",
-                             ocn, [key UTF8String] ?: "?", fs, ts);
+                    double fs = sfrAnimScale([ba fromValue]);
+                    double ts = sfrAnimScale([ba toValue]);
+                    char buf[220];
+                    snprintf(buf, sizeof(buf), "SFRANIM3 owner=%s key=%s from=%.3f to=%.3f dir=%+d kp=%s (READ-ONLY)",
+                             ocn, [key UTF8String] ?: "?", fs, ts, sfrDir, [kp UTF8String] ?: "?");
                     sfrLogDirect(buf);
                 }
             }
@@ -389,9 +433,9 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 // 只读诊断：记录 SBIconView 原生 setTransform 写入（不改任何值）。
 %hook SBIconView
 - (void)setTransform:(CGAffineTransform)t {
-    if (sfrNow() < sfrDiagUntil && ((sfrDiagXfrmTick++ % 64) == 0)) {
-        char buf[160];
-        snprintf(buf, sizeof(buf), "SFRXFRM3 a=%.3f (READ-ONLY)", t.a);
+    if (sfrNow() < sfrDiagUntil && ((sfrDiagXfrmTick++ % 32) == 0)) {
+        char buf[180];
+        snprintf(buf, sizeof(buf), "SFRXFRM3 a=%.3f frac=%.4f dir=%+d (READ-ONLY)", t.a, sfrLastFraction, sfrDir);
         sfrLogDirect(buf);
     }
     %orig;
@@ -414,6 +458,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.9 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.9 FIX: restore native transform compensation (transform 1.040->1.000 / transform-2 0.962->1.000); ZERO transform writes; round-only");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.10 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.10 DIAG-ONLY: ZERO transform writes, round-only (as 2.2.9); added SFRDIR fraction direction + SFRANIM3/SFRXFRM3/SFRTREE3 dir tags to locate the close-folder enlarge");
 }
