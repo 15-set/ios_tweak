@@ -1,6 +1,6 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 2.2.4
+Version: 2.2.5
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -11,12 +11,15 @@ Description: SnowBoard 增强插件，只做两件事：①文件夹背景圆角
  跟随、圆↔方无跳变；②根治调大图标后开合动画的缩放问题。
  完全自包含，不依赖 SnowBoard 以外的任何插件，只读 SnowBoard 的偏好域。
  圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），逐帧全树重写、实时生效。
- 2.2.4 修复（真机 SBFolderRound-4.log 21 组配对实证）：2.2.3 的 CA 锁已生效
- （21/21 model==pres），但缩放源在 SBIconView 自身 model transform 被逐帧写成
- 1.0/1.04。本版从源头锁：每个图标各自记下进窗口时的稳态 scale 作锚点，逐帧只
- 把 scale 拉回自身锚点（各锁各的、不用全局值，避免 2.0.0 的放大回归），保留位移
- 与旋转；与 2.2.3 的 CA presentation 锁形成双保险。weak 锚点、窗口结束即清空，
- 无 timer 无轮询。加 SFRANCH 诊断记录每次拉回。
+ 2.2.5 修复（真机 SBFolderRound-5.log 决定性实证）：2.2.4 的锁【生效但方向反了】
+ ——SFRANCH 全是 in=1.040 base=1.000 -> 1.000：系统传入的目标稳态是放大态 1.04
+ （图标调到 1.05 后的正确大小），2.2.4 却把锚点采成开窗瞬间的旧值 1.0，把放大态
+ 按回 1.0；窗口结束锁失效→系统恢复 1.04，于是开合时缩到 1.0、关掉弹回 1.04，
+ 正是用户看到的缩放再还原。本版把锁目标改为【系统传入的放大态】：setTransform
+ 锚点改取 t.a（若后续出现更大放大态则更新锚点），CA 动画对 SBIconView 取两端
+ 放大态 max(from,to) 为 lock，逐层判断、未放大的层仍用自身 model 不抬升（避开
+ 2.0.0 全局 1.05 放大坑）。窗口内外图标恒为放大态，无 1.0↔1.04 跳变。weak 锚点、
+ 窗口结束即清空、重入保护，无 timer 无轮询。加 SFRANCH0 诊断记录首帧锚点值。
  2.2.3：去掉快照层硬编码，owner 含 UIView 即候选、按自身稳态锁；加 SFRTREE2。
  2.2.1 修掉 2.2.0 误用动画起点兜底导致的开合放大一下回归。
  1.2.1 背景圆角逐帧基线保留（1.2.2 误删逐帧重写导致方圆形切换已回退）。
