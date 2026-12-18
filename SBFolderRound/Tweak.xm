@@ -297,7 +297,7 @@ static id sfrValueWithScale(id val, double scale) {
             const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
             // 只针对真正的 SBIconView（SBFolderIconImageView/BadgeView 等不含该连续子串）
             if (ocn && strstr(ocn, "SBIconView")) {
-                NSString *kp = [anim keyPath];
+                NSString *kp = [(id)anim keyPath];
                 if (kp && [kp rangeOfString:@"transform"].location != NSNotFound) {
                     double fromScale = -999.0;
                     if ([anim isKindOfClass:[CABasicAnimation class]]) {
