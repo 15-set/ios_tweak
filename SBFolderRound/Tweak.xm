@@ -1,31 +1,21 @@
-// SBFolderRound 2.2.2 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
-//   （2.2.2 在 2.2.1 基础上补漏：2.2.1 只锁了 SBIconView 本体层，放大消失；
-//     SBFolderRound-2.log 实证残留缩放来自 owner=UIView 的 crossfade 快照补偿对
-//     transform 0.800→1.000 / transform-2 1.250→1.000（0.8×1.25=1.0），
-//     2.2.2 把这对也按各自 model 稳态锁死，彻底消除缩小放大动画）
-//   （2.2.1 修正 2.2.0 的"放大一下"回归：lock 恒取各 layer 自身 model 稳态，
-//     父层 transform 稳态=1.0 锁 1.0、子层 transform-2 稳态=1.04 锁 1.04，
-//     乘积恒定 1.04；不再用动画 from 兜底把父层抬到 1.04 造成 1.08 放大）
-//
-// 【真凶：来自 2.1.0 诊断日志 SBFolderRound (1).log 的硬证据】
-//   SFRANIM owner=SBIconView key=transform   from=1.040 to=1.000   (反复出现)
-//   SFRANIM owner=SBIconView key=transform-2 from=0.962 to=1.000   (0.962 = 1/1.04)
-//   SFRTREE cls=SBIconView model=1.040 pres=1.040 / pres=1.000     (反复切换)
-//   结论：缩放发生在 CoreAnimation 的 presentation layer —— 系统 SBFolderIconZoomAnimator
-//   对 SBIconView.layer 加 "transform"/"transform-2" 的 CABasicAnimation，把 SnowBoard
-//   放大的图标(1.04)硬拉回 1.0，动画后再弹回。之前 7 版全 hook UIView 的 setTransform:
-//   改的是 model layer，永远追不上正在跑 CA 动画的 presentation layer，故全部无效。
-//
-// 【2.2.2 正解】下沉到 CA 动画源头：CALayer addAnimation:forKey: 里，仅在"文件夹动画窗口"
-//   内、owner 为 SBIconView、key 为 transform/transform-2 的动画上，把 from/to 的 scale
-//   分量锁死为"该 layer 动画前 model.m11"（各层锁各自稳态：父 1.0、子 1.04，乘积恒定），
-//   位移(tx,ty)/旋转(b,c)原样保留。于是 scale 全程恒定，只有位移动画，缩放彻底消失。
-//   绝不从动画 from 值兜底（2.2.0 正是此错，把稳态 1.0 的父层抬到 1.04 → 开合放大一下）。
-//
-// 【圆角基线】保留用户认可的 1.2.1 逐帧全树重写，不动。
-// 铁律：纯 OC 方法 hook，零外部 tweak 依赖，只读 com.spark.snowboardprefs，
-//       窗口期外 addAnimation hook 只有两次廉价判断，无 timer/轮询，weak + 有界，
-//       RootHide arm64e 自包含。
+// SBFolderRound 2.2.3 —— 根治"调大图标后文件夹开合 9 个图标先缩放再还原"
+//   （2.2.3 修正 2.2.2 两处硬编码失配，并加决定性诊断）
+//   真凶链（三份真机日志实证）：
+//     2.1.0 诊断：owner=SBIconView transform 1.040→1.000 / transform-2 0.962→1.000，
+//                 SFRTREE model=1.040 pres=1.000 反复切 —— 缩放发生在 CA presentation layer。
+//     2.2.1：每层锁自身 model 稳态（父 1.0 / 子 1.04）—— 放大消失，"好点了但仍缩放"。
+//     2.2.2：试图补锁 owner 精确 UIView + 写死 0.8/1.25 的快照补偿对；SBFolderRound-3.log
+//            实证 2.2.2 段 137 条 SFRFIX 全是 SBIconView，快照层一条没锁到 —— 图标从 1.0
+//            调到 1.05 后系统补偿值改变，硬编码全部失配 → 行为退回 2.2.1。
+//   2.2.3 正解：
+//     ① owner 去掉 class 精确 UIView，改"含 UIView 且非系统 UI（状态栏/开关器/电池/touch）"；
+//     ② 快照层不再写死 0.8/1.25，凡 scale 前后有明显变化即锁该层自身 model 稳态；
+//     ③ 窗口期 0.7s→1.5s 覆盖快照层动画；
+//     ④ 加 SFRTREE2 诊断（限频 0.05s）记录 model vs presentation —— 若 lock 生效，两者应相等；
+//     ⑤ 加 SFRFIX skip 诊断（限频 32）记录被放行的 UIView 动画，下次日志可一次定位漏网层。
+//   铁律：纯 OC 方法 hook，零外部 tweak 依赖，只读 com.spark.snowboardprefs，
+//         窗口期外 addAnimation hook 只有两次廉价判断，无 timer/轮询，weak + 有界，
+//         RootHide arm64e 自包含。圆角 1.2.1 逐帧基线不动。
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -79,12 +69,14 @@ static double   sfrCachedScale = 1.0;
 static double   sfrLastReloadTime = -1000.0;
 static volatile BOOL sfrForceReload = NO;
 
-// 文件夹动画窗口：开合期间为 now+0.7s，窗口外 addAnimation hook 不做任何深度判断
+// 文件夹动画窗口：开合期间为 now+1.5s（2.2.3 从 0.7s 延长，覆盖 crossfade 快照层动画）
 static double sfrFolderAnimUntil = 0.0;
 static void sfrMarkFolderAnim(void) {
-    double until = (double)CFAbsoluteTimeGetCurrent() + 0.7;
+    double until = (double)CFAbsoluteTimeGetCurrent() + 1.5;
     if (until > sfrFolderAnimUntil) sfrFolderAnimUntil = until;
 }
+// 2.2.3 决定性诊断：开窗期间每 0.05s 采样一次 Icon 视图的 model vs presentation scale
+static double sfrDiagLast = 0.0;
 static int sfrFixTick = 0;
 
 static double sfrNow(void) { return (double)CFAbsoluteTimeGetCurrent(); }
@@ -134,7 +126,7 @@ static void sfrReloadPrefs(BOOL force) {
         }
         sfrCachedScale = s;
         char msg[220];
-        snprintf(msg, sizeof(msg), "SFR 2.2.2 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
+        snprintf(msg, sizeof(msg), "SFR 2.2.3 PREFS enabled=%d corner=%.1f scale=%.3f domain=%s",
                  sfrEnabled ? 1 : 0, sfrCorner, sfrCachedScale, [SFR_DOMAIN UTF8String]);
         sfrLogOnce(1 << 4, msg);
     } @catch (NSException *e) {}
@@ -233,6 +225,24 @@ static void sfrApplyTree(UIView *root) {
                 if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
             }
         }
+        // 2.2.3 决定性诊断：看锁定后 presentation 是否还偏离 model（限频 0.05s）
+        double nd = sfrNow();
+        if (nd < sfrFolderAnimUntil && (nd - sfrDiagLast) > 0.05) {
+            sfrDiagLast = nd;
+            int shown = 0;
+            for (UIView *v in queue) {
+                if (![v isKindOfClass:[UIView class]]) continue;
+                const char *cn = object_getClassName(v) ?: "";
+                if (!strstr(cn, "Icon")) continue;
+                double ma = v.transform.a;
+                CALayer *pl = [v.layer presentationLayer];
+                double pa = pl ? pl.transform.m11 : -999.0;
+                char db[200];
+                snprintf(db, sizeof(db), "SFRTREE2 cls=%s model=%.3f pres=%.3f", cn, ma, pa);
+                sfrLogDirect(db);
+                if (++shown >= 10) break;
+            }
+        }
     } @catch (NSException *e) {}
 }
 
@@ -256,7 +266,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 
 // ====================================================================
-// 2.2.2 核心：CA transform 动画 scale 锁定工具
+// 2.2.3 核心：CA transform 动画 scale 锁定工具
 //   只改 scale 分量（CGAffineTransform.a/d 或 CATransform3D.m11/m22），
 //   位移(tx,ty)/旋转(b,c)/透视分量原样保留 —— 只消灭缩放，不碰位移动画。
 // ====================================================================
@@ -291,7 +301,7 @@ static id sfrValueWithScale(id val, double scale) {
 }
 
 // ====================================================================
-// 2.2.2 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
+// 2.2.3 核心 HOOK：在 CA 动画进入 layer 前把 scale 锁死
 // ====================================================================
 %hook CALayer
 - (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
@@ -301,15 +311,17 @@ static id sfrValueWithScale(id val, double scale) {
         @try {
             id d = [self delegate];
             const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
-            // 2.2.2：两类 owner 都要处理
-            //   isIcon = SBIconView 本体层（2.2.1 已修：父 1.0 × 子 1.04）
-            //   isSnap = 纯 UIView 的 crossfade 快照层（SBFolderRound-2.log 硬证据：
-            //            owner=UIView transform 0.800→1.000 / transform-2 1.250→1.000
-            //            补偿对 0.8×1.25=1.0，正是残留的"缩小放大动画"）
-            //   注意 owner 必须 class 精确等于 UIView，避免误伤 UIStatusBar_* /
-            //   SBFluidSwitcherContentView / _UIBatteryView 等状态栏/开关器动画。
+            // 2.2.3：去掉 2.2.2 的两处硬编码（class 精确 UIView + 写死 0.8/1.25）——
+            //   SBFolderRound-3.log 实证：2.2.2 段 137 条 SFRFIX 全是 owner=SBIconView，
+            //   快照层一条没抓到；0.8/1.25 只在旧诊断段出现。放大到 1.05 后系统补偿值变化，
+            //   硬编码 pairA/pairB 全部失配 → 快照层放行 → 缩放回来。
+            //   改为：owner 含 UIView 即视为候选快照层，用黑名单排除状态栏/开关器/电池/touch；
+            //   只要动画前后 scale 有明显变化就锁该 layer 自身稳态，不写死任何数值。
             BOOL isIcon = (ocn && strstr(ocn, "SBIconView"));
-            BOOL isSnap = (ocn && strcmp(ocn, "UIView") == 0);
+            BOOL isSysUI = (ocn && (strstr(ocn, "UIStatusBar") || strstr(ocn, "_UIBattery") ||
+                                    strstr(ocn, "SBFluidSwitcher") || strstr(ocn, "SBFTouchPassThrough") ||
+                                    strstr(ocn, "ControlCenter")));
+            BOOL isSnap = (ocn && strstr(ocn, "UIView") && !isSysUI && !isIcon);
             if (isIcon || isSnap) {
                 NSString *kp = [(id)anim keyPath];
                 if (kp && [kp rangeOfString:@"transform"].location != NSNotFound) {
@@ -326,12 +338,19 @@ static id sfrValueWithScale(id val, double scale) {
                             toScale   = sfrScaleOf([vs lastObject]);
                         }
                     }
-                    // 快照层必须严格匹配 crossfade 补偿对特征才介入，其余 UIView 一律放行
+                    // 快照层：scale 前后有明显变化才锁（不再写死补偿对数值）
                     BOOL proceed = YES;
-                    if (isSnap && !isIcon) {
-                        BOOL pairA = (fabs(fromScale - 0.8) < 0.03 && fabs(toScale - 1.0) < 0.03);
-                        BOOL pairB = (fabs(fromScale - 1.25) < 0.03 && fabs(toScale - 1.0) < 0.03);
-                        proceed = (pairA || pairB);
+                    if (isSnap) {
+                        BOOL vFrom = (fromScale > 0.2 && fromScale < 10.0);
+                        BOOL vTo = (toScale > 0.2 && toScale < 10.0);
+                        proceed = (vFrom && vTo && fabs(fromScale - toScale) > 0.01);
+                        // 放行时记限频日志，确认匹配逻辑；下次若仍缩放可据此判断漏网层
+                        if (!proceed && ((sfrFixTick++ % 32) == 0)) {
+                            char b2[200];
+                            snprintf(b2, sizeof(b2), "SFRFIX skip owner=%s key=%s from=%.3f to=%.3f",
+                                     ocn, [key UTF8String] ?: "?", fromScale, toScale);
+                            sfrLogDirect(b2);
+                        }
                     }
                     // ===== 2.2.1 关键修正（本次核心）=====
                     // 2.2.0 踩坑实证（SBFolderRound-1.log）：
@@ -398,7 +417,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 0, "SFR 2.2.2 active: setFloatyFolderCrossfadeFraction hook hit");
+    sfrLogOnce(1 << 0, "SFR 2.2.3 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
     UIView *bg = [(id)self respondsToSelector:@selector(backgroundView)] ? [(id)self backgroundView] : nil;
     if (bg) sfrApplyTree(bg);
@@ -410,7 +429,7 @@ static id sfrValueWithScale(id val, double scale) {
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
-    sfrLogOnce(1 << 1, "SFR 2.2.2 active: prepareToCrossfadeWithFloatyFolderView hook hit");
+    sfrLogOnce(1 << 1, "SFR 2.2.3 active: prepareToCrossfadeWithFloatyFolderView hook hit");
 }
 %end
 
@@ -437,7 +456,7 @@ static id sfrValueWithScale(id val, double scale) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkFolderAnim();
     %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.2 active: zoom animator hook hit");
+    sfrLogOnce(1 << 2, "SFR 2.2.3 active: zoom animator hook hit");
     UIView *fv = sfrActiveFolderView;
     UIView *fi = sfrActiveFolderIcon;
     if (fv) sfrApplyTree(fv);
@@ -461,6 +480,6 @@ static id sfrValueWithScale(id val, double scale) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.2 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.2 FIX: lock SBIconView + crossfade snapshot layers model scale");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.3 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR 2.2.3 FIX: generic scale lock (no hardcoded owner/value) + SFRTREE2 diag");
 }
