@@ -1,27 +1,22 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 2.2.7
+Version: 2.2.8
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
 Section: Tweaks
 Depends: mobilesubstrate
 Pre-Depends: rootless-compat (>= 0.9)
-Description: SnowBoard 增强插件，只做两件事：①文件夹背景圆角在开合动画中连续
- 跟随、圆↔方无跳变；②根治调大图标后开合动画的缩放问题。
- 完全自包含，不依赖 SnowBoard 以外的任何插件，只读 SnowBoard 的偏好域。
- 圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），逐帧全树重写、实时生效。
- 2.2.7 修复（真机 SBFolderRound-7.log 决定性实证，八版首次自洽）：
- 用户把图标调到 1.05（PREFS scale=1.050）后，开关文件夹时 9 个图标的 transform
- 整体在 1.000<->1.040 跳（SFRTREE2 model 1.000 x318 / 1.040 x238；SFRXFRM 逐帧
- 写 1.040/1.000）。1.040≈1/0.962 正是图标放大带来的额外 scale——这就是"调大→
- 开关放大、调小→开关缩小"的根因。前几版只锁一半：2.2.4 只锁 SBIconView 的
- model 漏了快照层；2.2.6 只锁 CA 动画但 lock 取会跳变的 model.m11，两条轨道
- 锁到不同值（transform 锁 1.000、transform-2 锁 1.040）故仍跳。本版不再读取
- 任何跳变值：窗口期内把 setTransform 的 scale(a,d) 与所有 transform 系动画
- （含 scale.x/y/xy+UUID、byValue 增量、keyframe values）的 scale 分量统一钉死
- 为 identity 1.000，位移/旋转原样保留；圆角 mask.path/cornerRadius 一律不碰，
- 背景圆角动画不受影响。重入保护、事件驱动无 timer、weak 引用、零外部依赖。
- 2.2.3：去掉快照层硬编码，owner 含 UIView 即候选、按自身稳态锁；加 SFRTREE2。
- 2.2.1 修掉 2.2.0 误用动画起点兜底导致的开合放大一下回归。
- 1.2.1 背景圆角逐帧基线保留（1.2.2 误删逐帧重写导致方圆形切换已回退）。
+Description: SnowBoard 增强插件，只做一件事：文件夹背景圆角在开合动画中连续
+ 跟随、圆↔方无跳变。完全自包含，不依赖任何外部插件，只读 SnowBoard 偏好域。
+ 圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），实时生效。
+ 2.2.8 决策（真机视频 + 八版日志实证）：撤销 2.2.0~2.2.7 全部 transform 干预，
+ 把文件夹开合缩放动画 100% 交还系统原生。原因：iOS 原生给图标跑一对互逆
+ 补偿动画（transform 1.040->1.000 与 transform-2 0.962->1.000，乘积约等于
+ 1），保证放大到全屏过程中图标视觉大小恒定。2.2.7 把两条动画和 model 一律
+ 钉死 1.000，拆散互逆对，导致文件夹"直接跳到全屏"、生硬（真机视频实证）。
+ 本版不再写任何 transform 值，只做背景圆角；并用只读日志（SFRXFRM3/
+ SFRANIM3/SFRTREE3）实证原生补偿动画完整在跑。事件驱动无 timer、weak
+ 引用、零外部依赖。
+ 2.2.7：曾将全部 transform 钉死 identity（已撤销）。
+ 1.2.1 背景圆角基线保留。
