@@ -85,7 +85,7 @@ jobs:
           test -f "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64
           "$LIPO" -info "$SD" | grep -qw arm64e
-          strings "$SD" | grep -q "AutoVPNDiag v1.1 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
+          strings "$SD" | grep -q "AutoVPNDiag v1.2 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
           strings "$SD" | grep -q "com.snail.autovpnpref" || { echo "::error::缺偏好域串"; exit 1; }
           strings "$SD" | grep -q "ReloadPrefs" || { echo "::error::缺通知串"; exit 1; }
           strings "$SD" | grep -q "PREF_SET" || { echo "::error::缺 PREF_SET 串"; exit 1; }
