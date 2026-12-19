@@ -62,8 +62,6 @@ jobs:
 
       - name: 用 ldid -S 重签（越狱标准伪签名，设备 dyld 认可）
         working-directory: pref
-        env:
-          PATH: ${{ env.PATH }}
         run: |
           set -e
           export PATH="$HOME/.local/bin:$PATH"
