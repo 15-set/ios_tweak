@@ -88,7 +88,10 @@ jobs:
           strings "$SD" | grep -q "AutoVPNDiag v1.2 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
           strings "$SD" | grep -q "com.snail.autovpnpref" || { echo "::error::缺偏好域串"; exit 1; }
           strings "$SD" | grep -q "ReloadPrefs" || { echo "::error::缺通知串"; exit 1; }
-          strings "$SD" | grep -q "PREF_SET" || { echo "::error::缺 PREF_SET 串"; exit 1; }
+          strings "$SD" | grep -q "CFPREF" || { echo "::error::缺 CFPREF 只读诊断串"; exit 1; }
+          strings "$SD" | grep -q "PLIST" || { echo "::error::缺 PLIST 快照串"; exit 1; }
+          strings "$SD" | grep -q "IMAGE" || { echo "::error::缺 IMAGE 加载诊断串"; exit 1; }
+          strings "$SD" | grep -q "AFTER_TOGGLE" || { echo "::error::缺 AFTER_TOGGLE 串"; exit 1; }
           strings "$SD" | grep -q "ALTLIST" || { echo "::error::缺 ALTLIST 预加载串"; exit 1; }
           strings "$SD" | grep -q "AltList.framework" || { echo "::error::缺 AltList.framework 串"; exit 1; }
           echo "校验通过"
