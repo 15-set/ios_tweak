@@ -103,7 +103,7 @@ jobs:
             grep -E "error:|fatal error|Undefined symbol|ld: |cannot find" "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
             exit 1
           fi
-          TW=$(find .theos -type f -name 'BatteryCycleEmbeddedSettings.dylib' | head -1)
+          TW=$(find .theos -type f -name 'BatteryCycleEmbeddedSettings.dylib' | grep -v dSYM | grep -v DWARF | head -1)
           test -n "$TW" || { echo "::error::缺 BatteryCycleEmbeddedSettings.dylib"; exit 1; }
           cp "$TW" "$RUNNER_TEMP/BatteryCycleEmbeddedSettings.dylib"
           echo "dylib: $TW"
