@@ -28,28 +28,30 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/ldid" -v 2>&1 | head -2 || true
 
-      - name: 签名 patch 后的设置页二进制
+      - name: 签名 patch 后的设置页二进制（codesign ad-hoc，dyld 标准认可格式）
         working-directory: pref
         run: |
           set -e
           export PATH="$HOME/.local/bin:$PATH"
-          echo "=== 原始 entitlements ==="
-          ldid -e AutoVPNPref.orig > "$RUNNER_TEMP/ents.xml" 2>/dev/null || true
-          cat "$RUNNER_TEMP/ents.xml" || true
+          echo "=== 原始二进制签名诊断 ==="
+          codesign --verify --verbose=4 AutoVPNPref.orig 2>&1 || true
+          codesign -dv --verbose=4 AutoVPNPref.orig 2>&1 | head -20 || true
+          echo "=== patch 后签名诊断（应为 invalid） ==="
+          codesign --verify --verbose=4 AutoVPNPref.patched 2>&1 || true
           cp AutoVPNPref.patched AutoVPNPref.signed
-          # 保留原始 entitlements 重签（若为空则 ad-hoc）
-          if [ -s "$RUNNER_TEMP/ents.xml" ] && grep -q '<dict>' "$RUNNER_TEMP/ents.xml"; then
-            echo "用原始 entitlements 重签"
-            ldid -S"$RUNNER_TEMP/ents.xml" AutoVPNPref.signed
-          else
-            echo "ad-hoc 重签 (-S)"
-            ldid -S AutoVPNPref.signed
-          fi
-          echo "=== 签名后 ==="
-          ls -l AutoVPNPref.signed
+          # 剥掉残留的失效签名 blob 后再 codesign，避免旧 blob 干扰
+          codesign --remove-signature AutoVPNPref.signed 2>/dev/null || true
+          # codesign ad-hoc（-s -）生成 Apple 标准 CodeDirectory/CMS，dyld 必认；
+          # procursus ldid -S 的精简签名在本机 dyld 下报 code signature invalid。
+          codesign --force --sign - AutoVPNPref.signed
+          echo "=== codesign 校验 ==="
+          codesign --verify --verbose=4 AutoVPNPref.signed
+          echo "=== 签名信息 ==="
+          codesign -dv --verbose=4 AutoVPNPref.signed 2>&1 | head -30
+          echo "=== lipo ==="
           xcrun lipo -info AutoVPNPref.signed
-          echo "=== 校验签名有效（能读出 entitlements 即签名 blob 完整） ==="
-          ldid -e AutoVPNPref.signed
+          echo "=== 用 ldid 也能读出（完整性旁证） ==="
+          ldid -e AutoVPNPref.signed 2>/dev/null || true
 
       - name: 校验 load command 仍在
         working-directory: pref
