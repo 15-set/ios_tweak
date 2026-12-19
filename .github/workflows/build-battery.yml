@@ -28,7 +28,8 @@ jobs:
       - name: 安装依赖
         run: |
           set -e
-          brew install ldid xz dpkg || brew upgrade ldid xz dpkg || true
+          # 只 install，绝不 brew upgrade：upgrade 会触发全量更新，在 macos-15-intel 上卡死
+          for p in ldid xz dpkg; do brew list "$p" >/dev/null 2>&1 || brew install "$p"; done
           command -v ldid; command -v xz; command -v dpkg-deb
 
       - name: 安装 roothide/theos
