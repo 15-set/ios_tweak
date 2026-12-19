@@ -25,12 +25,18 @@ jobs:
           xcodebuild -version | head -3
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: 安装依赖
+      - name: 安装 ldid（直链预编译包，不用 brew）
+        timeout-minutes: 5
         run: |
           set -e
-          # 只 install，绝不 brew upgrade：upgrade 会触发全量更新，在 macos-15-intel 上卡死
-          for p in ldid xz dpkg; do brew list "$p" >/dev/null 2>&1 || brew install "$p"; done
-          command -v ldid; command -v xz; command -v dpkg-deb
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m)
+          case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" -h 2>&1 | head -2 || true
+          command -v xz; command -v dpkg-deb
 
       - name: 安装 roothide/theos
         run: |
