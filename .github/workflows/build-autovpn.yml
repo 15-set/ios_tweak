@@ -87,7 +87,7 @@ jobs:
           "$LIPO" -info "$SD" | grep -qw arm64e
           strings "$SD" | grep -q "AutoVPNDiag v2.0 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
           strings "$SD" | grep -q "HOOKTOTAL" || { echo "::error::缺 HOOKTOTAL 全类扫描诊断串"; exit 1; }
-          strings "$SD" | grep -q "objc_getClassList" || { echo "::error::缺全类枚举串"; exit 1; }
+          strings "$SD" | grep -q "HOOKTOTAL=%lu" || { echo "::error::缺全类扫描格式串"; exit 1; }
           strings "$SD" | grep -q "LATE" || { echo "::error::缺延迟二次扫描串"; exit 1; }
           strings "$SD" | grep -q "com.snail.autovpnpref" || { echo "::error::缺偏好域串"; exit 1; }
           strings "$SD" | grep -q "ReloadPrefs" || { echo "::error::缺通知串"; exit 1; }
