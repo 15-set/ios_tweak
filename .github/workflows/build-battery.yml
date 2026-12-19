@@ -135,8 +135,9 @@ jobs:
           strings "$SD" | grep -q "event=engine_start" || { echo "::error::缺串 event=engine_start"; exit 1; }
           strings "$SD" | grep -q "role=ENGINE" || { echo "::error::缺串 role=ENGINE"; exit 1; }
           strings "$SD" | grep -q "role=UI" || { echo "::error::缺串 role=UI"; exit 1; }
-          strings "$SD" | grep -q "CTOR BCTEmbedded v0.6.2" || { echo "::error::缺串 CTOR BCTEmbedded v0.6.2"; exit 1; }
-          strings "$SD" | grep -q "sbNotify" || { echo "::error::缺串 sbNotify"; exit 1; }
+          strings "$SD" | grep -q "CTOR BCTEmbedded v0.6.4" || { echo "::error::缺串 CTOR BCTEmbedded v0.6.4"; exit 1; }
+          strings "$SD" | grep -q "displayStatus" || { echo "::error::缺串 displayStatus"; exit 1; }
+          strings "$SD" | grep -q "hasBlankedScreen" || { echo "::error::缺串 hasBlankedScreen"; exit 1; }
           # .jbroot 加载路径由 roothide scheme + Makefile 保证；本地下载后用 Python 字节校验
           echo "校验通过"
 
@@ -151,7 +152,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add -A
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build BatteryCycleEmbeddedSettings dylib v0.6.2"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build BatteryCycleEmbeddedSettings dylib v0.6.4"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:battery-cycle-dylib-v1
           echo "dylib 已上传"
 
