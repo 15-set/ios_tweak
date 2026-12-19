@@ -120,7 +120,9 @@ jobs:
           strings "$SD" | grep -q "event=engine_start"
           strings "$SD" | grep -q "role=ENGINE"
           strings "$SD" | grep -q "role=UI"
-          strings "$SD" | grep -q "CTOR BCTEmbedded v29"
+          strings "$SD" | grep -q "CTOR BCTEmbedded v0.6.2"
+          strings "$SD" | grep -q "sbNotify"
+          strings "$SD" | grep -q "BCTDisplayStatusRaw"
           # 不得携带原版计时插件/面板/PreferenceLoader 入口
           if find "$RUNNER_TEMP/chk" \( -name "BatteryCycleTime.dylib" -o -name "*Settings.bundle" -o -path "*PreferenceLoader*" \) | grep -q .; then
             echo "FATAL: 不应包含独立的原版计时插件/面板/入口"; exit 1

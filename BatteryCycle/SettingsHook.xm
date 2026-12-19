@@ -1,5 +1,10 @@
 // BatteryCycleEmbeddedSettings.xm v29 — 自包含插件「手机亮屏」
 //
+// v0.6.2 修复：亮屏判定口径。真机8张系统截图实证旧版少算约1小时亮屏——旧版用
+//   IOKit displayStatus（物理blank信号），把"锁屏未真正熄灭/变暗"算成熄屏；而系统
+//   「设置-电池」用 SpringBoard 的 hasBlankedScreen/hasUnblankedScreen 事件统计屏幕打开。
+//   改为事件驱动判定（gSBBlankState），displayStatus 降级兜底并保留 ds/sb 诊断字段。
+//
 // v29（自包含）：把计时引擎并入本 dylib，不再依赖「电池周期」主插件。
 //   同一个 dylib 按进程分流：
 //     - SpringBoard：后台计时，写 state.plist（亮屏/熄屏/合计）
@@ -160,7 +165,33 @@ static float BCTFloatCall(id obj, SEL sel) {
 }
 
 static int gDisplayToken = 0;
+
+// v0.6.2：系统级屏幕亮灭状态，由 hasBlankedScreen / hasUnblankedScreen 通知事件维护。
+// 这正是 iOS「设置-电池」统计"屏幕打开/关闭"所用的信号，口径比 IOKit displayStatus 更宽：
+// displayStatus 把"锁屏未完全熄灭/变暗"判成熄屏，会少算约1小时（真机8张截图实证）。
+// -1=尚未收到任何通知（未知），0=已熄灭，1=已点亮。回调与 tick 均在 main queue，无竞态。
+static volatile int gSBBlankState = -1;
+
+// 读 IOKit displayStatus 原始值，仅用于诊断对比（不参与主判定）
+static int BCTDisplayStatusRaw(void) {
+    if (gDisplayToken == 0) {
+        notify_register_check("com.apple.iokit.hid.displayStatus", &gDisplayToken);
+    }
+    if (gDisplayToken != 0) {
+        uint64_t value = 0;
+        if (notify_get_state(gDisplayToken, &value) == NOTIFY_STATUS_OK) {
+            return value != 0 ? 1 : 0;
+        }
+    }
+    return -1;
+}
+
 static int BCTScreenIsOn(NSString **source) {
+    // 0) 优先用 SpringBoard blank/unblank 通知事件（贴近系统电池"屏幕打开"口径）
+    if (gSBBlankState >= 0) {
+        if (source) *source = @"sbNotify";
+        return gSBBlankState;
+    }
     Class blCls = NSClassFromString(@"SBBacklightController");
     if (blCls) {
         id ctl = BCTIdCall((id)blCls, @selector(sharedInstance));
@@ -180,15 +211,10 @@ static int BCTScreenIsOn(NSString **source) {
             return BCTBoolCall(lockstate, @selector(isLocked)) ? 0 : 1;
         }
     }
-    if (gDisplayToken == 0) {
-        notify_register_check("com.apple.iokit.hid.displayStatus", &gDisplayToken);
-    }
-    if (gDisplayToken != 0) {
-        uint64_t value = 0;
-        if (notify_get_state(gDisplayToken, &value) == NOTIFY_STATUS_OK) {
-            if (source) *source = @"displayStatus";
-            return value != 0 ? 1 : 0;
-        }
+    int ds = BCTDisplayStatusRaw();
+    if (ds >= 0) {
+        if (source) *source = @"displayStatus";
+        return ds;
     }
     if (source) *source = @"unknown";
     return -1;
@@ -430,8 +456,10 @@ static BOOL BCTIsNumber(id value) {
         _state[@"screenSource"] = source ?: @"unknown";
         if (screen >= 0 && screen != _screen) {
             [self accumulate:now];
-            BCTLog(@"event=screen screen=%d source=%@ on=%.0f off=%.0f", screen, source ?: @"unknown",
-                   [_state[@"screenOnSeconds"] doubleValue], [_state[@"screenOffSeconds"] doubleValue]);
+            BCTLog(@"event=screen screen=%d source=%@ on=%.0f off=%.0f ds=%d sb=%d",
+                   screen, source ?: @"unknown",
+                   [_state[@"screenOnSeconds"] doubleValue], [_state[@"screenOffSeconds"] doubleValue],
+                   BCTDisplayStatusRaw(), gSBBlankState);
             _screen = screen;
             _state[@"lastTick"] = @([now timeIntervalSince1970]);
             _state[@"lastTickScreenOn"] = @(screen == 1);
@@ -579,10 +607,12 @@ static BOOL BCTIsNumber(id value) {
     int token = 0;
     notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &token,
                              dispatch_get_main_queue(), ^(int t) {
+        gSBBlankState = 0;  // 屏幕熄灭
         __weak typeof(self) weakSelf = self; [weakSelf tick];
     });
     notify_register_dispatch("com.apple.springboard.hasUnblankedScreen", &token,
                              dispatch_get_main_queue(), ^(int t) {
+        gSBBlankState = 1;  // 屏幕点亮
         __weak typeof(self) weakSelf = self; [weakSelf tick];
     });
     notify_register_dispatch("com.apple.iokit.hid.displayStatus", &token,
@@ -962,11 +992,11 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
             %init(BCTPreferences);
-            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v29 loaded pid=%d bundle=%@ role=UI",
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.2 loaded pid=%d bundle=%@ role=UI",
                            getpid(), bid]);
         } else {
             // SpringBoard（及任何非 Preferences 注入目标）：只启动计时引擎
-            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v29 loaded pid=%d bundle=%@ role=ENGINE",
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.2 loaded pid=%d bundle=%@ role=ENGINE",
                            getpid(), bid]);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
