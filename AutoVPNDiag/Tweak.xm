@@ -1,13 +1,32 @@
 #import <Foundation/Foundation.h>
+#include <objc/runtime.h>
 #include <notify.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.8 — 修"拨任意开关 -> isEnabled 被 cfprefsd 用 default 覆盖回 1 -> 注销后自动开 VPN"。
+ * AutoVPNDiag v1.9 — 授权门控根因诊断 + 修正 v1.5 autovpn 误判 bug。
+ *
+ * 【为何推翻 v1.2~v1.8 全部落盘修复】
+ * -15.log 铁证：v1.8 落盘完全正确（BODYREAD en=0 全程稳定、9 开关值全对、cfprefsd 显式
+ * verify=0），但功能照样全无。证伪"偏好落盘是根因"。
+ * 真方向：这是付费插件 1.0.8k 破解版，本体只注入 SpringBoard、用 MSHookMessageEx 装功能 hook，
+ * 带反破解门控（dpkgInvalid/_availability_version_check/HAVOC_NOT_LICENSED）。授权/许可文件
+ * 路径全是死路径 /var/jb/var/mobile/.../AutoVPN.activation|AutoVPN.license，隐根下 /var/jb 为空，
+ * 授权过不了 -> 本体 ctor 不装 hook -> 所有按钮失效、VPN 交系统自连（关开关没用/注销又开/蓝点是系统图标）。
+ * 另：v1.5 的 AVPathIsAutovpn 大小写不敏感匹配 "autovpn"，把 AutoVPN.activation/license 误判成
+ * 偏好文件强改写成 plist，让授权拿到错误内容——v1.9 改为精确匹配 com.snail.autovpnpref。
+ *
+ * v1.9 修法（不动本体/设置页机器码）：
+ *   ① AVPathIsPrefPlist 精确识别偏好；② AVDeadToReal 把 SpringBoard 里授权/license 死路径重定向
+ *   到真实路径，让本体授权门控能读到文件；③ AUTHCHK 用 stat() 探授权文件死/真路径存在性；
+ *   ④ HOOKCHK 读目标方法 IMP 判断本体 hook 装没装（决定性定性）。
+ *
+ * 以下为 v1.8 及更早的既有逻辑（保留）：
  *
  * v1.7 遗留根因（由 -14.log 实证，时间线铁证）：
  *   23:57:59  MIGRATE isEnabled 1->0，BODYREAD en=0  （文件层已关，正确）
@@ -93,30 +112,51 @@ static BOOL AVIsSpringBoard(void) {
     return [AVBundle() isEqualToString:@"com.apple.springboard"];
 }
 
-static BOOL AVPathIsAutovpn(NSString *s) {
-    return ([s rangeOfString:@"autovpn" options:NSCaseInsensitiveSearch].location != NSNotFound);
+/* v1.9：偏好 plist 与授权/license 文件分开识别。
+ * 旧 AVPathIsAutovpn 用大小写不敏感 "autovpn"，会把 AutoVPN.activation / AutoVPN.license
+ * 误判成偏好文件、在 SpringBoard 强制改写成 kPrefPath，导致授权判定拿到错误内容。
+ * 现在只用精确的 com.snail.autovpnpref 识别偏好，其它 snail/AutoVPN 文件走死路径重定向。 */
+static BOOL AVPathIsPrefPlist(NSString *s) {
+    return ([s rangeOfString:@"com.snail.autovpnpref" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+/* 死路径 -> 真实路径：兼容 /var/jb/var/mobile 与 /var/jb/Library 等所有 /var/jb 前缀 */
+static NSString *AVDeadToReal(NSString *s) {
+    if ([s hasPrefix:kDeadPrefix])
+        return [kRealPrefix stringByAppendingString:[s substringFromIndex:kDeadPrefix.length]];
+    if ([s hasPrefix:@"/var/jb/"])
+        return [s substringFromIndex:[@"/var/jb" length]];
+    return nil;
 }
 
 /*
  * 返回需要使用的最终读取路径；返回 nil 表示不做任何改动（直接 %orig 原路径）。
- *  - SpringBoard + autovpn plist : 强制真实 kPrefPath（本体读取统一）
- *  - Preferences + 死路径前缀    : 死路径 -> 真实路径（保留 v1.4）
- *  - 其它                         : 不改
+ *  - SpringBoard 偏好 plist  : 强制真实 kPrefPath + 记 body read（本体读取统一）
+ *  - SpringBoard 授权/license: 死路径 -> 真实路径（v1.9 新，让本体授权门控能读到文件）
+ *  - Preferences 所有死路径  : 死路径 -> 真实路径（保留 v1.4）
  */
 static NSString *AVFinalReadPath(id path, BOOL *isBodyRead) {
     if (isBodyRead) *isBodyRead = NO;
     if (![path isKindOfClass:[NSString class]]) return nil;
     NSString *s = (NSString *)path;
     if (AVIsSpringBoard()) {
-        if (AVPathIsAutovpn(s)) {
+        if (AVPathIsPrefPlist(s)) {
             if (isBodyRead) *isBodyRead = YES;
             if (![s isEqualToString:kPrefPath]) return kPrefPath;
-            return nil; // 已是真实路径，原样读即可（仍记为 body read）
+            return nil;
         }
-        return nil; // SpringBoard 读非 autovpn 文件一律不碰
+        /* 授权/license/tweakhelper 死路径重定向（本体授权门控读这些） */
+        NSString *real = AVDeadToReal(s);
+        if (real && ([s rangeOfString:@"AutoVPN" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                     [s rangeOfString:@"snail" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            AVLog(@"AUTHCHK", [NSString stringWithFormat:@"readfix %@ -> %@", Brief(s), Brief(real)]);
+            return real;
+        }
+        return nil;
     }
-    if (AVIsPrefsProcess() && [s hasPrefix:kDeadPrefix]) {
-        return [kRealPrefix stringByAppendingString:[s substringFromIndex:kDeadPrefix.length]];
+    if (AVIsPrefsProcess()) {
+        NSString *real = AVDeadToReal(s);
+        if (real) return real;
     }
     return nil;
 }
@@ -291,6 +331,80 @@ static void AVResetCFPrefsV18(void) {
     [state writeToFile:statePath atomically:YES];
 }
 
+/* v1.9 决定性诊断：用 stat() 直接探测授权文件（绕开 Foundation hook，避免自我干扰）。
+ * 输出每个候选路径 exists，判断本体授权门控读死路径还是真实路径、文件到底在不在。 */
+static void AVAuthProbe(void) {
+    NSArray *cands = @[
+        @"/var/jb/var/mobile/Library/Caches/AutoVPN.activation",
+        @"/var/mobile/Library/Caches/AutoVPN.activation",
+        @"/var/jb/var/mobile/Library/Preferences/AutoVPN.license",
+        @"/var/mobile/Library/Preferences/AutoVPN.license",
+        @"/var/jb/var/mobile/Library/Preferences/com.snail.autovpn.license",
+        @"/var/mobile/Library/Preferences/com.snail.autovpn.license",
+        @"/var/mobile/Library/Caches/com.snail.tweakhelper.json",
+    ];
+    NSMutableArray *rep = [NSMutableArray array];
+    for (NSString *p in cands) {
+        struct stat st;
+        BOOL ex = (stat([p fileSystemRepresentation], &st) == 0);
+        [rep addObject:[NSString stringWithFormat:@"%@=%d", [p lastPathComponent], (int)ex]];
+    }
+    AVLog(@"AUTHCHK", [rep componentsJoinedByString:@" "]);
+}
+
+/* v1.9 决定性诊断：本体 hook 装没装。
+ * 取本体目标 selector 的 IMP，判断其地址是否落在 AutoVPN.dylib 的 __text(nsText..nsText+sz)。
+ * 若落在其内 -> hook 已装（问题在授权逻辑/运行条件内部）；否则 -> ctor 提前 return 没装 hook。 */
+static void AVHookProbe(void) {
+    uintptr_t textStart = 0, textEnd = 0;
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (!nm || !strstr(nm, "AutoVPN.dylib")) continue;
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!mh || mh->magic != MH_MAGIC_64) continue;
+        uintptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        uint8_t *p = (uint8_t *)(mh + 1);
+        for (uint32_t j = 0; j < mh->ncmds; j++) {
+            struct load_command *lc = (struct load_command *)p;
+            if (lc->cmd == LC_SEGMENT_64) {
+                struct segment_command_64 *sg = (struct segment_command_64 *)p;
+                if (strcmp(sg->segname, "__TEXT") == 0) {
+                    textStart = slide + sg->vmaddr;
+                    textEnd = textStart + sg->vmsize;
+                }
+            }
+            p += lc->cmdsize;
+        }
+        break;
+    }
+    /* 检查本体真实 hook 的目标方法：IMP 落在 body __text 内即证明 hook 已安装。
+     * 目标来自本体 __objc_methname：setIndicatorVisible / isUsingVPNConnection / vpnActiveForSpecifier。
+     * 用 method_getImplementation + class_getInstanceMethod 遍历候选类，避免写死混淆类名。 */
+    NSArray *selNames = @[@"setIndicatorVisible:allowStatusBarDelayForCameraApp:",
+                          @"_setIndicatorVisible:atLocation:", @"isIndicatorVisible",
+                          @"isUsingVPNConnection", @"vpnActiveForSpecifier:", @"setVPNActive:"];
+    NSArray *clsNames = @[@"UIApplication", @"UIStatusBarManager", @"SBApplication",
+                          @"NEVPNManager", @"NEVPNConnection", @"PSListController"];
+    NSMutableArray *hits = [NSMutableArray array];
+    for (NSString *cn in clsNames) {
+        Class c = NSClassFromString(cn);
+        if (!c) continue;
+        for (NSString *sn in selNames) {
+            Method mth = class_getInstanceMethod(c, NSSelectorFromString(sn));
+            if (!mth) continue;
+            IMP imp = method_getImplementation(mth);
+            uintptr_t a = (uintptr_t)imp;
+            BOOL hooked = (textStart && a >= textStart && a < textEnd);
+            [hits addObject:[NSString stringWithFormat:@"%@ %@=%@(%#lx)",
+                             cn, sn, hooked ? @"HOOKED" : @"orig", (unsigned long)a]];
+        }
+    }
+    AVLog(@"HOOKCHK", [NSString stringWithFormat:@"text=[%#lx-%#lx] %@",
+                        (unsigned long)textStart, (unsigned long)textEnd,
+                        hits.count ? [hits componentsJoinedByString:@"; "] : @"no-methods-found")];
+}
+
 /* 只读快照：CFPreferences 值 + plist 磁盘内容 + 本体是否加载 */
 static void AVDumpPrefs(NSString *when) {
     static NSArray *keys = nil;
@@ -415,7 +529,11 @@ static void AVDumpPrefs(NSString *when) {
 %ctor {
     avdiag_init();
     NSString *bundle = AVBundle();
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.8 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.9 loaded pid=%d bundle=%@", getpid(), bundle]);
+
+    /* v1.9 决定性诊断：授权文件存在性 + 本体 hook 是否安装。只探测，不写任何东西。 */
+    AVAuthProbe();
+    if (AVIsSpringBoard()) AVHookProbe();
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
