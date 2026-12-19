@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #include <notify.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <dlfcn.h>
 
 /*
  * AutoVPNDiag — 自包含只读诊断 tweak
@@ -40,6 +42,55 @@ static void AVLog(NSString *tag, NSString *msg) {
     if (f) { fputs([line UTF8String], f); fclose(f); }
 }
 
+/*
+ * 预加载 AltList.framework：AutoVPNPref 依赖 @rpath/AltList.framework/AltList，
+ * 但它没有 LC_RPATH，隐根下 dyld 只找 /var/jb/... 找不到。
+ * 解法：在 Preferences 进程里提前 dlopen AppList 的 AltList（从所有候选路径枚举），
+ * 一旦 AltList 已在内存且已注册，AutoVPNPref 加载时 dyld 直接复用，不再搜路径。
+ * 不改 AutoVPNPref 二进制/签名，零风险。
+ */
+static void AVPreloadAltList(void) {
+    NSMutableArray *cands = [NSMutableArray array];
+    // 1) rootless 兼容层标准路径
+    [cands addObject:@"/var/jb/Library/Frameworks/AltList.framework/AltList"];
+    [cands addObject:@"/var/jb/usr/lib/AltList.framework/AltList"];
+    // 2) 枚举 jbroot 随机路径（RootHide 隐根）
+    NSArray *bases = @[@"/var/containers/Bundle/Application",
+                       @"/var/containers/Data/SystemGroup",
+                       @"/var/containers/Data/Application"];
+    for (NSString *base in bases) {
+        DIR *d = opendir([base fileSystemRepresentation]);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            NSString *nm = [NSString stringWithUTF8String:e->d_name];
+            if ([nm rangeOfString:@"jbroot"].location == NSNotFound) continue;
+            NSString *root = [base stringByAppendingPathComponent:nm];
+            [cands addObject:[root stringByAppendingPathComponent:@"Library/Frameworks/AltList.framework/AltList"]];
+            [cands addObject:[root stringByAppendingPathComponent:@"usr/lib/AltList.framework/AltList"]];
+        }
+        closedir(d);
+    }
+    BOOL ok = NO;
+    for (NSString *p in cands) {
+        struct stat st;
+        BOOL exists = (stat([p fileSystemRepresentation], &st) == 0);
+        AVLog(@"ALTLIST", [NSString stringWithFormat:@"cand %@ exists=%d", p, exists]);
+        if (!exists) continue;
+        void *h = dlopen([p fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+        if (h) {
+            AVLog(@"ALTLIST", [NSString stringWithFormat:@"DLOADED %@", p]);
+            ok = YES;
+            break;
+        } else {
+            const char *err = dlerror();
+            AVLog(@"ALTLIST", [NSString stringWithFormat:@"FAIL %@ err=%s",
+                               p, err ? err : "?"]);
+        }
+    }
+    AVLog(@"ALTLIST", [NSString stringWithFormat:@"preload result=%d", ok]);
+}
+
 static BOOL IsTargetKey(id key) {
     if (![key isKindOfClass:[NSString class]]) return NO;
     if ([key hasPrefix:@"needVPNApp"] || [key hasPrefix:@"noNeedVPNApp"]) return YES;
@@ -63,7 +114,12 @@ static NSString *Brief(id obj) {
 %ctor {
     avdiag_init();
     NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.0 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.1 loaded pid=%d bundle=%@", getpid(), bundle]);
+
+    // 只在 Preferences 进程预加载 AltList（设置页宿主）
+    if ([bundle isEqualToString:@"com.apple.Preferences"]) {
+        AVPreloadAltList();
+    }
 
     // 偏好 plist 快照：真实路径 vs rootless 路径存在性（只读 stat）
     NSArray *cands = @[
