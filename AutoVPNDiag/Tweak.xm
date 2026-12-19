@@ -9,7 +9,21 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.9 — 授权门控根因诊断 + 修正 v1.5 autovpn 误判 bug。
+ * AutoVPNDiag v2.0 — 决定性 hook 诊断：全类扫 IMP 是否落进本体 __text。
+ *
+ * 【v2.0 为何推翻 v1.9 的 HOOKCHK】
+ * v1.9 用 class_getInstanceMethod 查 UIApplication/UIStatusBarManager 等公开类 + 写死 selector，
+ * 但本体是重度混淆破解版：类名随机化(rjccxwtxcgfdmhc...)、系统类引用走 objc_stubs 符号序号，
+ * 目标 selector 挂在这些混淆/私有类上，公开类根本查不到 -> "no-methods-found" 是假阴性，不能定性。
+ * v2.0 改法（决定性、不依赖任何类名猜测）：
+ *   ① objc_getClassList 枚举 SpringBoard 全部已注册类（含本体混淆类）；
+ *   ② 对每个类遍历 class_copyMethodList 的全部方法，取 IMP；
+ *   ③ 统计 IMP 落进 AutoVPN.dylib __text 段的方法总数 = 本体 hook 安装数的直接证据；
+ *   ④ 同时列出命中目标 selector（isUsingVPNConnection/setVPNActive:/vpnActiveForSpecifier:/
+ *      setIndicatorVisible:... 等本体 __objc_methname 实证存在的）的具体 类+方法+IMP。
+ * 判定：HOOKTOTAL=0 -> 本体 ctor 没装 hook（门控/加载问题）；>0 -> hook 已装（问题在运行条件内部）。
+ * 本版纯诊断：不改偏好、不改门控、不动任何二进制。AUTHCHK 路径保留但已知探错层级，仅作历史参考。
+ *
  *
  * 【为何推翻 v1.2~v1.8 全部落盘修复】
  * -15.log 铁证：v1.8 落盘完全正确（BODYREAD en=0 全程稳定、9 开关值全对、cfprefsd 显式
@@ -352,10 +366,11 @@ static void AVAuthProbe(void) {
     AVLog(@"AUTHCHK", [rep componentsJoinedByString:@" "]);
 }
 
-/* v1.9 决定性诊断：本体 hook 装没装。
- * 取本体目标 selector 的 IMP，判断其地址是否落在 AutoVPN.dylib 的 __text(nsText..nsText+sz)。
- * 若落在其内 -> hook 已装（问题在授权逻辑/运行条件内部）；否则 -> ctor 提前 return 没装 hook。 */
-static void AVHookProbe(void) {
+/* v2.0 决定性诊断：全类扫 IMP，判断本体 hook 到底装没装。
+ * 不写死任何类名——枚举 SpringBoard 全部已注册类 + 遍历全部方法，
+ * 凡 IMP 落在 AutoVPN.dylib __text 段内即为本体装的一条 hook。 */
+static void AVHookProbe(NSString *phase) {
+    /* 1) 定位本体 __TEXT 段的运行时地址范围（slide + vmaddr .. +vmsize） */
     uintptr_t textStart = 0, textEnd = 0;
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
@@ -378,31 +393,62 @@ static void AVHookProbe(void) {
         }
         break;
     }
-    /* 检查本体真实 hook 的目标方法：IMP 落在 body __text 内即证明 hook 已安装。
-     * 目标来自本体 __objc_methname：setIndicatorVisible / isUsingVPNConnection / vpnActiveForSpecifier。
-     * 用 method_getImplementation + class_getInstanceMethod 遍历候选类，避免写死混淆类名。 */
-    NSArray *selNames = @[@"setIndicatorVisible:allowStatusBarDelayForCameraApp:",
-                          @"_setIndicatorVisible:atLocation:", @"isIndicatorVisible",
-                          @"isUsingVPNConnection", @"vpnActiveForSpecifier:", @"setVPNActive:"];
-    NSArray *clsNames = @[@"UIApplication", @"UIStatusBarManager", @"SBApplication",
-                          @"NEVPNManager", @"NEVPNConnection", @"PSListController"];
-    NSMutableArray *hits = [NSMutableArray array];
-    for (NSString *cn in clsNames) {
-        Class c = NSClassFromString(cn);
-        if (!c) continue;
-        for (NSString *sn in selNames) {
-            Method mth = class_getInstanceMethod(c, NSSelectorFromString(sn));
-            if (!mth) continue;
-            IMP imp = method_getImplementation(mth);
-            uintptr_t a = (uintptr_t)imp;
-            BOOL hooked = (textStart && a >= textStart && a < textEnd);
-            [hits addObject:[NSString stringWithFormat:@"%@ %@=%@(%#lx)",
-                             cn, sn, hooked ? @"HOOKED" : @"orig", (unsigned long)a]];
-        }
+    if (!textStart) {
+        AVLog(@"HOOKCHK", [NSString stringWithFormat:@"%@ text=0 body-not-loaded, skip", phase]);
+        return;
     }
-    NSString *hitsStr = hits.count ? [hits componentsJoinedByString:@"; "] : @"no-methods-found";
-    AVLog(@"HOOKCHK", [NSString stringWithFormat:@"text=%#lx-%#lx %@",
-                        (unsigned long)textStart, (unsigned long)textEnd, hitsStr]);
+
+    /* 2) 本体 __objc_methname 实证存在的目标 selector（VPN/indicator 功能） */
+    NSSet *targetSel = [NSSet setWithObjects:
+        @"isUsingVPNConnection", @"setVPNActive:", @"vpnActiveForSpecifier:",
+        @"setIndicatorVisible:", @"setIndicatorVisible:allowStatusBarDelayForCameraApp:",
+        @"_setIndicatorVisible:atLocation:", @"isIndicatorVisible", @"setIndicatorColor:",
+        @"indicatorView", @"updateStatusBarItem:", nil];
+
+    /* 3) 枚举全部已注册类，遍历全部实例方法，扫 IMP 是否落进本体 __text */
+    unsigned int clsCount = objc_getClassList(NULL, 0);
+    Class *clsBuf = (Class *)calloc(clsCount ? clsCount : 1, sizeof(Class));
+    objc_getClassList(clsBuf, clsCount);
+
+    NSUInteger totalHooks = 0;          // 落进 __text 的方法总数（本体 hook 安装数）
+    NSUInteger scannedMethods = 0;      // 扫过的方法总数（证明扫描真实发生）
+    NSMutableArray *hits = [NSMutableArray array];   // 命中目标 selector 的明细（上限 12）
+    NSUInteger hitDetail = 0;
+
+    for (unsigned int ci = 0; ci < clsCount; ci++) {
+        Class c = clsBuf[ci];
+        if (!c) continue;
+        const char *cname = class_getName(c);
+        unsigned int mCount = 0;
+        Method *mlist = class_copyMethodList(c, &mCount);
+        if (!mlist) continue;
+        for (unsigned int mi = 0; mi < mCount; mi++) {
+            Method m = mlist[mi];
+            IMP imp = method_getImplementation(m);
+            uintptr_t a = (uintptr_t)imp;
+            scannedMethods++;
+            if (a >= textStart && a < textEnd) {
+                totalHooks++;
+                SEL sel = method_getName(m);
+                const char *sname = sel ? sel_getName(sel) : "?";
+                NSString *sn = sname ? [NSString stringWithUTF8String:sname] : @"?";
+                if ([targetSel containsObject:sn] && hitDetail < 12) {
+                    [hits addObject:[NSString stringWithFormat:@"%s %@=%#lx",
+                                     cname ? cname : "?", sn, (unsigned long)a]];
+                    hitDetail++;
+                }
+            }
+        }
+        free(mlist);
+    }
+    free(clsBuf);
+
+    /* 4) 输出决定性判定：HOOKTOTAL=0 -> 本体没装 hook；>0 -> 已装 */
+    NSString *detail = hits.count ? [hits componentsJoinedByString:@"; "] : @"no-target-sel-hit";
+    AVLog(@"HOOKCHK", [NSString stringWithFormat:
+        @"%@ text=%#lx-%#lx classes=%u methods=%lu HOOKTOTAL=%lu detail=%@",
+        phase, (unsigned long)textStart, (unsigned long)textEnd, clsCount,
+        (unsigned long)scannedMethods, (unsigned long)totalHooks, detail]);
 }
 
 /* 只读快照：CFPreferences 值 + plist 磁盘内容 + 本体是否加载 */
@@ -541,11 +587,19 @@ static void AVDumpPrefs(NSString *when) {
 %ctor {
     avdiag_init();
     NSString *bundle = AVBundle();
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.9 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v2.0 loaded pid=%d bundle=%@", getpid(), bundle]);
 
-    /* v1.9 决定性诊断：授权文件存在性 + 本体 hook 是否安装。只探测，不写任何东西。 */
+    /* v2.0 决定性诊断：授权文件存在性 + 本体 hook 是否安装。只探测，不写任何东西。
+     * ctor 时机很早，我的 dylib 可能先于本体加载 -> EARLY 快照可能是 0（假阴性）；
+     * 延后 3s 再扫一次 LATE，对比 EARLY/LATE 区分"真没装"与"本体 ctor 延迟装"。 */
     AVAuthProbe();
-    if (AVIsSpringBoard()) AVHookProbe();
+    if (AVIsSpringBoard()) {
+        AVHookProbe(@"EARLY");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                AVHookProbe(@"LATE");
+            });
+    }
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
