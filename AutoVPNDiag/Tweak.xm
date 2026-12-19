@@ -7,22 +7,24 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.2 — 只读、无侵入诊断。
- * v1.1 教训：hook 了 PSListController/NSUserDefaults/NSNotificationCenter，
- *   其中 setPreferenceValue:specifier: 用 performSelector:@selector(identifier)
- *   （PSSpecifier 无此方法）抛异常被 @catch 吞，arm64 异常展开可能破坏 %orig
- *   参数 → 怀疑干扰了偏好写入。v1.2 移除所有 hook，绝不影响设置页任何行为。
+ * AutoVPNDiag v1.3 — 写入链定位 + 幂等补写。
+ * v1.1 教训：hook setPreferenceValue:specifier: 里用 performSelector:@selector(identifier)
+ *   （PSSpecifier 无此方法）抛异常被 @catch 吞，arm64 异常展开破坏 %orig 参数。
+ * v1.3 规避：取 key 用 respondsToSelector + name（PSSpecifier 标准方法），绝不 @try/@catch，
+ *   绝不改 %orig 参数；%orig 原样先调用，再幂等补写到目标域。
  *
- * v1.2 只做只读观察：
- *   - CFPreferencesCopyAppValue 读 target key 真实值（覆盖 CFPreferences 层）
- *   - plist 文件内容快照（dictionaryWithContentsOfFile，直接读磁盘）
- *   - 本体 AutoVPN.dylib 是否已加载进 Preferences/SpringBoard 进程（dyld image）
- *   - AltList 候选路径 stat + dlopen（沿用 v1.1，设置页加载必需）
+ * v1.3 记录：
+ *   - SETHIT  : 拨开关时 setPreferenceValue:specifier: 的 key/value/类
+ *   - READHIT : 读开关时 readPreferenceValue: 的 key/value
+ *   - SETFIX  : 补写到 com.snail.autovpnpref 域后的同步结果与回读
+ *   - CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用 v1.2 只读快照
  */
 static NSString *const kDiagLog   = @"/var/mobile/Library/Preferences/com.king.autovpndiag.log";
 static NSString *const kNotifyName = @"com.snail.autovpnpref/ReloadPrefs";
 static NSString *const kDomain    = @"com.snail.autovpnpref";
 static NSString *const kPrefPath  = @"/var/mobile/Library/Preferences/com.snail.autovpnpref.plist";
+
+@class PSListController;
 
 static NSDateFormatter *sFmt = nil;
 static NSMutableDictionary *sLast = nil;
@@ -70,7 +72,20 @@ static BOOL IsTargetKey(id key) {
     return [keys containsObject:key];
 }
 
-/* 预加载 AltList.framework（设置页宿主，沿用 v1.1，纯 dlopen 不改二进制） */
+/* 安全取 PSSpecifier 的 key：用 name（PSSpecifier 标准方法），先 respondsToSelector 检查，
+ * 绝不用 v1.1 的 identifier（不存在→异常展开）。参数用 id，编译器动态派发。 */
+static NSString *AVSpecKey(id spec) {
+    if (!spec || ![spec respondsToSelector:@selector(name)]) return nil;
+    NSString *k = [spec name];
+    return [k isKindOfClass:[NSString class]] ? k : nil;
+}
+
+static BOOL AVIsPrefsProcess(void) {
+    NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
+    return [bundle isEqualToString:@"com.apple.Preferences"];
+}
+
+/* 预加载 AltList.framework（设置页宿主，沿用 v1.1/v1.2，纯 dlopen 不改二进制） */
 static void AVPreloadAltList(void) {
     NSMutableArray *cands = [NSMutableArray array];
     [cands addObject:@"/var/jb/Library/Frameworks/AltList.framework/AltList"];
@@ -120,17 +135,14 @@ static void AVDumpPrefs(NSString *when) {
                  @"isTrunoffVPNOnSpringBoard", @"isTurnHoldWhenPlaying",
                  @"isTurnoffVPNWhenLocked", @"isTurnoffVPNWhenDeleted"];
     });
-    // 1) CFPreferences 域真实值（系统设置页写入层）
     for (NSString *k in keys) {
         id v = CFBridgingRelease(CFPreferencesCopyAppValue(
             (__bridge CFStringRef)k, (__bridge CFStringRef)kDomain));
         if (IsTargetKey(k))
             AVLog(@"CFPREF", [NSString stringWithFormat:@"%@ %@=%@", when, k, Brief(v)]);
     }
-    // 2) plist 磁盘快照（落盘结果）
     NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
     AVLog(@"PLIST", [NSString stringWithFormat:@"%@ %@", when, Brief(disk)]);
-    // 3) 本体是否加载
     BOOL bodyLoaded = NO;
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
@@ -141,23 +153,52 @@ static void AVDumpPrefs(NSString *when) {
                      when, bodyLoaded, n]);
 }
 
+/* v1.3 核心：观察设置页偏好写入。%orig 原样先调用（绝不改参数），
+ * 再对目标 key 幂等补写到 com.snail.autovpnpref 域——保证本体/诊断读取口径一致。 */
+%hook PSListController
+- (void)setPreferenceValue:(id)value specifier:(id)spec {
+    // 先原样执行系统写入（保留原行为，不改参数）
+    %orig;
+    if (!AVIsPrefsProcess()) return;
+    NSString *key = AVSpecKey(spec);
+    AVLog(@"SETHIT", [NSString stringWithFormat:@"key=%@ value=%@ cls=%@",
+                      Brief(key), Brief(value), spec ? NSStringFromClass([spec class]) : @"(nil)"]);
+    if (!IsTargetKey(key)) return;
+    // 幂等补写到目标域（本体与诊断都读这个域）
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
+                             (__bridge CFStringRef)kDomain);
+    Boolean ok = CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
+    id verify = CFBridgingRelease(CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
+    AVLog(@"SETFIX", [NSString stringWithFormat:@"%@=%@ sync=%d verify=%@",
+                      key, Brief(value), ok, Brief(verify)]);
+}
+
+- (id)readPreferenceValue:(id)spec {
+    id r = %orig;
+    if (AVIsPrefsProcess()) {
+        NSString *key = AVSpecKey(spec);
+        if (IsTargetKey(key))
+            AVLog(@"READHIT", [NSString stringWithFormat:@"key=%@ value=%@", Brief(key), Brief(r)]);
+    }
+    return r;
+}
+%end
+
 %ctor {
     avdiag_init();
     NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.2 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.3 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
 
-    // 启动快照（Preferences 与 SpringBoard 都打）
     AVDumpPrefs(@"CTOR");
 
-    // Darwin 通知：用户拨开关后 PSSwitchCell 会 PostNotification
     static int token = 0;
     notify_register_dispatch([kNotifyName UTF8String], &token,
         dispatch_get_main_queue(), ^(int t) {
             AVLog(@"NOTIFY", @"darwin ReloadPrefs");
-            // 延迟 0.3s 再读，等 cfprefsd 落盘
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                 dispatch_get_main_queue(), ^{
                     AVDumpPrefs(@"AFTER_TOGGLE");
