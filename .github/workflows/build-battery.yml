@@ -103,10 +103,20 @@ jobs:
             grep -E "error:|fatal error|Undefined symbol|ld: |cannot find" "$RUNNER_TEMP/build.log" | tail -60 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
             exit 1
           fi
-          TW=$(find .theos -type f -name 'BatteryCycleEmbeddedSettings.dylib' | grep -v dSYM | grep -v DWARF | head -1)
-          test -n "$TW" || { echo "::error::缺 BatteryCycleEmbeddedSettings.dylib"; exit 1; }
+          LIPO=$(xcrun -f lipo)
+          TW=""
+          for c in .theos/obj/debug/BatteryCycleEmbeddedSettings.dylib .theos/obj/release/BatteryCycleEmbeddedSettings.dylib; do
+            if [ -f "$c" ] && "$LIPO" -info "$c" 2>/dev/null | grep -q "arm64e"; then TW="$c"; break; fi
+          done
+          if [ -z "$TW" ]; then
+            TW=$(find .theos -type f -name 'BatteryCycleEmbeddedSettings.dylib' | grep -vE 'dSYM|DWARF|/arm64/|/arm64e/' | while read f; do
+              "$LIPO" -info "$f" 2>/dev/null | grep -q "arm64e" && echo "$f"
+            done | head -1)
+          fi
+          test -n "$TW" || { echo "::error::缺 fat BatteryCycleEmbeddedSettings.dylib"; exit 1; }
           cp "$TW" "$RUNNER_TEMP/BatteryCycleEmbeddedSettings.dylib"
           echo "dylib: $TW"
+          "$LIPO" -info "$TW"
 
       - name: 校验（单 dylib 双切片 / 双进程 filter / 自包含引擎 / 无原版文件）
         run: |
