@@ -28,42 +28,86 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/ldid" -v 2>&1 | head -2 || true
 
-      - name: 签名 patch 后的设置页二进制（codesign ad-hoc，dyld 标准认可格式）
+      - name: 校验 patch 结构（cmdsize 8 对齐是关键）
+        working-directory: pref
+        run: |
+          set -e
+          python3 - <<'PY'
+          import struct
+          d = open('AutoVPNPref.patched', 'rb').read()
+          assert d[:4] == b'\xca\xfe\xba\xbe', 'not fat'
+          nfat = struct.unpack_from('>I', d, 4)[0]
+          for i in range(nfat):
+              off = struct.unpack_from('>I', d, 8+i*20+8)[0]
+              assert d[off:off+4] == b'\xcf\xfa\xed\xfe', 'not LE64'
+              ncmds = struct.unpack_from('<I', d, off+16)[0]
+              sizeofcmds = struct.unpack_from('<I', d, off+20)[0]
+              p = off+32; end = off+32+sizeofcmds
+              weak = rpath = False
+              for _ in range(ncmds):
+                  cmd, cs = struct.unpack_from('<II', d, p)
+                  assert cs >= 8 and cs % 8 == 0, f'cmdsize NOT 8-aligned: {cs}'
+                  assert p+cs <= end, 'cmd overrun'
+                  if cmd in (0xc, 0x18, 0x1c):
+                      o = struct.unpack_from('<I', d, p+8)[0]
+                      s = bytes(d[p+o:p+cs]).split(b'\0')[0].decode(errors='ignore')
+                      if cmd == 0x18 and s == '@rpath/AltList.framework/AltList': weak = True
+                      if cmd == 0x1c and s == '@loader_path/../../Frameworks': rpath = True
+                  p += cs
+              assert p == end, 'walk end mismatch'
+              assert weak and rpath, 'weak/rpath missing'
+              print(f'slice{i}: ncmds={ncmds} sizeofcmds={sizeofcmds} 8-aligned OK, weak+rpath OK')
+          print('PATCH STRUCT VALID')
+          PY
+
+      - name: 用 ldid -S 重签（越狱标准伪签名，设备 dyld 认可）
+        working-directory: pref
+        env:
+          PATH: ${{ env.PATH }}
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          cp AutoVPNPref.patched AutoVPNPref.signed
+          echo "=== 签名前 ==="
+          ldid -e AutoVPNPref.signed 2>&1 | head -20 || true
+          # ldid -S 用空 entitlements 生成 pseudo-signature；procursus 版支持 arm64e fat
+          ldid -S AutoVPNPref.signed
+          echo "=== 签名后 ==="
+          ldid -e AutoVPNPref.signed 2>&1 | head -20 || true
+
+      - name: 签名后 load command 仍完整 + fat 双架构
         working-directory: pref
         run: |
           set -e
           export PATH="$HOME/.local/bin:$PATH"
-          echo "=== 原始二进制签名诊断 ==="
-          codesign --verify --verbose=4 AutoVPNPref.orig 2>&1 || true
-          codesign -dv --verbose=4 AutoVPNPref.orig 2>&1 | head -20 || true
-          echo "=== patch 后签名诊断（应为 invalid） ==="
-          codesign --verify --verbose=4 AutoVPNPref.patched 2>&1 || true
-          cp AutoVPNPref.patched AutoVPNPref.signed
-          # 剥掉残留的失效签名 blob 后再 codesign，避免旧 blob 干扰
-          codesign --remove-signature AutoVPNPref.signed 2>/dev/null || true
-          # codesign ad-hoc（-s -）生成 Apple 标准 CodeDirectory/CMS，dyld 必认；
-          # procursus ldid -S 的精简签名在本机 dyld 下报 code signature invalid。
-          codesign --force --sign - AutoVPNPref.signed
-          echo "=== codesign 校验 ==="
-          codesign --verify --verbose=4 AutoVPNPref.signed
-          echo "=== 签名信息 ==="
-          codesign -dv --verbose=4 AutoVPNPref.signed 2>&1 | head -30
-          echo "=== lipo ==="
-          xcrun lipo -info AutoVPNPref.signed
-          echo "=== 用 ldid 也能读出（完整性旁证） ==="
-          ldid -e AutoVPNPref.signed 2>/dev/null || true
-
-      - name: 校验 load command 仍在
-        working-directory: pref
-        run: |
-          set -e
-          # 签名不应破坏 rpath / weak 依赖：用 otool 确认
-          for arch in arm64 arm64e; do
-            echo "== $arch rpath =="
-            otool -arch "$arch" -l AutoVPNPref.signed | grep -A2 LC_RPATH | grep path || true
-            echo "== $arch AltList (weak) =="
-            otool -arch "$arch" -l AutoVPNPref.signed | grep -i AltList || true
-          done
+          python3 - <<'PY'
+          import struct
+          d = open('AutoVPNPref.signed', 'rb').read()
+          assert d[:4] == b'\xca\xfe\xba\xbe', 'not fat'
+          nfat = struct.unpack_from('>I', d, 4)[0]
+          assert nfat == 2, f'nfat={nfat}'
+          for i in range(nfat):
+              ct, cst, off, size, align = struct.unpack_from('>iiIII', d, 8+i*20)
+              assert d[off:off+4] == b'\xcf\xfa\xed\xfe'
+              ncmds = struct.unpack_from('<I', d, off+16)[0]
+              sizeofcmds = struct.unpack_from('<I', d, off+20)[0]
+              p = off+32; end = off+32+sizeofcmds
+              weak = rpath = codesig = False
+              for _ in range(ncmds):
+                  cmd, cs = struct.unpack_from('<II', d, p)
+                  assert cs % 8 == 0, f'cmdsize NOT 8-aligned after sign: {cs}'
+                  if cmd == 0x1d: codesig = True
+                  if cmd in (0x18, 0x1c):
+                      o = struct.unpack_from('<I', d, p+8)[0]
+                      s = bytes(d[p+o:p+cs]).split(b'\0')[0].decode(errors='ignore')
+                      if cmd == 0x18 and 'AltList' in s: weak = True
+                      if cmd == 0x1c: rpath = True
+                  p += cs
+              assert p == end
+              assert weak and rpath and codesig, f'LC lost after sign: weak={weak} rpath={rpath} sig={codesig}'
+              print(f'slice{i} cst={cst:#x}: weak+rpath+codesig all OK')
+          print('SIGNED BINARY STRUCT VALID')
+          PY
 
       - name: 上传签名产物
         env:
@@ -75,7 +119,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add -A
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "signed AutoVPNPref"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "signed AutoVPNPref via ldid -S (cmdsize 8-aligned)"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-autovpn-pref
           echo "签名产物已上传"
 
