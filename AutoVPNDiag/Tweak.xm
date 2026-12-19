@@ -7,17 +7,27 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.7 — 撤回 v1.6 的 isEnabled=1 强补（"装上自动开 VPN"的倒退）。
+ * AutoVPNDiag v1.8 — 修"拨任意开关 -> isEnabled 被 cfprefsd 用 default 覆盖回 1 -> 注销后自动开 VPN"。
  *
- * v1.6 倒退（由 -13.log 实证）：
- *   DEFILL ... isEnabled / PLIST isEnabled = 1 / BODYREAD en=1
- *   v1.6 把 Root.plist 里 default=true 的 isEnabled 补成 1，等于替用户打开了总开关，
- *   本体随即自动连 VPN -> 状态栏蓝点出现，且 isTrunonVPNAfterSpring=0 也压不住。
- *   之前 v1.2~v1.5 所有版本 isEnabled 恒为 (nil)，功能实际是关闭的。
- *   v1.7 修法：功能总开关默认 0（关），由用户主动拨开；一次性迁移把 v1.6 落盘的 isEnabled=1
- *   重置为 0（用 __av_v17_migrated 标记，只做一次，不覆盖用户此后显式拨开的值）。
+ * v1.7 遗留根因（由 -14.log 实证，时间线铁证）：
+ *   23:57:59  MIGRATE isEnabled 1->0，BODYREAD en=0  （文件层已关，正确）
+ *   23:58:26  用户拨任意开关 -> NOTIFY ReloadPrefs
+ *   23:58:27  BODYREAD en=1 / PLIST isEnabled=1       （被覆盖回 1）
+ *   23:59:24  注销重启 -> en=1 -> 自动连 VPN
+ *   全程 CFPREF isEnabled=(nil)：cfprefsd 内存里 isEnabled 从无显式值，界面走 Root.plist
+ *   旧 default=true。用户拨任意开关触发 synchronize 时，cfprefsd 用它内存视图（含 default
+ *   的 isEnabled=1）整份写回文件，盖掉 v1.7 写进文件的 0。前 6 版只在"文件层"补值，
+ *   没同步 cfprefsd 内存视图，所以永远被覆盖 -> "每个按钮都不管用"。
+ *
+ * v1.8 修法（对症 cfprefsd 这一层，不动任何本体/设置页机器码）：
+ *   AVResetCFPrefsV18：首次运行时用 CFPreferencesSetAppValue + Synchronize 把 isEnabled
+ *   显式写进 cfprefsd（值取磁盘真相，即迁移后的 0），让界面和文件用同一个显式值，
+ *   default=true 再也覆盖不了。用独立 com.king.avpnstate.plist 的 __av_v18 标记防重复。
+ *   此后用户主动拨 ENABLE：cfprefsd 里 isEnabled 变显式 1 -> 写回 1 -> 本体读到 1 ->
+ *   VPN 按开关开启（按钮真正生效）；拨回 0 则保持 0，注销也不再自己开。
  *
  * 保留的既有修复：
+ *   v1.7 AVMigrateV17 文件层一次性迁移 + AVEnsureDefaultsOnDisk
  *   v1.5 本体进程(SpringBoard)读取统一到真实 plist（BODYREAD）
  *   v1.4 设置页死路径 /var/jb/var/mobile -> /var/mobile 重定向（PATHFIX）
  *   v1.6 Root.plist 去掉 isEnabledIndicator 的 dynamicSpecCount，开关常驻显示
@@ -26,6 +36,7 @@
  *   AVLog 用 fopen 直写，不触发任何被 hook 的 Foundation 文件方法（无重入死锁）。
  *
  * 诊断串：
+ *   CFRESET  : v1.8 把 isEnabled 显式写进 cfprefsd（含同步后回读值，验证生效）
  *   MIGRATE  : v1.7 一次性把 isEnabled 从 v1.6 的 1 重置为 0
  *   BODYREAD : SpringBoard 进程 autovpn plist 读取（路径 -> en/ind/hide）
  *   PATHFIX  : 死路径 -> 真实路径的重定向动作
@@ -222,6 +233,64 @@ static void AVEnsureDefaultsOnDisk(void) {
     }
 }
 
+/* v1.8 根因修复：把 isEnabled 显式写进 cfprefsd 内存视图。
+ * -14.log 铁证：全程 CFPREF isEnabled=(nil)，cfprefsd 无显式值 -> 走 Root.plist 旧 default=true，
+ * 用户拨任意开关触发 synchronize 时把 isEnabled=1 整份覆盖回文件 -> 注销后自动连 VPN。
+ * 修法：首次运行时用 CFPreferencesSetAppValue + Synchronize 把磁盘真相（迁移后的 0）显式
+ * 写进 cfprefsd，界面/文件从此共用同一个显式值，default 再也盖不回来。
+ * 用独立标记文件 com.king.avpnstate.plist 防重复，绝不写 com.snail.autovpnpref 域的其它 key。 */
+static void AVResetCFPrefsV18(void) {
+    NSString *statePath = @"/var/mobile/Library/Preferences/com.king.avpnstate.plist";
+    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithContentsOfFile:statePath];
+    if (!state) state = [NSMutableDictionary dictionary];
+    if ([state objectForKey:@"__av_v18"]) return; // 已做过一次，绝不覆盖用户此后显式拨值
+
+    CFStringRef dom = (__bridge CFStringRef)kDomain;
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
+    NSMutableDictionary *m = disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+
+    // 关键判别：-14.log 铁证全程 CFPREF isEnabled=(nil)，即用户从未显式拨过 ENABLE。
+    // 若 cfprefsd 有显式值 -> 尊重用户；若为 nil -> 当前磁盘的 1 是 default 污染的，钉死为 0。
+    id cfEnable = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("isEnabled"), dom));
+    BOOL enable = (cfEnable != nil) ? [cfEnable boolValue] : NO;
+    [m setObject:[NSNumber numberWithBool:enable] forKey:@"isEnabled"];
+
+    // -14.log 里除圆点/隐藏VPN外所有 key 在 cfprefsd 都是 nil。用户拨任意开关触发
+    // synchronize 时，cfprefsd 用 default=true 覆盖所有 nil key（含 isEnabled）。
+    // 这里把每个 nil key 用磁盘现值显式写进 cfprefsd，拨任何开关都不再互相污染。
+    NSArray *keys = @[@"isEnabledIndicator", @"indicatorColor", @"isHideOriginalVPN",
+                      @"isTrunonVPNAfterSpring", @"isTrunoffVPNOnSpringBoard",
+                      @"isTurnHoldWhenPlaying", @"isTurnoffVPNWhenLocked",
+                      @"isTurnoffVPNWhenDeleted"];
+    NSMutableArray *fixed = [NSMutableArray array];
+    for (NSString *k in keys) {
+        CFStringRef ck = (__bridge CFStringRef)k;
+        id cfv = CFBridgingRelease(CFPreferencesCopyAppValue(ck, dom));
+        if (cfv == nil) {
+            id dv = [m objectForKey:k];
+            if (dv != nil) {
+                CFPreferencesSetAppValue(ck, (__bridge CFPropertyListRef)dv, dom);
+                [fixed addObject:k];
+            }
+        }
+    }
+
+    // 文件层同步（只改 isEnabled 等已被污染的 key，保留其它显式值）
+    [m writeToFile:kPrefPath atomically:YES];
+    // cfprefsd 显式写 isEnabled，default=true 从此盖不回来
+    CFPreferencesSetAppValue(CFSTR("isEnabled"),
+                             enable ? kCFBooleanTrue : kCFBooleanFalse, dom);
+    Boolean synced = CFPreferencesAppSynchronize(dom);
+
+    id verify = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("isEnabled"), dom));
+    AVLog(@"CFRESET", [NSString stringWithFormat:@"cfWas=%@ -> isEnabled=%d sync=%d verify=%@ fixed=%@",
+                        Brief(cfEnable), (int)enable, (int)synced, Brief(verify),
+                        [fixed componentsJoinedByString:@","]]);
+
+    [state setObject:@YES forKey:@"__av_v18"];
+    [state writeToFile:statePath atomically:YES];
+}
+
 /* 只读快照：CFPreferences 值 + plist 磁盘内容 + 本体是否加载 */
 static void AVDumpPrefs(NSString *when) {
     static NSArray *keys = nil;
@@ -346,16 +415,18 @@ static void AVDumpPrefs(NSString *when) {
 %ctor {
     avdiag_init();
     NSString *bundle = AVBundle();
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.7 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.8 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
 
     /* 只在 SpringBoard 进程处理落盘（避免 Preferences 进程与用户拨开关写盘竞争）
-     * 顺序：先一次性迁移把 v1.6 的 isEnabled=1 重置为 0，再补齐其它缺失默认值 */
+     * 顺序：迁移(文件层) -> 补齐缺失默认值 -> v1.8 把 isEnabled 显式同步进 cfprefsd，
+     * 三者都只在首次/缺失时写，之后用户拨开关的值一律尊重。 */
     if (AVIsSpringBoard()) {
         AVMigrateV17();
         AVEnsureDefaultsOnDisk();
+        AVResetCFPrefsV18();
     }
 
     AVDumpPrefs(@"CTOR");
