@@ -7,24 +7,33 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.3 — 写入链定位 + 幂等补写。
- * v1.1 教训：hook setPreferenceValue:specifier: 里用 performSelector:@selector(identifier)
- *   （PSSpecifier 无此方法）抛异常被 @catch 吞，arm64 异常展开破坏 %orig 参数。
- * v1.3 规避：取 key 用 respondsToSelector + name（PSSpecifier 标准方法），绝不 @try/@catch，
- *   绝不改 %orig 参数；%orig 原样先调用，再幂等补写到目标域。
+ * AutoVPNDiag v1.4 — rootless 死路径重定向 + 只读诊断。
  *
- * v1.3 记录：
- *   - SETHIT  : 拨开关时 setPreferenceValue:specifier: 的 key/value/类
- *   - READHIT : 读开关时 readPreferenceValue: 的 key/value
- *   - SETFIX  : 补写到 com.snail.autovpnpref 域后的同步结果与回读
- *   - CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用 v1.2 只读快照
+ * 根因（由 -8.log + 静态逆向实证）：
+ *   设置页 AVPRootListController 硬编码写入
+ *     /var/jb/var/mobile/Library/Preferences/com.snail.autovpnpref.plist
+ *   隐根(RootHide)下 /var/jb 为空 → 写不进；本体从 specifier defaults 域读
+ *     /var/mobile/Library/Preferences/com.snail.autovpnpref.plist
+ *   路径口径割裂 → isEnabled 从不落到本体读的地方 → 注销后回默认 true(开)、圆点关不掉。
+ *
+ * 修法（不动任何二进制机器码，无黑屏风险）：
+ *   在 com.apple.Preferences 进程 hook Foundation 文件读写，把死路径前缀
+ *     /var/jb/var/mobile  ->  /var/mobile
+ *   让设置页所有偏好写入落到本体读取的真实路径，一处修复全局生效。
+ *
+ * v1.1 教训：hook 里绝不用 performSelector:@selector(identifier) / @try@catch（异常展开破坏参数）。
+ * v1.3 教训：hook 基类 PSListController 无效（设置页 AVPRootListController 自己重写）→ 改 hook 文件层。
+ *
+ * 诊断串：
+ *   PATHFIX : 死路径 -> 真实路径的重定向动作（验证修复生效）
+ *   CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用 v1.2 只读快照
  */
 static NSString *const kDiagLog   = @"/var/mobile/Library/Preferences/com.king.autovpndiag.log";
 static NSString *const kNotifyName = @"com.snail.autovpnpref/ReloadPrefs";
 static NSString *const kDomain    = @"com.snail.autovpnpref";
 static NSString *const kPrefPath  = @"/var/mobile/Library/Preferences/com.snail.autovpnpref.plist";
-
-@class PSListController;
+static NSString *const kDeadPrefix = @"/var/jb/var/mobile";
+static NSString *const kRealPrefix = @"/var/mobile";
 
 static NSDateFormatter *sFmt = nil;
 static NSMutableDictionary *sLast = nil;
@@ -55,34 +64,24 @@ static void AVLog(NSString *tag, NSString *msg) {
 static NSString *Brief(id obj) {
     if (!obj) return @"(nil)";
     NSString *s = [obj description];
-    return s.length > 160 ? [[s substringToIndex:160] stringByAppendingString:@"..."] : s;
-}
-
-static BOOL IsTargetKey(id key) {
-    if (![key isKindOfClass:[NSString class]]) return NO;
-    if ([key hasPrefix:@"needVPNApp"] || [key hasPrefix:@"noNeedVPNApp"]) return YES;
-    static NSArray *keys = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        keys = @[@"isEnabled", @"isEnabledIndicator", @"indicatorColor",
-                 @"isHideOriginalVPN", @"isTrunonVPNAfterSpring",
-                 @"isTrunoffVPNOnSpringBoard", @"isTurnHoldWhenPlaying",
-                 @"isTurnoffVPNWhenLocked", @"isTurnoffVPNWhenDeleted"];
-    });
-    return [keys containsObject:key];
-}
-
-/* 安全取 PSSpecifier 的 key：用 name（PSSpecifier 标准方法），先 respondsToSelector 检查，
- * 绝不用 v1.1 的 identifier（不存在→异常展开）。参数用 id，编译器动态派发。 */
-static NSString *AVSpecKey(id spec) {
-    if (!spec || ![spec respondsToSelector:@selector(name)]) return nil;
-    NSString *k = [spec name];
-    return [k isKindOfClass:[NSString class]] ? k : nil;
+    return s.length > 180 ? [[s substringToIndex:180] stringByAppendingString:@"..."] : s;
 }
 
 static BOOL AVIsPrefsProcess(void) {
     NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
     return [bundle isEqualToString:@"com.apple.Preferences"];
+}
+
+/* 核心：死路径 -> 真实路径。只处理 /var/jb/var/mobile 前缀，其它一律原样返回。 */
+static id AVFixPath(id path) {
+    if (![path isKindOfClass:[NSString class]]) return path;
+    NSString *s = (NSString *)path;
+    if ([s hasPrefix:kDeadPrefix]) {
+        NSString *fixed = [kRealPrefix stringByAppendingString:[s substringFromIndex:kDeadPrefix.length]];
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(s), Brief(fixed)]);
+        return fixed;
+    }
+    return path;
 }
 
 /* 预加载 AltList.framework（设置页宿主，沿用 v1.1/v1.2，纯 dlopen 不改二进制） */
@@ -111,16 +110,8 @@ static void AVPreloadAltList(void) {
         struct stat st;
         BOOL exists = (stat([p fileSystemRepresentation], &st) == 0);
         if (!exists) continue;
-        AVLog(@"ALTLIST", [NSString stringWithFormat:@"cand %@ exists=1", p]);
         void *h = dlopen([p fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
-        if (h) {
-            AVLog(@"ALTLIST", [NSString stringWithFormat:@"DLOADED %@", p]);
-            ok = YES;
-            break;
-        } else {
-            const char *err = dlerror();
-            AVLog(@"ALTLIST", [NSString stringWithFormat:@"FAIL %@ err=%s", p, err ? err : "?"]);
-        }
+        if (h) { AVLog(@"ALTLIST", [NSString stringWithFormat:@"DLOADED %@", p]); ok = YES; break; }
     }
     AVLog(@"ALTLIST", [NSString stringWithFormat:@"preload result=%d", ok]);
 }
@@ -138,8 +129,7 @@ static void AVDumpPrefs(NSString *when) {
     for (NSString *k in keys) {
         id v = CFBridgingRelease(CFPreferencesCopyAppValue(
             (__bridge CFStringRef)k, (__bridge CFStringRef)kDomain));
-        if (IsTargetKey(k))
-            AVLog(@"CFPREF", [NSString stringWithFormat:@"%@ %@=%@", when, k, Brief(v)]);
+        AVLog(@"CFPREF", [NSString stringWithFormat:@"%@ %@=%@", when, k, Brief(v)]);
     }
     NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
     AVLog(@"PLIST", [NSString stringWithFormat:@"%@ %@", when, Brief(disk)]);
@@ -153,42 +143,52 @@ static void AVDumpPrefs(NSString *when) {
                      when, bodyLoaded, n]);
 }
 
-/* v1.3 核心：观察设置页偏好写入。%orig 原样先调用（绝不改参数），
- * 再对目标 key 幂等补写到 com.snail.autovpnpref 域——保证本体/诊断读取口径一致。 */
-%hook PSListController
-- (void)setPreferenceValue:(id)value specifier:(id)spec {
-    // 先原样执行系统写入（保留原行为，不改参数）
-    %orig;
-    if (!AVIsPrefsProcess()) return;
-    NSString *key = AVSpecKey(spec);
-    AVLog(@"SETHIT", [NSString stringWithFormat:@"key=%@ value=%@ cls=%@",
-                      Brief(key), Brief(value), spec ? NSStringFromClass([spec class]) : @"(nil)"]);
-    if (!IsTargetKey(key)) return;
-    // 幂等补写到目标域（本体与诊断都读这个域）
-    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
-                             (__bridge CFStringRef)kDomain);
-    Boolean ok = CFPreferencesAppSynchronize((__bridge CFStringRef)kDomain);
-    id verify = CFBridgingRelease(CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)key, (__bridge CFStringRef)kDomain));
-    AVLog(@"SETFIX", [NSString stringWithFormat:@"%@=%@ sync=%d verify=%@",
-                      key, Brief(value), ok, Brief(verify)]);
-}
+/* ===== 路径重定向 hook（仅 com.apple.Preferences 进程生效，避免影响 SpringBoard 全局） ===== */
 
-- (id)readPreferenceValue:(id)spec {
-    id r = %orig;
-    if (AVIsPrefsProcess()) {
-        NSString *key = AVSpecKey(spec);
-        if (IsTargetKey(key))
-            AVLog(@"READHIT", [NSString stringWithFormat:@"key=%@ value=%@", Brief(key), Brief(r)]);
-    }
-    return r;
+%hook NSDictionary
++ (id)dictionaryWithContentsOfFile:(NSString *)path {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
+    return %orig;
+}
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
+    return %orig;
+}
+%end
+
+%hook NSMutableDictionary
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
+    return %orig;
+}
+%end
+
+%hook NSData
++ (id)dataWithContentsOfFile:(NSString *)path {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
+    return %orig;
+}
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
+    return %orig;
+}
+%end
+
+%hook NSFileManager
+- (BOOL)fileExistsAtPath:(NSString *)path {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
+    return %orig;
+}
+- (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attr {
+    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), data, attr);
+    return %orig;
 }
 %end
 
 %ctor {
     avdiag_init();
     NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.3 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.4 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
