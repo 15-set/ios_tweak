@@ -400,9 +400,9 @@ static void AVHookProbe(void) {
                              cn, sn, hooked ? @"HOOKED" : @"orig", (unsigned long)a]];
         }
     }
-    AVLog(@"HOOKCHK", [NSString stringWithFormat:@"text=[%#lx-%#lx] %@",
-                        (unsigned long)textStart, (unsigned long)textEnd,
-                        hits.count ? [hits componentsJoinedByString:@"; "] : @"no-methods-found")];
+    NSString *hitsStr = hits.count ? [hits componentsJoinedByString:@"; "] : @"no-methods-found";
+    AVLog(@"HOOKCHK", [NSString stringWithFormat:@"text=%#lx-%#lx %@",
+                        (unsigned long)textStart, (unsigned long)textEnd, hitsStr]);
 }
 
 /* 只读快照：CFPreferences 值 + plist 磁盘内容 + 本体是否加载 */
@@ -467,6 +467,18 @@ static void AVDumpPrefs(NSString *when) {
         if (body) AVLogBodyRead(path, final, nil);
         else AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
         return r;
+    }
+    return %orig;
+}
+%end
+
+/* v1.9：授权/license 文本可能用 NSString 读；同样做死路径重定向，覆盖授权门控全路径 */
+%hook NSString
++ (id)stringWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)enc error:(NSError **)err {
+    NSString *final = AVFinalReadPath(path, NULL);
+    if (final) {
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
+        return %orig(final, enc, err);
     }
     return %orig;
 }
