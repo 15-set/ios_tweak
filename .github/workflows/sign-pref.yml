@@ -1,0 +1,85 @@
+name: sign-autovpn-pref
+
+on:
+  push:
+    branches: [autovpn-pref-sign]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: macos-15-intel
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+        with:
+          ref: autovpn-pref-sign
+
+      - name: 安装 ldid（Procursus，支持 arm64e）
+        timeout-minutes: 5
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m); case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" -v 2>&1 | head -2 || true
+
+      - name: 签名 patch 后的设置页二进制
+        working-directory: pref
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "=== 原始 entitlements ==="
+          ldid -e AutoVPNPref.orig > "$RUNNER_TEMP/ents.xml" 2>/dev/null || true
+          cat "$RUNNER_TEMP/ents.xml" || true
+          cp AutoVPNPref.patched AutoVPNPref.signed
+          # 保留原始 entitlements 重签（若为空则 ad-hoc）
+          if [ -s "$RUNNER_TEMP/ents.xml" ] && grep -q '<dict>' "$RUNNER_TEMP/ents.xml"; then
+            echo "用原始 entitlements 重签"
+            ldid -S"$RUNNER_TEMP/ents.xml" AutoVPNPref.signed
+          else
+            echo "ad-hoc 重签 (-S)"
+            ldid -S AutoVPNPref.signed
+          fi
+          echo "=== 签名后 ==="
+          ls -l AutoVPNPref.signed
+          xcrun lipo -info AutoVPNPref.signed
+          echo "=== 校验签名有效（能读出 entitlements 即签名 blob 完整） ==="
+          ldid -e AutoVPNPref.signed
+
+      - name: 校验 load command 仍在
+        working-directory: pref
+        run: |
+          set -e
+          # 签名不应破坏 rpath / weak 依赖：用 otool 确认
+          for arch in arm64 arm64e; do
+            echo "== $arch rpath =="
+            otool -arch "$arch" -l AutoVPNPref.signed | grep -A2 LC_RPATH | grep path || true
+            echo "== $arch AltList (weak) =="
+            otool -arch "$arch" -l AutoVPNPref.signed | grep -i AltList || true
+          done
+
+      - name: 上传签名产物
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp pref/AutoVPNPref.signed "$RUNNER_TEMP/art/"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add -A
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "signed AutoVPNPref"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-autovpn-pref
+          echo "签名产物已上传"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autovpn-pref-signed
+          path: pref/AutoVPNPref.signed
+          if-no-files-found: error
