@@ -43,23 +43,24 @@ jobs:
               ncmds = struct.unpack_from('<I', d, off+16)[0]
               sizeofcmds = struct.unpack_from('<I', d, off+20)[0]
               p = off+32; end = off+32+sizeofcmds
-              load = rpath = False
+              load = False
               for _ in range(ncmds):
                   cmd, cs = struct.unpack_from('<II', d, p)
                   assert cs >= 8 and cs % 8 == 0, f'cmdsize NOT 8-aligned: {cs}'
                   assert p+cs <= end, 'cmd overrun'
-                  if cmd in (0xc, 0x18, 0x1c):
+                  if cmd in (0xc, 0x18):
                       o = struct.unpack_from('<I', d, p+8)[0]
                       s = bytes(d[p+o:p+cs]).split(b'\0')[0].decode(errors='ignore')
-                      # AltList 必须是普通 LC_LOAD_DYLIB(0xc)，绝不能是 weak(0x18)——
-                      # weak 加载失败会让 ordinal 前移一位导致 _CCCrypt 错绑 CoreGraphics
-                      if cmd == 0xc and s == '@rpath/AltList.framework/AltList': load = True
+                      # AltList 必须强依赖(0xc) 且 name 用 @loader_path 直接路径——
+                      # dyld 加载 preference bundle 时忽略 bundle 的 LC_RPATH，
+                      # 必须靠 @loader_path 按 bundle 真实位置展开命中 jbroot 真实路径。
+                      # weak(0x18) 会让 ordinal 前移导致 _CCCrypt 错绑 CoreGraphics。
                       assert not (cmd == 0x18 and 'AltList' in s), 'AltList must NOT be weak!'
-                      if cmd == 0x1c and s == '@loader_path/../../Frameworks': rpath = True
+                      if cmd == 0xc and s == '@loader_path/../../Frameworks/AltList.framework/AltList': load = True
                   p += cs
               assert p == end, 'walk end mismatch'
-              assert load and rpath, 'LOAD/rpath missing'
-              print(f'slice{i}: ncmds={ncmds} sizeofcmds={sizeofcmds} 8-aligned OK, LOAD+rpath OK')
+              assert load, 'AltList @loader_path LOAD missing'
+              print(f'slice{i}: ncmds={ncmds} sizeofcmds={sizeofcmds} 8-aligned OK, @loader_path LOAD OK')
           print('PATCH STRUCT VALID')
           PY
 
@@ -93,21 +94,20 @@ jobs:
               ncmds = struct.unpack_from('<I', d, off+16)[0]
               sizeofcmds = struct.unpack_from('<I', d, off+20)[0]
               p = off+32; end = off+32+sizeofcmds
-              load = rpath = codesig = False
+              load = codesig = False
               for _ in range(ncmds):
                   cmd, cs = struct.unpack_from('<II', d, p)
                   assert cs % 8 == 0, f'cmdsize NOT 8-aligned after sign: {cs}'
                   if cmd == 0x1d: codesig = True
-                  if cmd in (0xc, 0x18, 0x1c):
+                  if cmd in (0xc, 0x18):
                       o = struct.unpack_from('<I', d, p+8)[0]
                       s = bytes(d[p+o:p+cs]).split(b'\0')[0].decode(errors='ignore')
-                      if cmd == 0xc and 'AltList' in s: load = True
                       assert not (cmd == 0x18 and 'AltList' in s), 'AltList became weak after sign!'
-                      if cmd == 0x1c: rpath = True
+                      if cmd == 0xc and s == '@loader_path/../../Frameworks/AltList.framework/AltList': load = True
                   p += cs
               assert p == end
-              assert load and rpath and codesig, f'LC lost after sign: load={load} rpath={rpath} sig={codesig}'
-              print(f'slice{i} cst={cst:#x}: LOAD+rpath+codesig all OK')
+              assert load and codesig, f'LC lost after sign: load={load} sig={codesig}'
+              print(f'slice{i} cst={cst:#x}: @loader_path LOAD+codesig OK')
           print('SIGNED BINARY STRUCT VALID')
           PY
 
