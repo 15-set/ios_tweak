@@ -116,7 +116,8 @@ static NSString *Brief(id obj) {
 
 #pragma mark - PSListController（设置页 specifier 读写）
 
-@interface PSListController : UIViewController
+// 只声明方法签名供 hook，父类用 NSObject 避免依赖 UIKit 头（UIViewController 未 import）
+@interface PSListController : NSObject
 - (void)setPreferenceValue:(id)value specifier:(id)specifier;
 - (id)readPreferenceValue:(id)specifier;
 @end
