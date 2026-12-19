@@ -7,32 +7,27 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.6 — 补全缺失默认值(根因) + 本体进程读取统一到真实 plist。
+ * AutoVPNDiag v1.7 — 撤回 v1.6 的 isEnabled=1 强补（"装上自动开 VPN"的倒退）。
  *
- * v1.6 根因（由 -12.log 实证）：isEnabled 全程 (nil)，plist 里根本没有这个 key。
- *   Root.plist 里各开关 default=true，但 PSSwitchCell 不会把默认值主动写进 plist，
- *   于是界面显示"开"、本体 [dict objectForKey:] 读到 nil -> boolValue=NO -> 功能全关。
- *   修法：本体读取返回的字典上把缺失 key 补齐为 Root.plist default（不改磁盘、只补缺失）。
+ * v1.6 倒退（由 -13.log 实证）：
+ *   DEFILL ... isEnabled / PLIST isEnabled = 1 / BODYREAD en=1
+ *   v1.6 把 Root.plist 里 default=true 的 isEnabled 补成 1，等于替用户打开了总开关，
+ *   本体随即自动连 VPN -> 状态栏蓝点出现，且 isTrunonVPNAfterSpring=0 也压不住。
+ *   之前 v1.2~v1.5 所有版本 isEnabled 恒为 (nil)，功能实际是关闭的。
+ *   v1.7 修法：功能总开关默认 0（关），由用户主动拨开；一次性迁移把 v1.6 落盘的 isEnabled=1
+ *   重置为 0（用 __av_v17_migrated 标记，只做一次，不覆盖用户此后显式拨开的值）。
  *
- * v1.4 遗留根因（由 -11.log 实证）：
- *   设置页把 isEnabledIndicator=0 写进真实路径
- *     /var/mobile/Library/Preferences/com.snail.autovpnpref.plist   (日志 PLIST 证实)
- *   但本体 AutoVPN.dylib 在 SpringBoard 进程用 dictionaryWithContentsOfFile: 直接读文件，
- *   路径运行时拼，落在死路径 /var/jb/var/mobile/... (日志 SNAP exists=0) -> 读到 nil ->
- *   用 Root.plist 默认 true -> 圆点跟随 VPN 连接状态、开关按了不生效。
- *   v1.4 的 PATHFIX 只在 com.apple.Preferences 进程生效，本体进程没覆盖。
- *
- * v1.5 修法（不动任何二进制机器码，无黑屏风险）：
- *   1) 重定向扩展到 SpringBoard：本体读任何 autovpn 相关 plist，强制读真实路径 kPrefPath。
- *   2) 保留设置页 v1.4 行为：所有 /var/jb/var/mobile 死路径 -> /var/mobile 真实路径。
- *   3) 新增 BODYREAD 诊断：记录本体读取的原路径 / 最终路径 / 读到的 isEnabledIndicator 值，
- *      一次装机即可确认本体是否读到 isEnabledIndicator=0。
+ * 保留的既有修复：
+ *   v1.5 本体进程(SpringBoard)读取统一到真实 plist（BODYREAD）
+ *   v1.4 设置页死路径 /var/jb/var/mobile -> /var/mobile 重定向（PATHFIX）
+ *   v1.6 Root.plist 去掉 isEnabledIndicator 的 dynamicSpecCount，开关常驻显示
  *
  * 铁律沿用：hook 里不用 performSelector / @try@catch；%orig 参数只在确认是 NSString 时替换；
  *   AVLog 用 fopen 直写，不触发任何被 hook 的 Foundation 文件方法（无重入死锁）。
  *
  * 诊断串：
- *   BODYREAD : SpringBoard 进程 autovpn plist 读取（原路径->最终路径->isEnabledIndicator 值）
+ *   MIGRATE  : v1.7 一次性把 isEnabled 从 v1.6 的 1 重置为 0
+ *   BODYREAD : SpringBoard 进程 autovpn plist 读取（路径 -> en/ind/hide）
  *   PATHFIX  : 死路径 -> 真实路径的重定向动作
  *   CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用只读快照
  */
@@ -116,15 +111,15 @@ static NSString *AVFinalReadPath(id path, BOOL *isBodyRead) {
 }
 
 /*
- * v1.6 根因补全：本体用 [dict objectForKey:] 读开关，缺失的 key 得到 nil，
- * boolValue 后变成 NO —— 界面显示默认"开"，实际功能全关。
- * 这里按 Root.plist 的 default 值补齐缺失 key，只补 nil 的，不覆盖已显式写过的 false。
- * 返回新的可变字典交给本体；不写磁盘、不触发被 hook 的写入方法（无递归）。
+ * v1.7：本体读取字典的默认值补全。
+ *   isEnabled 补 NO（功能默认关，v1.6 的 YES 是倒退，已撤）。
+ *   其余开关按 Root.plist default=true 补 YES，保证用户拨动后有明确值。
+ *   只补缺失 key，不覆盖已显式写入的值。
  */
 static NSDictionary *AVFillDefaults(id result) {
     if (![result isKindOfClass:[NSDictionary class]]) return result;
     NSDictionary *defs = @{
-        @"isEnabled": @YES,
+        @"isEnabled": @NO,
         @"isEnabledIndicator": @YES,
         @"indicatorColor": @"#51D6FC",
         @"isHideOriginalVPN": @YES,
@@ -141,7 +136,7 @@ static NSDictionary *AVFillDefaults(id result) {
     return m;
 }
 
-/* 记录本体读取结果（在 %orig 之后调用，不触发递归）; v1.6 附带补全开关快照 */
+/* 记录本体读取结果（在 %orig 之后调用，不触发递归）; 附带 en/ind/hide 快照 */
 static void AVLogBodyRead(id origPath, NSString *finalPath, id result) {
     id ind = nil, en = nil, hide = nil;
     if ([result isKindOfClass:[NSDictionary class]]) {
@@ -185,12 +180,25 @@ static void AVPreloadAltList(void) {
     AVLog(@"ALTLIST", [NSString stringWithFormat:@"preload result=%d", ok]);
 }
 
-/* v1.6: 把 Root.plist 里 default=true 但缺失的 key 落盘一次（只补 nil，不覆盖已显式写过的 false）。
- * 这样主开关 isEnabled 从 (nil) 变成明确 1，本体用任何 API 读都拿到"开"，功能真正受开关控制。
- * ctor 阶段执行（非定时器、无轮询），写真实路径不触发 writeToFile hook（无递归）。 */
+/* v1.7 一次性迁移：把 v1.6 强补落盘的 isEnabled=1 重置为 0。
+ * 只在首次运行执行（__av_v17_migrated 标记），不覆盖用户此后显式拨开的值。 */
+static void AVMigrateV17(void) {
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
+    NSMutableDictionary *m = disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+    if ([m objectForKey:@"__av_v17_migrated"] == nil) {
+        id old = [m objectForKey:@"isEnabled"];
+        [m setObject:@NO forKey:@"isEnabled"];
+        [m setObject:@YES forKey:@"__av_v17_migrated"];
+        if ([m writeToFile:kPrefPath atomically:YES]) {
+            AVLog(@"MIGRATE", [NSString stringWithFormat:@"isEnabled %@ -> 0 (撤 v1.6 强补)", Brief(old)]);
+        }
+    }
+}
+
+/* 补齐缺失 key：isEnabled 补 NO（默认关），其余补 default=true。只补 nil，不覆盖显式值。 */
 static void AVEnsureDefaultsOnDisk(void) {
     NSDictionary *defs = @{
-        @"isEnabled": @YES,
+        @"isEnabled": @NO,
         @"isEnabledIndicator": @YES,
         @"indicatorColor": @"#51D6FC",
         @"isHideOriginalVPN": @YES,
@@ -338,13 +346,17 @@ static void AVDumpPrefs(NSString *when) {
 %ctor {
     avdiag_init();
     NSString *bundle = AVBundle();
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.6 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.7 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
 
-    /* 只在 SpringBoard 进程落盘补全（避免 Preferences 进程与用户拨开关写盘竞争）*/
-    if (AVIsSpringBoard()) AVEnsureDefaultsOnDisk();
+    /* 只在 SpringBoard 进程处理落盘（避免 Preferences 进程与用户拨开关写盘竞争）
+     * 顺序：先一次性迁移把 v1.6 的 isEnabled=1 重置为 0，再补齐其它缺失默认值 */
+    if (AVIsSpringBoard()) {
+        AVMigrateV17();
+        AVEnsureDefaultsOnDisk();
+    }
 
     AVDumpPrefs(@"CTOR");
 
