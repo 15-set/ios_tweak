@@ -85,7 +85,7 @@ jobs:
           test -f "$SD"
           "$LIPO" -info "$SD" | grep -qw arm64
           "$LIPO" -info "$SD" | grep -qw arm64e
-          strings "$SD" | grep -q "AutoVPNDiag v1.5 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
+          strings "$SD" | grep -q "AutoVPNDiag v1.6 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
           strings "$SD" | grep -q "com.snail.autovpnpref" || { echo "::error::缺偏好域串"; exit 1; }
           strings "$SD" | grep -q "ReloadPrefs" || { echo "::error::缺通知串"; exit 1; }
           strings "$SD" | grep -q "CFPREF" || { echo "::error::缺 CFPREF 只读诊断串"; exit 1; }
@@ -94,6 +94,7 @@ jobs:
           strings "$SD" | grep -q "AFTER_TOGGLE" || { echo "::error::缺 AFTER_TOGGLE 串"; exit 1; }
           strings "$SD" | grep -q "PATHFIX" || { echo "::error::缺 PATHFIX 路径重定向串"; exit 1; }
           strings "$SD" | grep -q "BODYREAD" || { echo "::error::缺 BODYREAD 本体读取诊断串"; exit 1; }
+          strings "$SD" | grep -q "DEFILL" || { echo "::error::缺 DEFILL 默认值落盘诊断串"; exit 1; }
           strings "$SD" | grep -q "/var/jb/var/mobile" || { echo "::error::缺死路径前缀串"; exit 1; }
           strings "$SD" | grep -q "ALTLIST" || { echo "::error::缺 ALTLIST 预加载串"; exit 1; }
           strings "$SD" | grep -q "AltList.framework" || { echo "::error::缺 AltList.framework 串"; exit 1; }

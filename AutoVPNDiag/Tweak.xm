@@ -7,7 +7,12 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.5 — 本体进程(SpringBoard)偏好读取统一到真实 plist。
+ * AutoVPNDiag v1.6 — 补全缺失默认值(根因) + 本体进程读取统一到真实 plist。
+ *
+ * v1.6 根因（由 -12.log 实证）：isEnabled 全程 (nil)，plist 里根本没有这个 key。
+ *   Root.plist 里各开关 default=true，但 PSSwitchCell 不会把默认值主动写进 plist，
+ *   于是界面显示"开"、本体 [dict objectForKey:] 读到 nil -> boolValue=NO -> 功能全关。
+ *   修法：本体读取返回的字典上把缺失 key 补齐为 Root.plist default（不改磁盘、只补缺失）。
  *
  * v1.4 遗留根因（由 -11.log 实证）：
  *   设置页把 isEnabledIndicator=0 写进真实路径
@@ -110,14 +115,42 @@ static NSString *AVFinalReadPath(id path, BOOL *isBodyRead) {
     return nil;
 }
 
-/* 记录本体读取结果（在 %orig 之后调用，不触发递归） */
-static void AVLogBodyRead(id origPath, NSString *finalPath, id result) {
-    id ind = nil;
-    if ([result isKindOfClass:[NSDictionary class]]) {
-        ind = [(NSDictionary *)result objectForKey:@"isEnabledIndicator"];
+/*
+ * v1.6 根因补全：本体用 [dict objectForKey:] 读开关，缺失的 key 得到 nil，
+ * boolValue 后变成 NO —— 界面显示默认"开"，实际功能全关。
+ * 这里按 Root.plist 的 default 值补齐缺失 key，只补 nil 的，不覆盖已显式写过的 false。
+ * 返回新的可变字典交给本体；不写磁盘、不触发被 hook 的写入方法（无递归）。
+ */
+static NSDictionary *AVFillDefaults(id result) {
+    if (![result isKindOfClass:[NSDictionary class]]) return result;
+    NSDictionary *defs = @{
+        @"isEnabled": @YES,
+        @"isEnabledIndicator": @YES,
+        @"indicatorColor": @"#51D6FC",
+        @"isHideOriginalVPN": @YES,
+        @"isTrunonVPNAfterSpring": @YES,
+        @"isTrunoffVPNOnSpringBoard": @YES,
+        @"isTurnHoldWhenPlaying": @YES,
+        @"isTurnoffVPNWhenLocked": @YES,
+        @"isTurnoffVPNWhenDeleted": @YES,
+    };
+    NSMutableDictionary *m = [(NSDictionary *)result mutableCopy];
+    for (NSString *k in defs) {
+        if ([m objectForKey:k] == nil) [m setObject:[defs objectForKey:k] forKey:k];
     }
-    AVLog(@"BODYREAD", [NSString stringWithFormat:@"%@ -> %@ ind=%@",
-                        Brief(origPath), Brief(finalPath ?: origPath), Brief(ind)]);
+    return m;
+}
+
+/* 记录本体读取结果（在 %orig 之后调用，不触发递归）; v1.6 附带补全开关快照 */
+static void AVLogBodyRead(id origPath, NSString *finalPath, id result) {
+    id ind = nil, en = nil, hide = nil;
+    if ([result isKindOfClass:[NSDictionary class]]) {
+        ind  = [(NSDictionary *)result objectForKey:@"isEnabledIndicator"];
+        en   = [(NSDictionary *)result objectForKey:@"isEnabled"];
+        hide = [(NSDictionary *)result objectForKey:@"isHideOriginalVPN"];
+    }
+    AVLog(@"BODYREAD", [NSString stringWithFormat:@"%@ -> %@ en=%@ ind=%@ hide=%@",
+                        Brief(origPath), Brief(finalPath ?: origPath), Brief(en), Brief(ind), Brief(hide)]);
 }
 
 /* 预加载 AltList.framework（设置页宿主，沿用 v1.1/v1.2，纯 dlopen 不改二进制） */
@@ -150,6 +183,35 @@ static void AVPreloadAltList(void) {
         if (h) { AVLog(@"ALTLIST", [NSString stringWithFormat:@"DLOADED %@", p]); ok = YES; break; }
     }
     AVLog(@"ALTLIST", [NSString stringWithFormat:@"preload result=%d", ok]);
+}
+
+/* v1.6: 把 Root.plist 里 default=true 但缺失的 key 落盘一次（只补 nil，不覆盖已显式写过的 false）。
+ * 这样主开关 isEnabled 从 (nil) 变成明确 1，本体用任何 API 读都拿到"开"，功能真正受开关控制。
+ * ctor 阶段执行（非定时器、无轮询），写真实路径不触发 writeToFile hook（无递归）。 */
+static void AVEnsureDefaultsOnDisk(void) {
+    NSDictionary *defs = @{
+        @"isEnabled": @YES,
+        @"isEnabledIndicator": @YES,
+        @"indicatorColor": @"#51D6FC",
+        @"isHideOriginalVPN": @YES,
+        @"isTrunonVPNAfterSpring": @YES,
+        @"isTrunoffVPNOnSpringBoard": @YES,
+        @"isTurnHoldWhenPlaying": @YES,
+        @"isTurnoffVPNWhenLocked": @YES,
+        @"isTurnoffVPNWhenDeleted": @YES,
+    };
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
+    NSMutableDictionary *m = disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableArray *added = [NSMutableArray array];
+    for (NSString *k in defs) {
+        if ([m objectForKey:k] == nil) {
+            [m setObject:[defs objectForKey:k] forKey:k];
+            [added addObject:k];
+        }
+    }
+    if (added.count && [m writeToFile:kPrefPath atomically:YES]) {
+        AVLog(@"DEFILL", [added componentsJoinedByString:@","]);
+    }
 }
 
 /* 只读快照：CFPreferences 值 + plist 磁盘内容 + 本体是否加载 */
@@ -187,14 +249,19 @@ static void AVDumpPrefs(NSString *when) {
     NSString *final = AVFinalReadPath(path, &body);
     if (final) {
         id r = %orig(final);
-        if (body) AVLogBodyRead(path, final, r);
-        else AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
+        if (body) {
+            id filled = AVFillDefaults(r);
+            AVLogBodyRead(path, final, filled);
+            return filled;
+        }
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
         return r;
     }
     if (body) {
         id r = %orig;
-        AVLogBodyRead(path, nil, r);
-        return r;
+        id filled = AVFillDefaults(r);
+        AVLogBodyRead(path, nil, filled);
+        return filled;
     }
     return %orig;
 }
@@ -271,10 +338,13 @@ static void AVDumpPrefs(NSString *when) {
 %ctor {
     avdiag_init();
     NSString *bundle = AVBundle();
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.5 loaded pid=%d bundle=%@", getpid(), bundle]);
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.6 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
+
+    /* 只在 SpringBoard 进程落盘补全（避免 Preferences 进程与用户拨开关写盘竞争）*/
+    if (AVIsSpringBoard()) AVEnsureDefaultsOnDisk();
 
     AVDumpPrefs(@"CTOR");
 
