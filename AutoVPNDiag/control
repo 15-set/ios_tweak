@@ -1,0 +1,9 @@
+Package: xyz.cypwn.autovpn.diag
+Name: AutoVPN Diag
+Version: 1.0
+Architecture: iphoneos-arm64e
+Description: AutoVPN 只读诊断模块（随适配版一同安装）。记录 com.snail.autovpnpref 偏好读写与 ReloadPrefs 通知到 /var/mobile/Library/Preferences/com.king.autovpndiag.log。不修改 AutoVPN 行为。
+Maintainer: King
+Section: Tweaks
+Depends: mobilesubstrate
+Pre-Depends: rootless-compat (>= 0.9)

@@ -1,0 +1,114 @@
+name: build-autovpn-diag
+
+on:
+  push:
+    branches: [autovpn-roothide-src]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: AutoVPNDiag
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version | head -3
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 安装 ldid（直链，不用 brew）
+        timeout-minutes: 5
+        run: |
+          set -e
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m)
+          case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: 安装 roothide/theos
+        run: |
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          test -e "$HOME/theos/bin/dm.pl" && echo "dm.pl 就位"
+
+      - name: 确认 filter
+        run: |
+          set -e
+          grep -q "com.apple.Preferences" AutoVPNDiag.plist
+          grep -q "com.apple.springboard" AutoVPNDiag.plist
+
+      - name: 编译
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            echo "::error::编译失败 rc=$rc"
+            grep -E "error:|fatal error|Undefined symbol|ld: |cannot find|warning:" "$RUNNER_TEMP/build.log" | tail -80 | sed 's/%/%25/g' | sed 's/^/::error::build| /'
+            exit 1
+          fi
+          LIPO=$(xcrun -f lipo)
+          TW=""
+          for c in .theos/obj/debug/AutoVPNDiag.dylib .theos/obj/release/AutoVPNDiag.dylib; do
+            if [ -f "$c" ] && "$LIPO" -info "$c" 2>/dev/null | grep -q "arm64e"; then TW="$c"; break; fi
+          done
+          if [ -z "$TW" ]; then
+            TW=$(find .theos -type f -name 'AutoVPNDiag.dylib' | grep -vE 'dSYM|DWARF|/arm64/|/arm64e/' | while read f; do
+              "$LIPO" -info "$f" 2>/dev/null | grep -q "arm64e" && echo "$f"
+            done | head -1)
+          fi
+          test -n "$TW" || { echo "::error::缺 fat AutoVPNDiag.dylib"; exit 1; }
+          cp "$TW" "$RUNNER_TEMP/AutoVPNDiag.dylib"
+          echo "dylib: $TW"
+          "$LIPO" -info "$TW"
+
+      - name: 校验
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          LIPO=$(xcrun -f lipo)
+          SD="$RUNNER_TEMP/AutoVPNDiag.dylib"
+          test -f "$SD"
+          "$LIPO" -info "$SD" | grep -qw arm64
+          "$LIPO" -info "$SD" | grep -qw arm64e
+          strings "$SD" | grep -q "AutoVPNDiag v1.0 loaded" || { echo "::error::缺 ctor 串"; exit 1; }
+          strings "$SD" | grep -q "com.snail.autovpnpref" || { echo "::error::缺偏好域串"; exit 1; }
+          strings "$SD" | grep -q "ReloadPrefs" || { echo "::error::缺通知串"; exit 1; }
+          strings "$SD" | grep -q "PREF_SET" || { echo "::error::缺 PREF_SET 串"; exit 1; }
+          echo "校验通过"
+
+      - name: 上传 dylib 到构建分支
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/art"
+          cp "$RUNNER_TEMP/AutoVPNDiag.dylib" "$RUNNER_TEMP/art/"
+          cd "$RUNNER_TEMP/art"
+          git init -q
+          git add -A
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build AutoVPNDiag dylib v1.0"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:artifacts-autovpn-diag
+          echo "dylib 已上传"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autovpn-diag-dylib
+          path: ${{ runner.temp }}/AutoVPNDiag.dylib
+          if-no-files-found: error
