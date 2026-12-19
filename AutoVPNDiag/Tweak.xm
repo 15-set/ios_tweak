@@ -7,26 +7,29 @@
 #include <string.h>
 
 /*
- * AutoVPNDiag v1.4 — rootless 死路径重定向 + 只读诊断。
+ * AutoVPNDiag v1.5 — 本体进程(SpringBoard)偏好读取统一到真实 plist。
  *
- * 根因（由 -8.log + 静态逆向实证）：
- *   设置页 AVPRootListController 硬编码写入
- *     /var/jb/var/mobile/Library/Preferences/com.snail.autovpnpref.plist
- *   隐根(RootHide)下 /var/jb 为空 → 写不进；本体从 specifier defaults 域读
- *     /var/mobile/Library/Preferences/com.snail.autovpnpref.plist
- *   路径口径割裂 → isEnabled 从不落到本体读的地方 → 注销后回默认 true(开)、圆点关不掉。
+ * v1.4 遗留根因（由 -11.log 实证）：
+ *   设置页把 isEnabledIndicator=0 写进真实路径
+ *     /var/mobile/Library/Preferences/com.snail.autovpnpref.plist   (日志 PLIST 证实)
+ *   但本体 AutoVPN.dylib 在 SpringBoard 进程用 dictionaryWithContentsOfFile: 直接读文件，
+ *   路径运行时拼，落在死路径 /var/jb/var/mobile/... (日志 SNAP exists=0) -> 读到 nil ->
+ *   用 Root.plist 默认 true -> 圆点跟随 VPN 连接状态、开关按了不生效。
+ *   v1.4 的 PATHFIX 只在 com.apple.Preferences 进程生效，本体进程没覆盖。
  *
- * 修法（不动任何二进制机器码，无黑屏风险）：
- *   在 com.apple.Preferences 进程 hook Foundation 文件读写，把死路径前缀
- *     /var/jb/var/mobile  ->  /var/mobile
- *   让设置页所有偏好写入落到本体读取的真实路径，一处修复全局生效。
+ * v1.5 修法（不动任何二进制机器码，无黑屏风险）：
+ *   1) 重定向扩展到 SpringBoard：本体读任何 autovpn 相关 plist，强制读真实路径 kPrefPath。
+ *   2) 保留设置页 v1.4 行为：所有 /var/jb/var/mobile 死路径 -> /var/mobile 真实路径。
+ *   3) 新增 BODYREAD 诊断：记录本体读取的原路径 / 最终路径 / 读到的 isEnabledIndicator 值，
+ *      一次装机即可确认本体是否读到 isEnabledIndicator=0。
  *
- * v1.1 教训：hook 里绝不用 performSelector:@selector(identifier) / @try@catch（异常展开破坏参数）。
- * v1.3 教训：hook 基类 PSListController 无效（设置页 AVPRootListController 自己重写）→ 改 hook 文件层。
+ * 铁律沿用：hook 里不用 performSelector / @try@catch；%orig 参数只在确认是 NSString 时替换；
+ *   AVLog 用 fopen 直写，不触发任何被 hook 的 Foundation 文件方法（无重入死锁）。
  *
  * 诊断串：
- *   PATHFIX : 死路径 -> 真实路径的重定向动作（验证修复生效）
- *   CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用 v1.2 只读快照
+ *   BODYREAD : SpringBoard 进程 autovpn plist 读取（原路径->最终路径->isEnabledIndicator 值）
+ *   PATHFIX  : 死路径 -> 真实路径的重定向动作
+ *   CFPREF/PLIST/IMAGE/AFTER_TOGGLE/ALTLIST : 沿用只读快照
  */
 static NSString *const kDiagLog   = @"/var/mobile/Library/Preferences/com.king.autovpndiag.log";
 static NSString *const kNotifyName = @"com.snail.autovpnpref/ReloadPrefs";
@@ -67,21 +70,54 @@ static NSString *Brief(id obj) {
     return s.length > 180 ? [[s substringToIndex:180] stringByAppendingString:@"..."] : s;
 }
 
-static BOOL AVIsPrefsProcess(void) {
-    NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    return [bundle isEqualToString:@"com.apple.Preferences"];
+static NSString *AVBundle(void) {
+    return [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
 }
 
-/* 核心：死路径 -> 真实路径。只处理 /var/jb/var/mobile 前缀，其它一律原样返回。 */
-static id AVFixPath(id path) {
-    if (![path isKindOfClass:[NSString class]]) return path;
+static BOOL AVIsPrefsProcess(void) {
+    return [AVBundle() isEqualToString:@"com.apple.Preferences"];
+}
+
+static BOOL AVIsSpringBoard(void) {
+    return [AVBundle() isEqualToString:@"com.apple.springboard"];
+}
+
+static BOOL AVPathIsAutovpn(NSString *s) {
+    return ([s rangeOfString:@"autovpn" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+/*
+ * 返回需要使用的最终读取路径；返回 nil 表示不做任何改动（直接 %orig 原路径）。
+ *  - SpringBoard + autovpn plist : 强制真实 kPrefPath（本体读取统一）
+ *  - Preferences + 死路径前缀    : 死路径 -> 真实路径（保留 v1.4）
+ *  - 其它                         : 不改
+ */
+static NSString *AVFinalReadPath(id path, BOOL *isBodyRead) {
+    if (isBodyRead) *isBodyRead = NO;
+    if (![path isKindOfClass:[NSString class]]) return nil;
     NSString *s = (NSString *)path;
-    if ([s hasPrefix:kDeadPrefix]) {
-        NSString *fixed = [kRealPrefix stringByAppendingString:[s substringFromIndex:kDeadPrefix.length]];
-        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(s), Brief(fixed)]);
-        return fixed;
+    if (AVIsSpringBoard()) {
+        if (AVPathIsAutovpn(s)) {
+            if (isBodyRead) *isBodyRead = YES;
+            if (![s isEqualToString:kPrefPath]) return kPrefPath;
+            return nil; // 已是真实路径，原样读即可（仍记为 body read）
+        }
+        return nil; // SpringBoard 读非 autovpn 文件一律不碰
     }
-    return path;
+    if (AVIsPrefsProcess() && [s hasPrefix:kDeadPrefix]) {
+        return [kRealPrefix stringByAppendingString:[s substringFromIndex:kDeadPrefix.length]];
+    }
+    return nil;
+}
+
+/* 记录本体读取结果（在 %orig 之后调用，不触发递归） */
+static void AVLogBodyRead(id origPath, NSString *finalPath, id result) {
+    id ind = nil;
+    if ([result isKindOfClass:[NSDictionary class]]) {
+        ind = [(NSDictionary *)result objectForKey:@"isEnabledIndicator"];
+    }
+    AVLog(@"BODYREAD", [NSString stringWithFormat:@"%@ -> %@ ind=%@",
+                        Brief(origPath), Brief(finalPath ?: origPath), Brief(ind)]);
 }
 
 /* 预加载 AltList.framework（设置页宿主，沿用 v1.1/v1.2，纯 dlopen 不改二进制） */
@@ -143,52 +179,99 @@ static void AVDumpPrefs(NSString *when) {
                      when, bodyLoaded, n]);
 }
 
-/* ===== 路径重定向 hook（仅 com.apple.Preferences 进程生效，避免影响 SpringBoard 全局） ===== */
+/* ===== 文件读取 hook：SpringBoard 本体 autovpn 读取统一到真实 plist；Preferences 保留 v1.4 ===== */
 
 %hook NSDictionary
 + (id)dictionaryWithContentsOfFile:(NSString *)path {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
-    return %orig;
-}
-- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
-    return %orig;
-}
-%end
-
-%hook NSMutableDictionary
-- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
+    BOOL body = NO;
+    NSString *final = AVFinalReadPath(path, &body);
+    if (final) {
+        id r = %orig(final);
+        if (body) AVLogBodyRead(path, final, r);
+        else AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
+        return r;
+    }
+    if (body) {
+        id r = %orig;
+        AVLogBodyRead(path, nil, r);
+        return r;
+    }
     return %orig;
 }
 %end
 
 %hook NSData
 + (id)dataWithContentsOfFile:(NSString *)path {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
+    BOOL body = NO;
+    NSString *final = AVFinalReadPath(path, &body);
+    if (final) {
+        id r = %orig(final);
+        if (body) AVLogBodyRead(path, final, nil);
+        else AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(final)]);
+        return r;
+    }
     return %orig;
 }
+%end
+
+/* 写入仍只在设置页进程重定向（本体不写偏好 plist，避免全局副作用） */
+%hook NSMutableDictionary
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), atomically);
+    if (AVIsPrefsProcess() && [path isKindOfClass:[NSString class]] &&
+        [path hasPrefix:kDeadPrefix]) {
+        NSString *fixed = [kRealPrefix stringByAppendingString:[path substringFromIndex:kDeadPrefix.length]];
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(fixed)]);
+        return %orig(fixed, atomically);
+    }
+    return %orig;
+}
+%end
+
+%hook NSDictionary
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
+    if (AVIsPrefsProcess() && [path isKindOfClass:[NSString class]] &&
+        [path hasPrefix:kDeadPrefix]) {
+        NSString *fixed = [kRealPrefix stringByAppendingString:[path substringFromIndex:kDeadPrefix.length]];
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(fixed)]);
+        return %orig(fixed, atomically);
+    }
+    return %orig;
+}
+%end
+
+%hook NSData
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
+    if (AVIsPrefsProcess() && [path isKindOfClass:[NSString class]] &&
+        [path hasPrefix:kDeadPrefix]) {
+        NSString *fixed = [kRealPrefix stringByAppendingString:[path substringFromIndex:kDeadPrefix.length]];
+        AVLog(@"PATHFIX", [NSString stringWithFormat:@"%@ -> %@", Brief(path), Brief(fixed)]);
+        return %orig(fixed, atomically);
+    }
     return %orig;
 }
 %end
 
 %hook NSFileManager
 - (BOOL)fileExistsAtPath:(NSString *)path {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path));
+    BOOL body = NO;
+    NSString *final = AVFinalReadPath(path, &body);
+    if (final) return %orig(final);
     return %orig;
 }
 - (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attr {
-    if (AVIsPrefsProcess()) return %orig(AVFixPath(path), data, attr);
+    if (AVIsPrefsProcess() && [path isKindOfClass:[NSString class]] &&
+        [path hasPrefix:kDeadPrefix]) {
+        NSString *fixed = [kRealPrefix stringByAppendingString:[path substringFromIndex:kDeadPrefix.length]];
+        return %orig(fixed, data, attr);
+    }
     return %orig;
 }
 %end
 
 %ctor {
     avdiag_init();
-    NSString *bundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"?";
-    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.4 loaded pid=%d bundle=%@", getpid(), bundle]);
+    NSString *bundle = AVBundle();
+    AVLog(@"CTOR", [NSString stringWithFormat:@"AutoVPNDiag v1.5 loaded pid=%d bundle=%@", getpid(), bundle]);
 
     BOOL isPref = [bundle isEqualToString:@"com.apple.Preferences"];
     if (isPref) AVPreloadAltList();
