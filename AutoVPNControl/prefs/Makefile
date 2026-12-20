@@ -5,7 +5,7 @@ THEOS_PACKAGE_SCHEME = roothide
 include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = AutoVPNControlPrefs
-AutoVPNControlPrefs_FILES = AVCListController.m
+AutoVPNControlPrefs_FILES = AVCListController.m AVAppListController.m
 AutoVPNControlPrefs_FRAMEWORKS = UIKit
 AutoVPNControlPrefs_LDFLAGS = -Wl,-undefined,dynamic_lookup
 AutoVPNControlPrefs_INSTALL_PATH = /Library/PreferenceBundles
