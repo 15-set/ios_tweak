@@ -50,7 +50,41 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     [self showMessage:@"已发送断开请求" ];
 }
 
-- (void)showMessage:(NSString *)message {
+- (void)setListValue:(NSString *)value forKey:(NSString *)key {
+    if (!value.length || !key.length) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)value, (__bridge CFStringRef)kAVPrefDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
+    [self reloadSpecifiers];
+}
+
+- (NSString *)stringPreference:(NSString *)key {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kAVPrefDomain);
+    if (!value) return @"";
+    id result = [(__bridge id)value copy];
+    CFRelease(value);
+    return [result isKindOfClass:[NSString class]] ? result : @"";
+}
+
+- (void)addLastAppToKey:(NSString *)key {
+    NSString *last = [self stringPreference:@"lastForegroundApp"];
+    if (!last.length || [last isEqualToString:@"com.apple.Preferences"] || [last isEqualToString:@"com.apple.springboard"]) {
+        [self showMessage:@"还没有记录到目标 App。先回桌面打开一次目标 App，再回到这里。"];
+        return;
+    }
+    NSString *old = [self stringPreference:key];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSString *item in [old componentsSeparatedByString:@","]) {
+        NSString *trim = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trim.length && ![items containsObject:trim]) [items addObject:trim];
+    }
+    if (![items containsObject:last]) [items addObject:last];
+    [self setListValue:[items componentsJoinedByString:@","] forKey:key];
+    [self showMessage:[NSString stringWithFormat:@"已加入 %@\n%@", key, last]];
+}
+
+- (void)addLastAppNeedVPN { [self addLastAppToKey:@"needVPNApps"]; }
+- (void)addLastAppNoNeedVPN { [self addLastAppToKey:@"noNeedVPNApps"]; }
+
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AutoVPN Control" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
