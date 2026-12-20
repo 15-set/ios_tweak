@@ -70,7 +70,7 @@ static NSString *AVCurrentForegroundBundle(void) {
     return nil;
 }
 
-static void AVFinish(void) { sBusy = NO; }
+static id AVSend(id receiver, NSString *selectorName) {
     SEL sel = sel_registerName(selectorName.UTF8String);
     if (!receiver || ![receiver respondsToSelector:sel]) return nil;
     return ((id (*)(id, SEL))objc_msgSend)(receiver, sel);
@@ -182,6 +182,7 @@ static void AVStartAutomaticRules(void) {
     });
 }
 
+static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
     dispatch_async(dispatch_get_main_queue(), ^{
