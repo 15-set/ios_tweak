@@ -57,12 +57,12 @@ static BOOL AVBoolSend(id receiver, NSString *selectorName) {
     return ((BOOL (*)(id, SEL))objc_msgSend)(receiver, sel);
 }
 
-static NSString *AVCurrentForegroundBundle(void) {
+static NSArray *AVForegroundBundles(void) {
     Class controllerClass = objc_getClass("SBApplicationController");
     id controller = AVSend(controllerClass, @"sharedInstance");
     NSArray *apps = AVSend(controller, @"allApplications");
     NSMutableArray *observed = [NSMutableArray array];
-    NSString *foreground = nil;
+    NSMutableArray *foregrounds = [NSMutableArray array];
     NSUInteger appCount = [apps isKindOfClass:[NSArray class]] ? apps.count : 0;
     for (id app in apps) {
         NSString *bundle = AVSend(app, @"bundleIdentifier");
@@ -73,14 +73,14 @@ static NSString *AVCurrentForegroundBundle(void) {
         if ([bundle isEqualToString:@"com.google.ios.youtube"] || isForeground) {
             [observed addObject:[NSString stringWithFormat:@"%@/%d/%d", bundle, running, isForeground]];
         }
-        if (isForeground && !foreground) foreground = bundle;
+        if (isForeground) [foregrounds addObject:bundle];
     }
-    NSString *signature = [NSString stringWithFormat:@"apps=%lu fg=%@ obs=%@", (unsigned long)appCount, foreground ?: @"(none)", [observed componentsJoinedByString:@","]];
+    NSString *signature = [NSString stringWithFormat:@"apps=%lu fg=%@ obs=%@", (unsigned long)appCount, [foregrounds componentsJoinedByString:@"|"], [observed componentsJoinedByString:@","]];
     if (![signature isEqualToString:sLastScanSignature]) {
         sLastScanSignature = [signature copy];
         AVLog([NSString stringWithFormat:@"foreground-scan %@", signature]);
     }
-    return foreground;
+    return foregrounds;
 }
 
 static id AVSend(id receiver, NSString *selectorName) {
@@ -147,25 +147,37 @@ static void AVDisconnect(void) {
 
 static void AVAutoEvaluateForeground(void) {
     if (!AVEnabled()) return;
-    NSString *bundle = AVCurrentForegroundBundle();
-    if ([bundle isEqualToString:sLastForegroundBundle]) return;
-    sLastForegroundBundle = [bundle copy];
+    NSArray *foregrounds = AVForegroundBundles();
+    NSString *signature = [foregrounds componentsJoinedByString:@"|"];
+    if ([signature isEqualToString:sLastForegroundBundle]) return;
+    sLastForegroundBundle = [signature copy];
 
-    if (bundle.length && ![bundle isEqualToString:@"com.apple.Preferences"] &&
-        ![bundle isEqualToString:@"com.apple.springboard"]) {
-        CFPreferencesSetAppValue(CFSTR("lastForegroundApp"), (__bridge CFStringRef)bundle, (__bridge CFStringRef)kAVDomain);
-        CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+    NSString *remember = nil;
+    for (NSString *candidate in foregrounds) {
+        if (![candidate isEqualToString:@"com.apple.Preferences"] &&
+            ![candidate isEqualToString:@"com.apple.springboard"]) {
+            remember = candidate;
+            break;
+        }
     }
+    if (remember)
+        CFPreferencesSetAppValue(CFSTR("lastForegroundApp"), (__bridge CFStringRef)remember, (__bridge CFStringRef)kAVDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
 
     NSString *need = AVPref(@"needVPNApps", @"");
     NSString *noNeed = AVPref(@"noNeedVPNApps", @"");
-    if (AVListContains(need, bundle)) {
-        AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", bundle]);
+    NSString *needHit = nil, *noNeedHit = nil;
+    for (NSString *candidate in foregrounds) {
+        if (AVListContains(need, candidate)) { needHit = candidate; break; }
+        if (AVListContains(noNeed, candidate)) { noNeedHit = candidate; }
+    }
+    if (needHit) {
+        AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", needHit]);
         AVConnect();
-    } else if (AVListContains(noNeed, bundle)) {
-        AVLog([NSString stringWithFormat:@"auto app-no-need bundle=%@", bundle]);
+    } else if (noNeedHit) {
+        AVLog([NSString stringWithFormat:@"auto app-no-need bundle=%@", noNeedHit]);
         AVDisconnect();
-    } else if (!bundle.length && [AVPref(@"turnOffOnSpringBoard", @NO) boolValue]) {
+    } else if (!foregrounds.count && [AVPref(@"turnOffOnSpringBoard", @NO) boolValue]) {
         AVLog(@"auto home disconnect");
         AVDisconnect();
     }
@@ -173,8 +185,9 @@ static void AVAutoEvaluateForeground(void) {
 
 static void AVForceScanNow(void) {
     NSString *enabled = AVEnabled() ? @"1" : @"0";
-    NSString *bundle = AVCurrentForegroundBundle();
-    AVLog([NSString stringWithFormat:@"manual-scan enabled=%@ fg=%@", enabled, bundle ?: @"(none)"]);
+    NSArray *foregrounds = AVForegroundBundles();
+    NSString *list = foregrounds.count ? [foregrounds componentsJoinedByString:@"|"] : @"(none)";
+    AVLog([NSString stringWithFormat:@"manual-scan enabled=%@ fg=%@", enabled, list]);
 }
 
 static void AVLockStateChanged(int token) {
