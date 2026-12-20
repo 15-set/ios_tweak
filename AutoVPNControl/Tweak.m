@@ -21,6 +21,11 @@ static int sLockToken = 0;
 
 static void AVLog(NSString *line) {
     NSString *text = [line stringByAppendingString:@"\n"];
+    NSUInteger limit = 256 * 1024;
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kAVLogPath error:NULL];
+    if (attrs && [attrs fileSize] > limit) {
+        [[NSFileManager defaultManager] removeItemAtPath:kAVLogPath error:NULL];
+    }
     int fd = open(kAVLogPath.UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd >= 0) { write(fd, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]); close(fd); }
 }
@@ -194,8 +199,9 @@ static void AVForceScanNow(void) {
 static void AVLockStateChanged(int token) {
     uint64_t state = 0;
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
+    BOOL wasLocked = sLocked;
     sLocked = (state != 0);
-    if (state && AVEnabled() && [AVPref(@"turnOffWhenLocked", @NO) boolValue]) {
+    if (sLocked && !wasLocked && AVEnabled() && [AVPref(@"turnOffWhenLocked", @NO) boolValue]) {
         AVLog(@"auto lock disconnect");
         AVDisconnect();
     }
@@ -207,7 +213,7 @@ static void AVStartAutomaticRules(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         sTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(sTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 1500 * NSEC_PER_MSEC, 250 * NSEC_PER_MSEC);
+        dispatch_source_set_timer(sTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 2 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
         static int ticks = 0;
         dispatch_source_set_event_handler(sTimer, ^{
             if (sLocked) return;
@@ -222,7 +228,7 @@ static void AVStartAutomaticRules(void) {
         notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
             AVLockStateChanged(token);
         });
-        AVLog(@"automatic rules started interval=1500ms");
+        AVLog(@"automatic rules started interval=2000ms");
     });
 }
 
@@ -244,5 +250,5 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.scan"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     AVStartAutomaticRules();
-    AVLog([NSString stringWithFormat:@"loaded springboard build=0.2.6 enabled=%@ multi-foreground=1", AVEnabled() ? @"1" : @"0"]);
+    AVLog([NSString stringWithFormat:@"loaded springboard build=0.2.7 enabled=%@ multi-foreground=1", AVEnabled() ? @"1" : @"0"]);
 }
