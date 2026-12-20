@@ -1,6 +1,6 @@
 # VPN Interface Probe (read-only)
 
-This independent jailbreak tweak is an experimental diagnostic for iOS 15. It checks selected NetworkExtension classes and selectors in the Settings process, then requests a read-only load through the private configuration manager and records only callback success/failure plus configuration count. It never logs profile names, addresses, credentials, or VPN state; it does not alter a configuration or start/stop a tunnel.
+This independent jailbreak tweak is an experimental diagnostic for iOS 15. In the Settings process it loads configurations, then records each configuration's display name, identifier, whether an `NEVPNConnection` object can be created, and its numeric status. It never calls `startVPNTunnel` or `stopVPNTunnel`, and it does not alter configurations.
 
 ## Build
 
@@ -8,7 +8,7 @@ The GitHub Actions workflow `.github/workflows/build-vpn-probe.yml` builds a `ro
 
 ## Device test
 
-Install only if you understand this is a diagnostic package. Open Settings once, then wait a few seconds and inspect `/var/mobile/Library/Preferences/com.15set.vpnprobe.log`. The log includes selected class/selector names plus a configuration count/error flag; it omits profile names, server addresses, credentials, and active state.
+Install only if you understand this is a diagnostic package. Open Settings once, then wait a few seconds and inspect `/var/mobile/Library/Preferences/com.15set.vpnprobe.log`. The log includes configuration names and identifiers (needed to select the user's own VPN), connection-creation success, and numeric status. It does not log server addresses, credentials, or tunnel payloads.
 
 ## Next gate
 
