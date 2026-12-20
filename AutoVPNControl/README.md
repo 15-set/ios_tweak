@@ -1,16 +1,16 @@
 # AutoVPNControl — independent experimental controller
 
-This is an original tweak, not a copy of AutoVPN and not a license workaround. Version 0.1 only validates explicit connect/disconnect of the user-selected configured VPN. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
+This is an original tweak, not a copy of AutoVPN and not a license workaround. Version 0.2 keeps explicit manual control and adds optional foreground-app, Home screen, and lock rules. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
-## Scope of 0.1
+## Scope of 0.2
 
-- Stores an enabled flag and a selected VPN display name in `com.15set.autovpncontrol`.
-- Provides Connect selected VPN and Disconnect selected VPN actions.
-- Uses the runtime NetworkExtension objects already confirmed on this device.
-- Logs only operation, selected display name, result, and numeric error/status to `/var/mobile/Library/Preferences/com.15set.autovpncontrol.log`.
-- Does not touch any license/activation file and does not modify other VPN profiles.
+- Keeps manual connect/disconnect.
+- Adds optional foreground-app rules using comma-separated bundle IDs.
+- Adds optional disconnect on Home screen and lock.
+- The controller polls only every 1.5 seconds, caches the last foreground bundle, and performs no repeated action while the foreground app is unchanged.
+- The Preferences page can remember the last non-Settings foreground app and append it to either rule list.
 
-Automatic App/lock/home-screen rules are deliberately not included until manual connect and disconnect are verified on the target phone. This is a safety gate: a wrong profile mapping or permission failure must not cause repeated background VPN transitions.
+This build deliberately does not include “kill app then disconnect” or background-player exceptions yet. Those require separate device verification so a suspended/background app is not mistaken for a user leaving it.
 
 ## Build
 
