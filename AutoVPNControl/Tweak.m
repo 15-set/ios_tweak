@@ -15,6 +15,7 @@ static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set
 static id sConnection = nil;
 static BOOL sBusy = NO;
 static NSString *sLastForegroundBundle = nil;
+static BOOL sLocked = NO;
 static NSString *sLastScanSignature = nil;
 static int sLockToken = 0;
 
@@ -200,7 +201,6 @@ static void AVLockStateChanged(int token) {
     }
 }
 
-static BOOL sLocked = NO;
 static dispatch_source_t sTimer = nil;
 
 static void AVStartAutomaticRules(void) {
