@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.2.1：先打开目标 App，再回这里添加；也可以直接添加 YouTube。启用后前台 App 每约 1.5 秒检查一次。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.2.6：先打开目标 App，再回这里添加；也可以直接添加 YouTube。启用后前台 App 每约 1.5 秒检查一次。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict>
             <key>cell</key><string>PSLinkListCell</string><key>label</key><string>选择 VPN</string><key>key</key><string>selectedVPN</string><key>default</key><string>LightXtreme VPN</string><key>defaults</key><string>com.15set.autovpncontrol</string>
