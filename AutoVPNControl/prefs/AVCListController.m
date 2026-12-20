@@ -6,6 +6,7 @@
 static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 
 @interface AVCListController : PSListController
+- (void)showMessage:(NSString *)message;
 @end
 
 @implementation AVCListController
