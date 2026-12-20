@@ -1,12 +1,12 @@
 Package: com.netskao.batterycycleembedded
 Name: 手机亮屏
-Version: 0.6.5
+Version: 0.6.6
 Architecture: iphoneos-arm64e
 Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
  在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
  SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
  0.6.4 修复 0.6.2 引入的回归(点亮也判成熄屏、亮屏几乎不涨)：亮灭改回以 displayStatus 实时状态为准，事件仅触发即时重算、不写死状态。
- 0.6.5 修复切换「过去24小时/过去10天」时电池页闪跳：改用 -specifiers 数据源级并入入口行，取消事后插入与延迟二次刷新，表格一次成型。
+ 0.6.6 修复 0.6.5 引入的入口行消失：移除无效的数据源级 -specifiers hook(iOS15 电池页 reload 不走该 getter)，恢复 insertContiguousSpecifiers 同步插入让行显示；不闪跳——去掉 dispatch_after 延迟与 prepareSpecifiersMetadata 全表重刷，插入与系统刷新同帧完成。
 Maintainer: Huayuarc, King
 Author: Ntonia, King
 Section: Tweaks
