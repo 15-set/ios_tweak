@@ -95,6 +95,12 @@ static NSString * const kAVSelDomain = @"com.15set.autovpncontrol";
 
 @end
 
+@interface AVNeedListController : AVAppListController
+@end
+
+@interface AVNoNeedListController : AVAppListController
+@end
+
 @implementation AVNeedListController
 - (NSString *)prefKey { return @"needVPNApps"; }
 @end
