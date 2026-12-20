@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -23,6 +24,12 @@ static void VPListMethods(Class cls, BOOL classMethods) {
     for (unsigned int i = 0; i < count; i++) {
         const char *sel = sel_getName(method_getName(methods[i]));
         if (!sel) continue;
+        BOOL interesting = strstr(sel, "sharedManager") || strstr(sel, "loadConfigurations") ||
+            strstr(sel, "loadedConfigurations") || strstr(sel, "hasReadPermission") ||
+            strstr(sel, "connection") || strstr(sel, "status") ||
+            strstr(sel, "startVPNTunnel") || strstr(sel, "stopVPNTunnel") ||
+            strstr(sel, "loadedManagers");
+        if (!interesting) continue;
         char line[1024];
         snprintf(line, sizeof(line), "%s %s %s\n",
                  classMethods ? "+" : "-", class_getName(cls), sel);
@@ -39,7 +46,7 @@ __attribute__((constructor)) static void VPNProbeInit(void) {
     if (!bundle || (strcmp(bundle, "com.apple.Preferences") &&
                     strcmp(bundle, "com.apple.springboard"))) return;
 
-    VPWrite("\nVPNProbe targeted read-only v2 START\n");
+    VPWrite("\nVPNProbe read-only v3 START\n");
     void *h = dlopen("/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension", RTLD_LAZY | RTLD_LOCAL);
     VPWrite(h ? "NetworkExtension dlopen=ok\n" : "NetworkExtension dlopen=failed\n");
 
@@ -60,7 +67,31 @@ __attribute__((constructor)) static void VPNProbeInit(void) {
             VPListMethods(cls, YES);
         }
     }
-    snprintf(countLine, sizeof(countLine), "targeted-hits=%d\nEND\n", hits);
+    snprintf(countLine, sizeof(countLine), "targeted-hits=%d\n", hits);
     VPWrite(countLine);
-    if (h) dlclose(h);
+
+    Class managerClass = objc_getClass("NEConfigurationManager");
+    if (managerClass) {
+        id manager = ((id (*)(id, SEL))objc_msgSend)(managerClass, sel_registerName("sharedManager"));
+        if (manager) {
+            VPWrite("config-load-request=sent\n");
+            void (^completion)(NSArray *, NSError *) = ^(NSArray *configs, NSError *error) {
+                char result[128];
+                if (error) {
+                    snprintf(result, sizeof(result), "config-load=error count=0\n");
+                } else {
+                    snprintf(result, sizeof(result), "config-load=ok count=%lu\n", (unsigned long)configs.count);
+                }
+                VPWrite(result);
+            };
+            ((void (*)(id, SEL, id, id))objc_msgSend)(manager,
+                sel_registerName("loadConfigurationsWithCompletionQueue:handler:"),
+                dispatch_get_main_queue(), completion);
+        } else {
+            VPWrite("config-manager=unavailable\n");
+        }
+    } else {
+        VPWrite("config-manager-class=absent\n");
+    }
+    VPWrite("END\n");
 }
