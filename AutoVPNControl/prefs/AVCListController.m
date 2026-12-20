@@ -83,8 +83,19 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     [self showMessage:[NSString stringWithFormat:@"已加入 %@\n%@", key, last]];
 }
 
-- (void)addLastAppNeedVPN { [self addLastAppToKey:@"needVPNApps"]; }
-- (void)addLastAppNoNeedVPN { [self addLastAppToKey:@"noNeedVPNApps"]; }
+- (void)addYouTubeNeedVPN {
+    NSString *key = @"needVPNApps";
+    NSString *youtube = @"com.google.ios.youtube";
+    NSString *old = [self stringPreference:key];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSString *item in [old componentsSeparatedByString:@","]) {
+        NSString *trim = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trim.length && ![items containsObject:trim]) [items addObject:trim];
+    }
+    if (![items containsObject:youtube]) [items addObject:youtube];
+    [self setListValue:[items componentsJoinedByString:@","] forKey:key];
+    [self showMessage:@"已加入 YouTube（com.google.ios.youtube）"];
+}
 
 - (void)showMessage:(NSString *)message {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AutoVPN Control" message:message preferredStyle:UIAlertControllerStyleAlert];
