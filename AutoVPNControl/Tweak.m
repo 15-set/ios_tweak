@@ -193,26 +193,31 @@ static void AVForceScanNow(void) {
 static void AVLockStateChanged(int token) {
     uint64_t state = 0;
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
+    sLocked = (state != 0);
     if (state && AVEnabled() && [AVPref(@"turnOffWhenLocked", @NO) boolValue]) {
         AVLog(@"auto lock disconnect");
         AVDisconnect();
     }
 }
 
+static BOOL sLocked = NO;
+static dispatch_source_t sTimer = nil;
+
 static void AVStartAutomaticRules(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 1500 * NSEC_PER_MSEC, 250 * NSEC_PER_MSEC);
+        sTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(sTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 1500 * NSEC_PER_MSEC, 250 * NSEC_PER_MSEC);
         static int ticks = 0;
-        dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_set_event_handler(sTimer, ^{
+            if (sLocked) return;
             ticks++;
             if (ticks % 20 == 0) {
                 AVLog([NSString stringWithFormat:@"tick enabled=%@", AVEnabled() ? @"1" : @"0"]);
             }
             AVAutoEvaluateForeground();
         });
-        dispatch_resume(timer);
+        dispatch_resume(sTimer);
 
         notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
             AVLockStateChanged(token);
@@ -239,5 +244,5 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.scan"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     AVStartAutomaticRules();
-    AVLog([NSString stringWithFormat:@"loaded springboard build=0.2.5 enabled=%@ multi-foreground=1", AVEnabled() ? @"1" : @"0"]);
+    AVLog([NSString stringWithFormat:@"loaded springboard build=0.2.6 enabled=%@ multi-foreground=1", AVEnabled() ? @"1" : @"0"]);
 }
