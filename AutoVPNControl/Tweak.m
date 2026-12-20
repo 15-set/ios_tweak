@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.3.0";
+static NSString * const kAVBuild = @"0.3.1";
 
 static id sConnection = nil;
 static BOOL sBusy = NO;
@@ -224,10 +224,16 @@ static NSString *AVCurrentSSID(void) {
 }
 
 static BOOL AVWiFiDisabled(void) {
+    NSString *configured = AVPref(@"disabledWiFiNetworks", @"");
+    if (![configured isKindOfClass:[NSString class]] || !configured.length) return NO;
+    static NSString *cachedSSID = nil;
+    static NSTimeInterval cachedAt = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (cachedAt && (now - cachedAt) < 20.0) return AVListContains(configured, cachedSSID ?: @"");
     NSString *ssid = AVCurrentSSID();
-    if (!ssid.length) return NO;
-    id list = AVPref(@"disabledWiFiNetworks", @"");
-    return AVListContains([list isKindOfClass:[NSString class]] ? list : @"", ssid);
+    cachedSSID = [ssid copy];
+    cachedAt = now;
+    return AVListContains(configured, ssid ?: @"");
 }
 
 static void AVAutoEvaluateForeground(void) {
@@ -313,7 +319,10 @@ static NSArray *AVInstalledAppList(void) {
         NSString *bundle = AVSend(app, @"bundleIdentifier");
         if (![bundle isKindOfClass:[NSString class]] || !bundle.length) continue;
         if ([bundle hasPrefix:@"com.apple."]) continue;
-        NSString *name = AVSend(app, @"displayName");
+        NSString *name = nil;
+        SEL nameSel = sel_registerName("displayName");
+        if ([app respondsToSelector:nameSel])
+            name = ((id (*)(id, SEL))objc_msgSend)(app, nameSel);
         if (![name isKindOfClass:[NSString class]] || !name.length) name = bundle;
         [list addObject:@{@"id": bundle, @"name": name}];
     }
@@ -394,10 +403,16 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.respring"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.refreshapps"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     AVStartAutomaticRules();
-    AVRefreshAppList();
     AVLog([NSString stringWithFormat:@"loaded springboard build=%@ enabled=%@", kAVBuild, AVEnabled() ? @"1" : @"0"]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            AVRefreshAppList();
+        }
+    });
     if (AVEnabled() && AVFlag(@"turnOnAfterRespring")) {
-        AVLog(@"auto respring connect");
-        AVConnect();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            AVLog(@"auto respring connect");
+            AVConnect();
+        });
     }
 }
