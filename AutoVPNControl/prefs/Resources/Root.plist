@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key><string>AutoVPN Control</string>
+    <key>items</key>
+    <array>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.1 版先验证手动连接和断开。确认稳定后再加入按 App、锁屏和回到桌面的自动规则。</string></dict>
+        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
+        <dict>
+            <key>cell</key><string>PSLinkListCell</string><key>label</key><string>选择 VPN</string><key>key</key><string>selectedVPN</string><key>default</key><string>LightXtreme VPN</string><key>defaults</key><string>com.15set.autovpncontrol</string>
+            <key>validTitles</key><array>
+                <string>EASY VPN</string><string>LightXtreme VPN</string><string>一键连加速</string><string>番石榴</string><string>com.apple.preferences.networkprivacy</string><string>快柠檬</string><string>Shadowrocket</string><string>VPN Rocket</string><string>ProxyEngine</string><string>VPN cat</string><string>eVPN</string><string>快连</string><string>Jump VPN</string>
+            </array>
+            <key>validValues</key><array>
+                <string>EASY VPN</string><string>LightXtreme VPN</string><string>一键连加速</string><string>番石榴</string><string>com.apple.preferences.networkprivacy</string><string>快柠檬</string><string>Shadowrocket</string><string>VPN Rocket</string><string>ProxyEngine</string><string>VPN cat</string><string>eVPN</string><string>快连</string><string>Jump VPN</string>
+            </array>
+        </dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>测试操作</string><key>footerText</key><string>点击后只作用于上面选定的 VPN。不会修改其他配置。</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>连接选中的 VPN</string><key>action</key><string>connectSelected</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>断开选中的 VPN</string><key>action</key><string>disconnectSelected</string></dict>
+    </array>
+</dict>
+</plist>
