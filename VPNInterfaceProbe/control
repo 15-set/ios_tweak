@@ -1,6 +1,6 @@
 Package: com.15set.vpninterfaceprobe
 Name: VPN Interface Probe
-Version: 0.1.0
+Version: 0.2.0
 Architecture: iphoneos-arm64
 Description: Read-only runtime class and selector probe for experimental iOS VPN interface research. Does not read or change VPN configurations.
 Maintainer: 15-set
