@@ -16,15 +16,6 @@ static void VPWrite(const char *s) {
     close(fd);
 }
 
-static BOOL VPRelevant(const char *name) {
-    if (!name) return NO;
-    return strstr(name, "NEConfigurationManager") ||
-           strstr(name, "NEConfiguration") ||
-           strstr(name, "NEVPNConnection") ||
-           strstr(name, "NEVPNManager") ||
-           strstr(name, "NETunnelProviderManager");
-}
-
 static void VPListMethods(Class cls, BOOL classMethods) {
     Class target = classMethods ? object_getClass(cls) : cls;
     unsigned int count = 0;
@@ -48,35 +39,28 @@ __attribute__((constructor)) static void VPNProbeInit(void) {
     if (!bundle || (strcmp(bundle, "com.apple.Preferences") &&
                     strcmp(bundle, "com.apple.springboard"))) return;
 
-    VPWrite("\nVPNProbe read-only v1 START\n");
+    VPWrite("\nVPNProbe targeted read-only v2 START\n");
     void *h = dlopen("/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension", RTLD_LAZY | RTLD_LOCAL);
     VPWrite(h ? "NetworkExtension dlopen=ok\n" : "NetworkExtension dlopen=failed\n");
 
     int total = objc_getClassList(NULL, 0);
-    if (total < 1 || total > 50000) {
-        VPWrite("class-list unavailable\nEND\n");
-        return;
-    }
-    Class *classes = (Class *)calloc((size_t)total, sizeof(Class));
-    if (!classes) {
-        VPWrite("class-list allocation failed\nEND\n");
-        return;
-    }
-    int actual = objc_getClassList(classes, total);
+    char countLine[128];
+    snprintf(countLine, sizeof(countLine), "class-list-count=%d\n", total);
+    VPWrite(countLine);
+    const char *targets[] = {"NEConfigurationManager", "NEConfiguration", "NEVPNConnection", "NEVPNManager", "NETunnelProviderManager", NULL};
     int hits = 0;
-    for (int i = 0; i < actual; i++) {
-        const char *name = class_getName(classes[i]);
-        if (!VPRelevant(name)) continue;
-        hits++;
-        char line[512];
-        snprintf(line, sizeof(line), "CLASS %s\n", name);
+    for (int i = 0; targets[i]; i++) {
+        Class cls = objc_getClass(targets[i]);
+        char line[256];
+        snprintf(line, sizeof(line), "TARGET %s %s\n", targets[i], cls ? "present" : "absent");
         VPWrite(line);
-        VPListMethods(classes[i], NO);
-        VPListMethods(classes[i], YES);
+        if (cls) {
+            hits++;
+            VPListMethods(cls, NO);
+            VPListMethods(cls, YES);
+        }
     }
-    char summary[128];
-    snprintf(summary, sizeof(summary), "class-count=%d relevant-classes=%d\nEND\n", actual, hits);
-    VPWrite(summary);
-    free(classes);
+    snprintf(countLine, sizeof(countLine), "targeted-hits=%d\nEND\n", hits);
+    VPWrite(countLine);
     if (h) dlclose(h);
 }
