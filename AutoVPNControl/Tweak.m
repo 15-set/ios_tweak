@@ -171,6 +171,12 @@ static void AVAutoEvaluateForeground(void) {
     }
 }
 
+static void AVForceScanNow(void) {
+    NSString *enabled = AVEnabled() ? @"1" : @"0";
+    NSString *bundle = AVCurrentForegroundBundle();
+    AVLog([NSString stringWithFormat:@"manual-scan enabled=%@ fg=%@", enabled, bundle ?: @"(none)"]);
+}
+
 static void AVLockStateChanged(int token) {
     uint64_t state = 0;
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
@@ -201,6 +207,7 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect();
+        else if ([notification isEqualToString:@"com.15set.autovpncontrol.scan"]) AVForceScanNow();
     });
 }
 
@@ -210,6 +217,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.connect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.scan"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     AVStartAutomaticRules();
     AVLog(@"loaded springboard");
 }
