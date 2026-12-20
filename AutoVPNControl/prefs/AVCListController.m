@@ -7,6 +7,7 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 
 @interface AVCListController : PSListController
 - (void)showMessage:(NSString *)message;
+- (void)scanForegroundNow;
 @end
 
 @implementation AVCListController
@@ -81,6 +82,11 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     if (![items containsObject:last]) [items addObject:last];
     [self setListValue:[items componentsJoinedByString:@","] forKey:key];
     [self showMessage:[NSString stringWithFormat:@"已加入 %@\n%@", key, last]];
+}
+
+- (void)scanForegroundNow {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.scan"), NULL, NULL, true);
+    [self showMessage:@"已请求扫描一次前台 App，请稍后查看日志里的 foreground-scan / manual-scan。"];
 }
 
 - (void)addYouTubeNeedVPN {
