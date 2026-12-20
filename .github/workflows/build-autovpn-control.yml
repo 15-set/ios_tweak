@@ -1,0 +1,63 @@
+name: build-autovpn-control
+
+on:
+  push:
+    branches: [autovpn-control-src]
+    paths:
+      - 'AutoVPNControl/**'
+      - '.github/workflows/build-autovpn-control.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: AutoVPNControl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Xcode and roothide Theos
+        run: |
+          set -euo pipefail
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          brew install xz
+
+      - name: Build roothide deb
+        id: build
+        run: |
+          set -euo pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make package FINALPACKAGE=1
+          DEB=$(find packages -type f -name '*.deb' -print -quit)
+          test -n "$DEB"
+          ar -t "$DEB"
+          mkdir -p "$RUNNER_TEMP/debcheck"
+          (cd "$RUNNER_TEMP/debcheck" && ar -x "$GITHUB_WORKSPACE/AutoVPNControl/$DEB")
+          for archive in "$RUNNER_TEMP"/debcheck/*.tar.*; do test -f "$archive"; tar -tf "$archive"; done
+          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoVPNControl-roothide-deb
+          path: AutoVPNControl/${{ steps.build.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 14
