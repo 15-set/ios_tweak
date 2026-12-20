@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.2.6：先打开目标 App，再回这里添加；也可以直接添加 YouTube。启用后前台 App 每约 1.5 秒检查一次。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.2.7：先打开目标 App，再回这里添加；也可以直接添加 YouTube。启用后前台 App 每约 2 秒检查一次。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict>
             <key>cell</key><string>PSLinkListCell</string><key>label</key><string>选择 VPN</string><key>key</key><string>selectedVPN</string><key>default</key><string>LightXtreme VPN</string><key>defaults</key><string>com.15set.autovpncontrol</string>
@@ -16,7 +16,7 @@
                 <string>EASY VPN</string><string>LightXtreme VPN</string><string>一键连加速</string><string>番石榴</string><string>com.apple.preferences.networkprivacy</string><string>快柠檬</string><string>Shadowrocket</string><string>VPN Rocket</string><string>ProxyEngine</string><string>VPN cat</string><string>eVPN</string><string>快连</string><string>Jump VPN</string>
             </array>
         </dict>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则（测试版）</string><key>footerText</key><string>启用控制后，前台 App 每约 1.5 秒检查一次；锁屏/回到桌面可自动断开。先打开目标 App，再回这里点“加入最近 App”。多个 bundle ID 用英文逗号分隔。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则（测试版）</string><key>footerText</key><string>启用控制后，前台 App 每约 2 秒检查一次；锁屏/回到桌面可自动断开。先打开目标 App，再回这里点“加入最近 App”。多个 bundle ID 用英文逗号分隔。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>回到桌面自动断开</string><key>key</key><string>turnOffOnSpringBoard</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏自动断开</string><key>key</key><string>turnOffWhenLocked</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>需要 VPN 的 App IDs</string><key>key</key><string>needVPNApps</string><key>default</key><string></string><key>defaults</key><string>com.15set.autovpncontrol</string><key>placeholder</key><string>bundle.id,another.bundle.id</string></dict>
