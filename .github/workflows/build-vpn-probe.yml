@@ -1,0 +1,55 @@
+name: build-vpn-interface-probe
+
+on:
+  push:
+    branches: [vpn-interface-probe]
+    paths:
+      - 'VPNInterfaceProbe/**'
+      - '.github/workflows/build-vpn-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: VPNInterfaceProbe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Xcode and Theos
+        run: |
+          set -euo pipefail
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Install package tools
+        run: brew install ldid dpkg xz
+
+      - name: Build Roothide package
+        run: |
+          set -euo pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make package FINALPACKAGE=1
+          DEB=$(find packages -type f -name '*.deb' -print -quit)
+          test -n "$DEB"
+          dpkg-deb -I "$DEB"
+          dpkg-deb -c "$DEB"
+          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
+        id: build
+
+      - name: Upload diagnostic package
+        uses: actions/upload-artifact@v4
+        with:
+          name: VPNInterfaceProbe-roothide-deb
+          path: VPNInterfaceProbe/${{ steps.build.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 14
