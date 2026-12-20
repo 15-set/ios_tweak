@@ -204,7 +204,14 @@ static void AVStartAutomaticRules(void) {
     dispatch_once(&onceToken, ^{
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 1500 * NSEC_PER_MSEC, 250 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(timer, ^{ AVAutoEvaluateForeground(); });
+        static int ticks = 0;
+        dispatch_source_set_event_handler(timer, ^{
+            ticks++;
+            if (ticks % 20 == 0) {
+                AVLog([NSString stringWithFormat:@"tick enabled=%@", AVEnabled() ? @"1" : @"0"]);
+            }
+            AVAutoEvaluateForeground();
+        });
         dispatch_resume(timer);
 
         notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
@@ -232,5 +239,5 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.scan"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     AVStartAutomaticRules();
-    AVLog(@"loaded springboard");
+    AVLog([NSString stringWithFormat:@"loaded springboard build=0.2.5 enabled=%@ multi-foreground=1", AVEnabled() ? @"1" : @"0"]);
 }
