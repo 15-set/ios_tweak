@@ -30,10 +30,17 @@ jobs:
           git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
-      - name: Install package tools
-        run: brew install ldid dpkg xz
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          brew install xz
 
       - name: Build Roothide package
+        id: build
         run: |
           set -euo pipefail
           export THEOS_PACKAGE_SCHEME=roothide
@@ -41,10 +48,14 @@ jobs:
           make package FINALPACKAGE=1
           DEB=$(find packages -type f -name '*.deb' -print -quit)
           test -n "$DEB"
-          dpkg-deb -I "$DEB"
-          dpkg-deb -c "$DEB"
+          ar -t "$DEB"
+          mkdir -p "$RUNNER_TEMP/debcheck"
+          (cd "$RUNNER_TEMP/debcheck" && ar -x "$GITHUB_WORKSPACE/VPNInterfaceProbe/$DEB")
+          for archive in "$RUNNER_TEMP"/debcheck/*.tar.*; do
+            test -f "$archive"
+            tar -tf "$archive"
+          done
           echo "deb=$DEB" >> "$GITHUB_OUTPUT"
-        id: build
 
       - name: Upload diagnostic package
         uses: actions/upload-artifact@v4
