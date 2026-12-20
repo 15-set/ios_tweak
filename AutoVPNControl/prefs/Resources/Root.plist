@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.1 版先验证手动连接和断开。确认稳定后再加入按 App、锁屏和回到桌面的自动规则。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.2.1：先打开目标 App，再回这里添加；也可以直接添加 YouTube。启用后前台 App 每约 1.5 秒检查一次。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict>
             <key>cell</key><string>PSLinkListCell</string><key>label</key><string>选择 VPN</string><key>key</key><string>selectedVPN</string><key>default</key><string>LightXtreme VPN</string><key>defaults</key><string>com.15set.autovpncontrol</string>
@@ -20,7 +20,7 @@
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>回到桌面自动断开</string><key>key</key><string>turnOffOnSpringBoard</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏自动断开</string><key>key</key><string>turnOffWhenLocked</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>需要 VPN 的 App IDs</string><key>key</key><string>needVPNApps</string><key>default</key><string></string><key>defaults</key><string>com.15set.autovpncontrol</string><key>placeholder</key><string>bundle.id,another.bundle.id</string></dict>
-        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>加入最近前台 App（需要 VPN）</string><key>action</key><string>addLastAppNeedVPN</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>直接加入 YouTube（需要 VPN）</string><key>action</key><string>addYouTubeNeedVPN</string></dict>
         <dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>不需要 VPN 的 App IDs</string><key>key</key><string>noNeedVPNApps</string><key>default</key><string></string><key>defaults</key><string>com.15set.autovpncontrol</string><key>placeholder</key><string>bundle.id,another.bundle.id</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>加入最近前台 App（不需要 VPN）</string><key>action</key><string>addLastAppNoNeedVPN</string></dict>
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>测试操作</string><key>footerText</key><string>点击后只作用于上面选定的 VPN。不会修改其他配置。</string></dict>
