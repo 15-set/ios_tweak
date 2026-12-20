@@ -657,6 +657,24 @@ Tag: compatible_min::ios15.0
 Name: 键盘流畅度（RootHide）
 Author: ColorBlack
 
+Package: com.ntonia.picsewcc
+Architecture: iphoneos-arm64e
+Version: 1.1.1+roothide
+Maintainer: Ntonia
+Installed-Size: 392
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/PicsewCC模块-1.1.1-roothide.deb
+Size: 70276
+MD5sum: e06122164ea47b052199f7c7c417aa7b
+SHA1: ceaae0fd9e2d14c9d8454d40bb2c0567be537592
+SHA256: dd5bebaac0e43a17a9a4ff4c39551305f5d7d45fc8048c0b5fa48f71ba0c79e1
+SHA512: 622e5d0eed327efe741f7593318b5c2c57690f56799693e37b0cf87b1e61090855d730ccafe0299d6c6cbbd47c8348cfa00cbd1870841d801c61db6b22601e0a
+Section: 插件
+Description: picsew长截图录屏cc模块，点击模块即可开始，第一次震动代表开始录制，第二次震动代表停止录制，等待Picsew软件弹窗即可（前提要有软件）。——————0.5秒后立即录制，为了避免录制到控制中心，帮你点击模块立即收回控制中心，可自行切换模块大小与素材
+Name: Picsew-cc模块
+Icon: https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a7/79/05/a7790535-af8f-e78e-1c0f-c9836af852f2/AppIcon-0-0-1x_U007epad-0-1-0-85-220.jpeg/512x512bb.jpg
+Author: Ntonia
+
 Package: byg.iosios.net.events
 Architecture: iphoneos-arm64
 Version: 1.0
