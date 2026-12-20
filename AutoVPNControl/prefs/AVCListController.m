@@ -85,6 +85,7 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)addLastAppNeedVPN { [self addLastAppToKey:@"needVPNApps"]; }
 - (void)addLastAppNoNeedVPN { [self addLastAppToKey:@"noNeedVPNApps"]; }
 
+- (void)showMessage:(NSString *)message {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AutoVPN Control" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
