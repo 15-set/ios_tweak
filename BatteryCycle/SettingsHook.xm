@@ -1,5 +1,14 @@
 // BatteryCycleEmbeddedSettings.xm v29 — 自包含插件「手机亮屏」
 //
+// v0.6.5 修复：电池页切换「过去24小时/过去10天」时当前页面闪跳。
+//   根因：切换时间段触发系统 -reloadSpecifiers 重建表格，v0.6.4 的 hook 在 %orig
+//   之后 dispatch_after 0.05s 再 insertContiguousSpecifiers + prepareSpecifiersMetadata
+//   把「手机亮屏」行插回，导致表格被刷两次(间隔 50ms)，肉眼可见闪跳。
+//   修法：启用源码里早已写好但从未安装的「数据源级 hook」BCTNewSpecifiers——
+//   在 -specifiers 里直接把行并入数据源，系统 reload 一次成型；删掉延迟二次注入，
+//   以及事后 insertContiguousSpecifiers/prepareSpecifiersMetadata。仅在 hook 首次
+//   安装时同步 reloadSpecifiers 一次让行即时显示(进页面一次性，非高频)。
+//
 // v0.6.4 修复：回退 v0.6.2 的错误事件判定（该版把屏幕点亮也判成熄屏，亮屏几乎不涨）。
 //   根因：真机上 hasBlankedScreen 在「点亮+熄灭」时都会触发，而 hasUnblankedScreen
 //   这个通知名在 iOS 15 上不存在；v0.6.2 把前者写死为熄屏(0)、后者写死为亮屏(1)但从不触发，
@@ -788,6 +797,8 @@ static void BCTEnsureActionMethod(Class cls) {
 static IMP BCTOrigSpecifiers = NULL;
 static IMP BCTOrigDidSelect  = NULL;
 static BOOL BCTHooksInstalled = NO;
+static BOOL BCTHooksAttempted = NO;      // v0.6.5：确保安装流程只走一次，避免重复替换污染 orig IMP
+static BOOL BCTNeedsInitialReload = NO;  // v0.6.5：首次装好数据源 hook 后同步 reload 一次让行并入
 static Class BCTHookedClass = Nil;
 
 static BOOL BCTIsMyRow(PSSpecifier *s) {
@@ -821,8 +832,10 @@ static NSArray *BCTNewSpecifiers(id self, SEL _cmd) {
         [row setProperty:BCT_ROW_ID forKey:@"identifier"];
         [row setTarget:self];
         [row setProperty:BCT_ACTION forKey:@"action"];
+        [row setProperty:@YES forKey:@"enabled"];
+        [row setProperty:@"BCTCycleTableController" forKey:@"detail"];
         [arr insertObject:row atIndex:at];
-        BCTWriteDebug([NSString stringWithFormat:@"NEW SPECIFIERS inserted at %ld", (long)at]);
+        BCTWriteDebug([NSString stringWithFormat:@"DS-SPEC inserted at %ld", (long)at]);
     }
     return arr;
 }
@@ -887,22 +900,24 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl);
 
 static IMP BCTOrigReloadSpecifiers = NULL;
 static void BCTNewReloadSpecifiers(id self, SEL _cmd) {
+    // v0.6.5：只做原始刷新。行已在 -specifiers 数据源级 hook 里并入，
+    // 不再 dispatch_after 二次注入，消除切换时间段时的表格二次刷新闪跳。
     if (BCTOrigReloadSpecifiers) ((void (*)(id, SEL))BCTOrigReloadSpecifiers)(self, _cmd);
-    NSString *cls = NSStringFromClass([self class]);
-    if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
-    if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
-    __weak id weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        id c = weakSelf;
-        if (c) BCTTryInjectBatteryPage((PSListController *)c);
-    });
 }
 
 static void BCTInstallDynamicHooks(Class cls) {
     if (!cls) return;
     if (!BCTHooksInstalled) {
         BCTEnsureActionMethod(cls);
+        // v0.6.5：先装数据源级 -specifiers hook。行成为数据源一部分，
+        // 系统每次 reload 一次成型，不需要事后 insert（那是闪跳根源）。
+        // 用 BCTOrigSpecifiers==NULL 作「未安装」判据，防止重复安装导致自递归。
+        if (!BCTOrigSpecifiers) {
+            BCTReplaceMethod(cls, @selector(specifiers),
+                             (IMP)BCTNewSpecifiers, &BCTOrigSpecifiers, "@@:");
+            BCTWriteDebug([NSString stringWithFormat:@"HOOK -specifiers installed(src=%@)",
+                           BCTOrigSpecifiers ? @"ok" : @"NULL"]);
+        }
         BCTReplaceMethod(cls, @selector(reloadSpecifiers),
                          (IMP)BCTNewReloadSpecifiers, &BCTOrigReloadSpecifiers, "v@:");
         BCTWriteDebug(@"HOOK -reloadSpecifiers installed");
@@ -928,32 +943,27 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
     NSString *cls = NSStringFromClass([ctrl class]);
     if ([cls rangeOfString:@"BatteryUI"].location == NSNotFound) return;
     if ([cls isEqualToString:@"BatteryHealthUIController"]) return;
+    // v0.6.5：数据源级 hook 已安装（行由 -specifiers 并入）。这里不再事后 insert。
+    // 只在 hook 首次装好的那一刻，同步触发一次 reloadSpecifiers 让行即时显示——
+    // 一次性、同步、无延迟，不参与切换时间段后的任何刷新路径，因此不闪跳。
+    BOOL firstCall = !BCTHooksAttempted;
+    BCTHooksAttempted = YES;
+    // BCTInstallDynamicHooks 幂等：首次装全部 hook，之后只做 didSelect 的 RE-INSTALL 检查。
     BCTInstallDynamicHooks([ctrl class]);
-    NSArray *specs = [ctrl specifiers];
-    if (![specs isKindOfClass:[NSArray class]]) return;
-    for (PSSpecifier *s in specs) if (BCTIsMyRow(s)) return;
-    NSInteger at = -1;
-    for (NSInteger i = 0; i < (NSInteger)specs.count; i++) {
-        PSSpecifier *s = specs[i];
-        if ([s isKindOfClass:[PSSpecifier class]] &&
-            [[s identifier] isEqualToString:@"BATTERY_HEALTH"]) { at = i + 1; break; }
+    if (firstCall && BCTOrigSpecifiers) {
+        BCTNeedsInitialReload = YES;
     }
-    if (at < 0 || at > (NSInteger)specs.count) return;
-    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:BCT_ROW_TITLE
-                                                      target:ctrl set:NULL get:NULL
-                                                      detail:nil cell:PSLinkCell edit:nil];
-    [row setProperty:BCT_ROW_TITLE forKey:@"title"];
-    [row setProperty:BCT_ROW_ID forKey:@"identifier"];
-    [row setTarget:ctrl];
-    [row setProperty:BCT_ACTION forKey:@"action"];
-    [row setProperty:@YES forKey:@"enabled"];
-    [row setProperty:@"BCTCycleTableController" forKey:@"detail"];
-    if (![ctrl respondsToSelector:@selector(insertContiguousSpecifiers:atIndex:animated:)]) return;
-    [ctrl insertContiguousSpecifiers:@[row] atIndex:at animated:NO];
-    if ([ctrl respondsToSelector:@selector(prepareSpecifiersMetadata)]) {
-        [ctrl prepareSpecifiersMetadata];
+    if (BCTNeedsInitialReload) {
+        BCTNeedsInitialReload = NO;
+        @try {
+            if ([ctrl respondsToSelector:@selector(reloadSpecifiers)]) {
+                [ctrl reloadSpecifiers];
+            }
+            BCTWriteDebug(@"INJECT V0.6.5 datasource single-reload");
+        } @catch (NSException *e) {
+            BCTWriteDebug([NSString stringWithFormat:@"INJECT ERROR: %@", e]);
+        }
     }
-    BCTWriteDebug([NSString stringWithFormat:@"INJECT V29 at %ld", (long)at]);
 }
 
 // ================================================================ hook：仅 Preferences 安装
@@ -992,11 +1002,11 @@ static void BCTTryInjectBatteryPage(PSListController *ctrl) {
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
         if ([bid isEqualToString:@"com.apple.Preferences"]) {
             %init(BCTPreferences);
-            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.4 loaded pid=%d bundle=%@ role=UI",
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.5 loaded pid=%d bundle=%@ role=UI",
                            getpid(), bid]);
         } else {
             // SpringBoard（及任何非 Preferences 注入目标）：只启动计时引擎
-            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.4 loaded pid=%d bundle=%@ role=ENGINE",
+            BCTWriteDebug([NSString stringWithFormat:@"CTOR BCTEmbedded v0.6.5 loaded pid=%d bundle=%@ role=ENGINE",
                            getpid(), bid]);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{

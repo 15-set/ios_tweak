@@ -135,9 +135,13 @@ jobs:
           strings "$SD" | grep -q "event=engine_start" || { echo "::error::缺串 event=engine_start"; exit 1; }
           strings "$SD" | grep -q "role=ENGINE" || { echo "::error::缺串 role=ENGINE"; exit 1; }
           strings "$SD" | grep -q "role=UI" || { echo "::error::缺串 role=UI"; exit 1; }
-          strings "$SD" | grep -q "CTOR BCTEmbedded v0.6.4" || { echo "::error::缺串 CTOR BCTEmbedded v0.6.4"; exit 1; }
+          strings "$SD" | grep -q "CTOR BCTEmbedded v0.6.5" || { echo "::error::缺串 CTOR BCTEmbedded v0.6.5"; exit 1; }
           strings "$SD" | grep -q "displayStatus" || { echo "::error::缺串 displayStatus"; exit 1; }
           strings "$SD" | grep -q "hasBlankedScreen" || { echo "::error::缺串 hasBlankedScreen"; exit 1; }
+          # v0.6.5：数据源级 hook 必须编入（消除切换时间段闪跳），且不得残留延迟二次注入的旧日志串
+          strings "$SD" | grep -q "DS-SPEC inserted" || { echo "::error::缺数据源 hook 串 DS-SPEC inserted"; exit 1; }
+          strings "$SD" | grep -q "INJECT V0.6.5 datasource single-reload" || { echo "::error::缺单次刷新串"; exit 1; }
+          if strings "$SD" | grep -q "INJECT V29 at"; then echo "::error::残留旧事后插入串 INJECT V29 at"; exit 1; fi
           # .jbroot 加载路径由 roothide scheme + Makefile 保证；本地下载后用 Python 字节校验
           echo "校验通过"
 
@@ -152,7 +156,7 @@ jobs:
           cd "$RUNNER_TEMP/art"
           git init -q
           git add -A
-          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build BatteryCycleEmbeddedSettings dylib v0.6.4"
+          git -c user.email=ci@users.noreply.github.com -c user.name="CI Builder" commit -qm "build BatteryCycleEmbeddedSettings dylib v0.6.5"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:battery-cycle-dylib-v1
           echo "dylib 已上传"
 
