@@ -17,6 +17,13 @@ static void VPWrite(const char *s) {
     close(fd);
 }
 
+static NSString *VPShort(id value) {
+    if (!value || ![value isKindOfClass:[NSString class]]) return @"(none)";
+    NSString *s = (NSString *)value;
+    if (s.length > 160) return [[s substringToIndex:160] stringByAppendingString:@"..."];
+    return s;
+}
+
 static void VPListMethods(Class cls, BOOL classMethods) {
     Class target = classMethods ? object_getClass(cls) : cls;
     unsigned int count = 0;
@@ -46,7 +53,7 @@ __attribute__((constructor)) static void VPNProbeInit(void) {
     if (!bundle || (strcmp(bundle, "com.apple.Preferences") &&
                     strcmp(bundle, "com.apple.springboard"))) return;
 
-    VPWrite("\nVPNProbe read-only v3 START\n");
+    VPWrite("\nVPNProbe read-only v4 START\n");
     void *h = dlopen("/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension", RTLD_LAZY | RTLD_LOCAL);
     VPWrite(h ? "NetworkExtension dlopen=ok\n" : "NetworkExtension dlopen=failed\n");
 
@@ -76,13 +83,38 @@ __attribute__((constructor)) static void VPNProbeInit(void) {
         if (manager) {
             VPWrite("config-load-request=sent\n");
             void (^completion)(NSArray *, NSError *) = ^(NSArray *configs, NSError *error) {
-                char result[128];
+                char result[256];
                 if (error) {
                     snprintf(result, sizeof(result), "config-load=error count=0\n");
-                } else {
-                    snprintf(result, sizeof(result), "config-load=ok count=%lu\n", (unsigned long)configs.count);
+                    VPWrite(result);
+                    return;
                 }
+                snprintf(result, sizeof(result), "config-load=ok count=%lu\n", (unsigned long)configs.count);
                 VPWrite(result);
+
+                Class connectionClass = objc_getClass("NEVPNConnection");
+                SEL nameSel = sel_registerName("name");
+                SEL identifierSel = sel_registerName("identifier");
+                SEL statusSel = sel_registerName("status");
+                SEL makeConnectionSel = sel_registerName("createConnectionForEnabledEnterpriseConfigurationWithName:");
+                for (id config in configs) {
+                    id name = nil;
+                    id identifier = nil;
+                    if ([config respondsToSelector:nameSel])
+                        name = ((id (*)(id, SEL))objc_msgSend)(config, nameSel);
+                    if ([config respondsToSelector:identifierSel])
+                        identifier = ((id (*)(id, SEL))objc_msgSend)(config, identifierSel);
+                    id connection = nil;
+                    if (connectionClass && [connectionClass respondsToSelector:makeConnectionSel] && name)
+                        connection = ((id (*)(id, SEL, id))objc_msgSend)(connectionClass, makeConnectionSel, name);
+                    long long state = -1;
+                    if (connection && [connection respondsToSelector:statusSel])
+                        state = ((long long (*)(id, SEL))objc_msgSend)(connection, statusSel);
+                    NSString *line = [NSString stringWithFormat:@"CONFIG name=%@ id=%@ connection=%@ status=%lld\n",
+                                      VPShort(name), VPShort(identifier), connection ? @"yes" : @"no", state];
+                    VPWrite(line.UTF8String);
+                }
+                VPWrite("config-map=done\n");
             };
             ((void (*)(id, SEL, id, id))objc_msgSend)(manager,
                 sel_registerName("loadConfigurationsWithCompletionQueue:handler:"),
