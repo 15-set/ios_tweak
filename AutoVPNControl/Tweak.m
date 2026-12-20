@@ -14,6 +14,7 @@ static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
 static id sConnection = nil;
 static BOOL sBusy = NO;
+static NSString *sLastForegroundBundle = nil;
 static NSString *sLastScanSignature = nil;
 static int sLockToken = 0;
 
