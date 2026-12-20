@@ -6,6 +6,7 @@
 #import <dispatch/dispatch.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <notify.h>
 #import <string.h>
 
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
@@ -13,6 +14,8 @@ static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
 static id sConnection = nil;
 static BOOL sBusy = NO;
+static NSString *sLastForegroundBundle = nil;
+static int sLockToken = 0;
 
 static void AVLog(NSString *line) {
     NSString *text = [line stringByAppendingString:@"\n"];
@@ -37,7 +40,37 @@ static NSString *AVSelectedVPN(void) {
     return [value isKindOfClass:[NSString class]] && [value length] ? value : kAVDefaultVPN;
 }
 
-static id AVSend(id receiver, NSString *selectorName) {
+static id AVSend(id receiver, NSString *selectorName);
+
+static BOOL AVListContains(NSString *list, NSString *bundle) {
+    if (!bundle.length) return NO;
+    for (NSString *item in [list componentsSeparatedByString:@","]) {
+        if ([[item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] isEqualToString:bundle]) return YES;
+    }
+    return NO;
+}
+
+static BOOL AVBoolSend(id receiver, NSString *selectorName) {
+    SEL sel = sel_registerName(selectorName.UTF8String);
+    if (!receiver || ![receiver respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(receiver, sel);
+}
+
+static NSString *AVCurrentForegroundBundle(void) {
+    Class controllerClass = objc_getClass("SBApplicationController");
+    id controller = AVSend(controllerClass, @"sharedInstance");
+    NSArray *apps = AVSend(controller, @"allApplications");
+    for (id app in apps) {
+        id state = AVSend(app, @"processState");
+        if (AVBoolSend(state, @"isForeground")) {
+            NSString *bundle = AVSend(app, @"bundleIdentifier");
+            if ([bundle isKindOfClass:[NSString class]] && bundle.length) return bundle;
+        }
+    }
+    return nil;
+}
+
+static void AVFinish(void) { sBusy = NO; }
     SEL sel = sel_registerName(selectorName.UTF8String);
     if (!receiver || ![receiver respondsToSelector:sel]) return nil;
     return ((id (*)(id, SEL))objc_msgSend)(receiver, sel);
@@ -99,7 +132,56 @@ static void AVDisconnect(void) {
     AVFinish();
 }
 
-static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+static void AVAutoEvaluateForeground(void) {
+    if (!AVEnabled()) return;
+    NSString *bundle = AVCurrentForegroundBundle();
+    if ([bundle isEqualToString:sLastForegroundBundle]) return;
+    sLastForegroundBundle = [bundle copy];
+
+    if (bundle.length && ![bundle isEqualToString:@"com.apple.Preferences"] &&
+        ![bundle isEqualToString:@"com.apple.springboard"]) {
+        CFPreferencesSetAppValue(CFSTR("lastForegroundApp"), (__bridge CFStringRef)bundle, (__bridge CFStringRef)kAVDomain);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+    }
+
+    NSString *need = AVPref(@"needVPNApps", @"");
+    NSString *noNeed = AVPref(@"noNeedVPNApps", @"");
+    if (AVListContains(need, bundle)) {
+        AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", bundle]);
+        AVConnect();
+    } else if (AVListContains(noNeed, bundle)) {
+        AVLog([NSString stringWithFormat:@"auto app-no-need bundle=%@", bundle]);
+        AVDisconnect();
+    } else if (!bundle.length && [AVPref(@"turnOffOnSpringBoard", @NO) boolValue]) {
+        AVLog(@"auto home disconnect");
+        AVDisconnect();
+    }
+}
+
+static void AVLockStateChanged(int token) {
+    uint64_t state = 0;
+    if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
+    if (state && AVEnabled() && [AVPref(@"turnOffWhenLocked", @NO) boolValue]) {
+        AVLog(@"auto lock disconnect");
+        AVDisconnect();
+    }
+}
+
+static void AVStartAutomaticRules(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 1500 * NSEC_PER_MSEC, 250 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{ AVAutoEvaluateForeground(); });
+        dispatch_resume(timer);
+
+        notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
+            AVLockStateChanged(token);
+        });
+        AVLog(@"automatic rules started interval=1500ms");
+    });
+}
+
     (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -114,5 +196,6 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.connect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    AVStartAutomaticRules();
     AVLog(@"loaded springboard");
 }
