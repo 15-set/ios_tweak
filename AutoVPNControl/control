@@ -1,0 +1,9 @@
+Package: com.15set.autovpncontrol
+Name: AutoVPN Control
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: Independent experimental controller for explicitly selected configured VPNs. Manual connect/disconnect test build; no license bypass.
+Maintainer: 15-set
+Author: Independent project
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader
