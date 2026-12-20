@@ -2,9 +2,9 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. Version 0.2 keeps explicit manual control and adds optional foreground-app, Home screen, and lock rules. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
-## Scope of 0.2.2
+## Scope of 0.2.4
 
-- Adds low-volume `foreground-scan` diagnostics for the YouTube bundle and detected foreground app. It does not connect based on “running” alone.
+- Handles multiple simultaneously reported foreground apps (iOS reports Settings and the app beneath it). Matching prefers the “needs VPN” list over the “no need” list.
 - Adds optional disconnect on Home screen and lock.
 - The controller polls only every 1.5 seconds, caches the last foreground bundle, and performs no repeated action while the foreground app is unchanged.
 - The Preferences page can remember the last non-Settings foreground app and append it to either rule list.
