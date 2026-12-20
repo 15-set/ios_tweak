@@ -17,7 +17,7 @@ static BOOL sBusy = NO;
 static void AVLog(NSString *line) {
     NSString *text = [line stringByAppendingString:@"\n"];
     int fd = open(kAVLogPath.UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0600);
-    if (fd >= 0) { write(fd, text.UTF8String, text.lengthOfBytesUsingEncoding:NSUTF8StringEncoding); close(fd); }
+    if (fd >= 0) { write(fd, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]); close(fd); }
 }
 
 static id AVPref(NSString *key, id fallback) {
@@ -100,6 +100,7 @@ static void AVDisconnect(void) {
 }
 
 static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect();
