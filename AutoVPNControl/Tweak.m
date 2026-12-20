@@ -14,7 +14,7 @@ static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
 static id sConnection = nil;
 static BOOL sBusy = NO;
-static NSString *sLastForegroundBundle = nil;
+static NSString *sLastScanSignature = nil;
 static int sLockToken = 0;
 
 static void AVLog(NSString *line) {
@@ -60,14 +60,26 @@ static NSString *AVCurrentForegroundBundle(void) {
     Class controllerClass = objc_getClass("SBApplicationController");
     id controller = AVSend(controllerClass, @"sharedInstance");
     NSArray *apps = AVSend(controller, @"allApplications");
+    NSMutableArray *observed = [NSMutableArray array];
+    NSString *foreground = nil;
+    NSUInteger appCount = [apps isKindOfClass:[NSArray class]] ? apps.count : 0;
     for (id app in apps) {
+        NSString *bundle = AVSend(app, @"bundleIdentifier");
+        if (![bundle isKindOfClass:[NSString class]] || !bundle.length) continue;
         id state = AVSend(app, @"processState");
-        if (AVBoolSend(state, @"isForeground")) {
-            NSString *bundle = AVSend(app, @"bundleIdentifier");
-            if ([bundle isKindOfClass:[NSString class]] && bundle.length) return bundle;
+        BOOL running = AVBoolSend(state, @"isRunning");
+        BOOL isForeground = AVBoolSend(state, @"isForeground");
+        if ([bundle isEqualToString:@"com.google.ios.youtube"] || isForeground) {
+            [observed addObject:[NSString stringWithFormat:@"%@/%d/%d", bundle, running, isForeground]];
         }
+        if (isForeground && !foreground) foreground = bundle;
     }
-    return nil;
+    NSString *signature = [NSString stringWithFormat:@"apps=%lu fg=%@ obs=%@", (unsigned long)appCount, foreground ?: @"(none)", [observed componentsJoinedByString:@","]];
+    if (![signature isEqualToString:sLastScanSignature]) {
+        sLastScanSignature = [signature copy];
+        AVLog([NSString stringWithFormat:@"foreground-scan %@", signature]);
+    }
+    return foreground;
 }
 
 static id AVSend(id receiver, NSString *selectorName) {
