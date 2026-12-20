@@ -60,7 +60,7 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
 }
 
-- (UIViewController *)listControllerForClass:(Class)cls key:(NSString *)key {
+- (id)listControllerForClass:(Class)cls key:(NSString *)key {
     UIViewController *controller = [[cls alloc] init];
     if ([controller respondsToSelector:@selector(setPrefKey:)])
         [controller setValue:key forKey:@"prefKey"];
@@ -68,13 +68,13 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 }
 
 - (void)openNeedList {
-    UIViewController *controller = [self listControllerForClass:NSClassFromString(@"AVAppListController") key:@"needVPNApps"];
+    id controller = [self listControllerForClass:NSClassFromString(@"AVAppListController") key:@"needVPNApps"];
     if (controller) [self pushController:controller];
     else [self showMessage:@"列表控制器未加载"];
 }
 
 - (void)openNoNeedList {
-    UIViewController *controller = [self listControllerForClass:NSClassFromString(@"AVAppListController") key:@"noNeedVPNApps"];
+    id controller = [self listControllerForClass:NSClassFromString(@"AVAppListController") key:@"noNeedVPNApps"];
     if (controller) [self pushController:controller];
     else [self showMessage:@"列表控制器未加载"];
 }
