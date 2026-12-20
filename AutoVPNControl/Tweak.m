@@ -380,6 +380,7 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.scan"]) AVForceScanNow();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.refreshapps"]) AVRefreshAppList();
+        else if ([notification isEqualToString:@"com.15set.autovpncontrol.respring"]) AVRespring();
     });
 }
 
