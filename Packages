@@ -152,6 +152,27 @@ Author: wwg151 <wwg151@users.noreply.github.com>
 Icon: https://getsileo.app/img/icon.png
 SileoDepiction: https://featuredpage.getsileo.app/depiction.json
 
+Package: com.netskao.batterycycleembedded
+Architecture: iphoneos-arm64e
+Version: 0.6.6
+Maintainer: Huayuarc, King
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate, firmware (>= 15.0)
+Filename: debs/手机亮屏-0.6.6-修复入口行消失且不闪跳-RootHide.deb
+Size: 42618
+MD5sum: d5c200524bb4b92b94adc375daf713c9
+SHA1: bbb64b1101351fa8470c97437a15c5a32c8d8fb8
+SHA256: 2b8c73e917ab2d6e30ffe751d9d39b7a340102f62459712827026b00d2734f07
+SHA512: 05b3c7fda3bb5e894dd483529ced902eb1af9b8a4cbbcf9010d7e2b79233fc5a581b07c7620ddafab54e2c09ceda8ca973ceb9592f3caf5c5fe1f108ea82060c
+Section: King
+Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装「电池周期」。
+ 在「设置 → 电池 → 电池健康」下方嵌入一行纯文字入口，点开显示本轮亮屏/熄屏/合计三行数字。
+ SpringBoard 后台计时，Preferences 只读显示三行，不增加任何多余界面。安装后需 respring 一次启动计时。
+ 0.6.4 修复 0.6.2 引入的回归(点亮也判成熄屏、亮屏几乎不涨)：亮灭改回以 displayStatus 实时状态为准，事件仅触发即时重算、不写死状态。
+ 0.6.6 修复 0.6.5 引入的入口行消失：移除无效的数据源级 -specifiers hook(iOS15 电池页 reload 不走该 getter)，恢复 insertContiguousSpecifiers 同步插入让行显示；不闪跳——去掉 dispatch_after 延迟与 prepareSpecifiersMetadata 全表重刷，插入与系统刷新同帧完成。
+Name: 手机亮屏
+Author: Ntonia, King
+
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
 Version: 1.6.2-286
