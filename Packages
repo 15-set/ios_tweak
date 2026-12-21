@@ -595,6 +595,33 @@ Description: 屏蔽快捷指令自动化通知!
 Name: 屏蔽快捷指令自动化通知
 Author: zqbb
 
+Package: com.king.sbfolderround
+Architecture: iphoneos-arm64e
+Version: 1.2.1
+Maintainer: King
+Installed-Size: 172
+Pre-Depends: rootless-compat (>= 0.9)
+Depends: mobilesubstrate
+Filename: debs/文件夹圆角动画-1.2.1-RootHide.deb
+Size: 10534
+MD5sum: bfe0e319f548d57751b87927fae99021
+SHA1: a31b38fe6e935592edf4168ca4889a82daf7662b
+SHA256: d0b33c31092f82c3ad067492c4b2cb472174b57e8a7ab2b8af683a74631fc7a4
+SHA512: 54769d8ef6e5600a79a9c4b38cdb6c65147f752dcd9e40d929f8fc24bdd366b05e62bbff361c88371cf60871c60049962b6aaeb1c74d044c023ea3c2677b5431
+Section: Tweaks
+Description: 让 SnowBoard 的文件夹背景圆角在开合动画中连续跟随、圆↔方无跳变。
+ 完全自包含，不依赖 SnowBoard 以外的任何插件；只改文件夹背景圆角动画这一件事，
+ 不碰 App 图标、九宫格、角标、小组件与图标大小。
+ 圆角值跟随 SnowBoard 的「自定义圆角」设置（CustomCornerRadius），实时生效。
+ 使用 GPU 连续圆角曲线 + 逐帧 mask.path 实时重算，动画丝滑、不烘焙位图、不卡顿。
+ 纯事件驱动无后台定时器、不自动注销。开关关闭即还原原生。
+ 1.2.1 修复「调大/调小桌面图标后开合动画放大又缩小」：删掉白名单里"带 mask 就改"
+ 的兜底（会误伤调大小后带圆角 mask 的图标层），移除对九宫格图标的逐帧 hook，
+ 现在只改打开后的文件夹背景；保留半径分母修复 + disableActions + 全树直接写。
+ 1.1.0 曾改 cold/hot 分离导致动画新 layer 漏写、圆角不跟随，已回退该架构。
+Name: 文件夹圆角动画（SnowBoard 增强）
+Author: King
+
 Package: com.sharehotspotvpn.tweak
 Architecture: iphoneos-arm64e
 Version: 1.3.1
