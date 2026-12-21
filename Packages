@@ -556,20 +556,20 @@ Support: https://hashbang.productions/support/
 
 Package: zetsu
 Architecture: iphoneos-arm64
-Version: 1.6
+Version: 1.6+titlebar-exp3-king
 Maintainer: Dcsyhi <dcsyhi1998@gmail.com>
 Installed-Size: 11675
 Depends: mobilesubstrate,firmware (>=15.0),preferenceloader,com.opa334.ccsupport
-Filename: debs/zetsu_1.6_iphoneos-arm64.deb
-Size: 10084720
-MD5sum: 5eed4b0cef64a64597ef9fdd6aa08654
-SHA1: 6eacc850cd93ad9ecde2d1150aa03144bbfe0edf
-SHA256: ff41964d9ccf835ec2726c4991b8aa2702a4cd27b79c75400bba20707cad51f8
-SHA512: 7b4a42cdcee8a9e3355966af2aa63ee6daf83bcd86cd1b6f7fb76660816597bb6eff3b08c5efc3167b97b6fa2bd81c95e67f0d9ad09832b4d05986852712d25f
+Filename: debs/zetsu_1.6-titlebar-exp3-king_iphoneos-arm64.deb
+Size: 10089740
+MD5sum: 1ad21843e6c50fc10fa14c3376d9c000
+SHA1: 5144a30f50f14f9572818ba3ccd5532dc4352671
+SHA256: eea76181089061ec256c15d38bcc13afbb6eb6b72ef4cc669d8217dbf632ba14
+SHA512: 314c36675ef891b3779e0f22267bfa59acba4a3575392d6ece296a4df7a12c085d85c7946f3a3f45afb163a0f7c6c88c4f7343db7f7e0d76a6c868e996f07869
 Section: Tweaks
-Description: Multitasking on iOS15 - iOS16.
+Description: 保留状态栏拖动，关闭拖动时触发的长按拆分菜单。
 Tag: compatible_min::ios15.0
-Author: Dcsyhi <dcsyhi1998@gmail.com>
+Author: Dcsyhi King <dcsyhi1998@gmail.com>
 Name: Zetsu
 Icon: https://img.chariz.cloud/icon/zetsu/icon@3x.png
 Depiction: https://chariz.com/get/zetsu
