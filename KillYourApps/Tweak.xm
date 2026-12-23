@@ -357,7 +357,9 @@ __attribute__((constructor)) static void Load(void) {
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         KYALog(@"[KYATimeout] loaded poll enabled=%d",enabled);
         LogPrefsDiag();
-        StartPoll();
-        Poll();
+        if (enabled) {
+            StartPoll();
+            Poll();
+        }
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] load exception"); } } });
 }
