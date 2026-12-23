@@ -4,7 +4,7 @@
 <key>entry</key><dict>
 <key>bundle</key><string>KillYourAppsPref</string>
 <key>cell</key><string>PSLinkCell</string>
-<key>detail</key><string>KYAListController</string>
+<key>detail</key><string>KYARootController</string>
 <key>icon</key><string>icon.png</string>
 <key>isController</key><true/>
 <key>label</key><string>KillYourApps</string>

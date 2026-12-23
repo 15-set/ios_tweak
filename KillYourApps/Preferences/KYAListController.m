@@ -100,7 +100,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"应用规则 b12";
+    self.title = @"应用规则 b13";
 
     CGFloat w = self.view.bounds.size.width;
     self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, w, 44)];
@@ -254,14 +254,14 @@ static NSArray *KYAInstalledApps(void) {
 
 #pragma mark - root list
 
-@interface KYAListController : PSListController
+@interface KYARootController : PSListController
 @end
 
-@implementation KYAListController
+@implementation KYARootController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"KillYourApps b12";
+    self.title = @"KillYourApps b13";
 }
 
 - (NSArray *)specifiers {

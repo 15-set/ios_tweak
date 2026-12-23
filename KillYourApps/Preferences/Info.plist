@@ -6,5 +6,5 @@
 <key>CFBundleExecutable</key><string>KillYourAppsPref</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>MinimumOSVersion</key><string>15.0</string>
-<key>NSPrincipalClass</key><string>KYAListController</string>
+<key>NSPrincipalClass</key><string>KYARootController</string>
 </dict></plist>
