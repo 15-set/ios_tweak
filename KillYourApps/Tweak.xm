@@ -73,6 +73,13 @@ static BOOL Bool(id o,NSString *s,BOOL *valid) {
     if (valid) *valid=YES;
     return ((BOOL(*)(id,SEL))objc_msgSend)(o,sel);
 }
+static id Obj1(id o, NSString *s, id arg) {
+    SEL sel=NSSelectorFromString(s);
+    if (!o || ![o respondsToSelector:sel]) return nil;
+    NSMethodSignature *sig=[o methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments!=3 || sig.methodReturnType[0]!='@') return nil;
+    return ((id(*)(id,SEL,id))objc_msgSend)(o,sel,arg);
+}
 static long long IntVal(id o,NSString *s,BOOL *valid) {
     SEL sel=NSSelectorFromString(s); if (valid) *valid=NO;
     if (!o || ![o respondsToSelector:sel]) return 0;
@@ -208,6 +215,17 @@ static void CheckTerminations(void) {
     }
 }
 
+static long long ProcessPIDForBundle(NSString *bid) {
+    @try {
+        id mgr=Obj(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
+        id proc=Obj1(mgr,@"applicationProcessForBundleIdentifier:",bid);
+        if (!proc) proc=Obj1(mgr,@"applicationProcessesForBundleIdentifier:",bid);
+        BOOL v=NO; long long pid=IntVal(proc,@"pid",&v);
+        if (v && ProcessAlive(pid)) return pid;
+    } @catch (__unused NSException *e) {}
+    return 0;
+}
+
 static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSString *front, BOOL diag) {
     if (!front) {
         if (diag) KYALog(@"[KYATimeout] front unknown, skip round");
@@ -223,6 +241,10 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSString *
         BOOL pidValid=NO;
         long long pid=IntVal(app,@"pid",&pidValid);
         BOOL alive = pidValid && ProcessAlive(pid);
+        if (!alive) {
+            pid=ProcessPIDForBundle(bid);
+            alive=pid>0;
+        }
         if (!alive) { [activeSince removeObjectForKey:bid]; continue; }
         runningCount++;
 
