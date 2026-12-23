@@ -88,6 +88,93 @@ static NSArray *KYAInstalledApps(void) {
     return sorted;
 }
 
+#pragma mark - root list
+
+@interface KYARootController : PSListController
+@end
+
+@implementation KYARootController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"KillYourApps b15";
+}
+
+- (NSArray *)specifiers {
+    if (_specifiers) return _specifiers;
+    NSMutableArray *a = [NSMutableArray array];
+
+    PSSpecifier *(^sw)(NSString *, NSString *, id) = ^PSSpecifier *(NSString *name, NSString *key, id def) {
+        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
+                                                        target:self
+                                                           set:@selector(setPreferenceValue:specifier:)
+                                                           get:@selector(readPreferenceValue:)
+                                                        detail:nil
+                                                          cell:PSSwitchCell
+                                                          edit:nil];
+        [s setProperty:kKYADomain forKey:@"defaults"];
+        [s setProperty:key forKey:@"key"];
+        [s setProperty:def forKey:@"default"];
+        [s setProperty:@"com.king.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
+        return s;
+    };
+
+    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
+    [g1 setProperty:@"关闭总开关后，所有后台计时与清理行为全部停止。" forKey:@"footerText"];
+    [a addObject:g1];
+    [a addObject:sw(@"总开关", @"Enabled", @YES)];
+
+    PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式"];
+    [g2 setProperty:@"白名单模式：只有勾选的应用会被清理。\n黑名单模式：勾选的应用不会被清理，其余应用都会在超时后被清理。" forKey:@"footerText"];
+    [a addObject:g2];
+    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
+
+    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
+    [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
+                    @"2. 进入下方「应用规则」，可搜索并勾选应用。\n"
+                    @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
+                    @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
+                    @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
+                    @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
+       forKey:@"footerText"];
+    [a addObject:g3];
+
+    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则"
+                                                       target:self
+                                                          set:nil
+                                                          get:nil
+                                                       detail:NSClassFromString(@"KYAAppsController")
+                                                         cell:PSLinkCell
+                                                         edit:nil];
+    [a addObject:link];
+
+    _specifiers = [a copy];
+    return _specifiers;
+}
+
+- (id)readPreferenceValue:(PSSpecifier *)s {
+    NSDictionary *p = KYAReadPrefs();
+    NSString *key = [s propertyForKey:@"key"];
+    if ([key isEqualToString:@"Enabled"]) {
+        return p[@"Enabled"] ? @([p[@"Enabled"] boolValue]) : @YES;
+    }
+    if ([key isEqualToString:@"WhitelistMode"]) {
+        return @([p[@"WhitelistMode"] boolValue]);
+    }
+    return p[key] ?: [s propertyForKey:@"default"];
+}
+
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)s {
+    NSMutableDictionary *p = [KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString *key = [s propertyForKey:@"key"];
+    p[key] = value ?: [s propertyForKey:@"default"];
+    [p writeToFile:kKYAPlist atomically:YES];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.king.killyourapps/ReloadPrefs"), NULL, NULL, YES);
+    if ([key isEqualToString:@"WhitelistMode"]) [self reloadSpecifiers];
+}
+
+@end
 #pragma mark - app list (second level)
 
 @interface KYAAppsController : PSListController <UISearchBarDelegate>
@@ -100,7 +187,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"应用规则 b13";
+    self.title = @"应用规则 b15";
 
     CGFloat w = self.view.bounds.size.width;
     self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, w, 44)];
@@ -252,90 +339,3 @@ static NSArray *KYAInstalledApps(void) {
 
 @end
 
-#pragma mark - root list
-
-@interface KYARootController : PSListController
-@end
-
-@implementation KYARootController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"KillYourApps b13";
-}
-
-- (NSArray *)specifiers {
-    if (_specifiers) return _specifiers;
-    NSMutableArray *a = [NSMutableArray array];
-
-    PSSpecifier *(^sw)(NSString *, NSString *, id) = ^PSSpecifier *(NSString *name, NSString *key, id def) {
-        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
-                                                        target:self
-                                                           set:@selector(setPreferenceValue:specifier:)
-                                                           get:@selector(readPreferenceValue:)
-                                                        detail:nil
-                                                          cell:PSSwitchCell
-                                                          edit:nil];
-        [s setProperty:kKYADomain forKey:@"defaults"];
-        [s setProperty:key forKey:@"key"];
-        [s setProperty:def forKey:@"default"];
-        [s setProperty:@"com.king.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
-        return s;
-    };
-
-    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
-    [g1 setProperty:@"关闭总开关后，所有后台计时与清理行为全部停止。" forKey:@"footerText"];
-    [a addObject:g1];
-    [a addObject:sw(@"总开关", @"Enabled", @YES)];
-
-    PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式"];
-    [g2 setProperty:@"白名单模式：只有勾选的应用会被清理。\n黑名单模式：勾选的应用不会被清理，其余应用都会在超时后被清理。" forKey:@"footerText"];
-    [a addObject:g2];
-    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
-
-    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
-    [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
-                    @"2. 进入下方「应用规则」，可搜索并勾选应用。\n"
-                    @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
-                    @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
-                    @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
-                    @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
-       forKey:@"footerText"];
-    [a addObject:g3];
-
-    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则"
-                                                       target:self
-                                                          set:nil
-                                                          get:nil
-                                                       detail:NSClassFromString(@"KYAAppsController")
-                                                         cell:PSLinkCell
-                                                         edit:nil];
-    [a addObject:link];
-
-    _specifiers = [a copy];
-    return _specifiers;
-}
-
-- (id)readPreferenceValue:(PSSpecifier *)s {
-    NSDictionary *p = KYAReadPrefs();
-    NSString *key = [s propertyForKey:@"key"];
-    if ([key isEqualToString:@"Enabled"]) {
-        return p[@"Enabled"] ? @([p[@"Enabled"] boolValue]) : @YES;
-    }
-    if ([key isEqualToString:@"WhitelistMode"]) {
-        return @([p[@"WhitelistMode"] boolValue]);
-    }
-    return p[key] ?: [s propertyForKey:@"default"];
-}
-
-- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)s {
-    NSMutableDictionary *p = [KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSString *key = [s propertyForKey:@"key"];
-    p[key] = value ?: [s propertyForKey:@"default"];
-    [p writeToFile:kKYAPlist atomically:YES];
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         CFSTR("com.king.killyourapps/ReloadPrefs"), NULL, NULL, YES);
-    if ([key isEqualToString:@"WhitelistMode"]) [self reloadSpecifiers];
-}
-
-@end
