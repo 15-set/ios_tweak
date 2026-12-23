@@ -235,10 +235,15 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         return;
     }
     NSUInteger allowedCount=0, runningCount=0, bgCount=0, logged=0;
+    NSMutableSet *seen = [NSMutableSet setWithCapacity:apps.count];
     for (id app in apps) {
         NSString *bid=Obj(app,@"bundleIdentifier");
-        if (!bid) continue;
-        if (!Allowed(bid)) continue;
+        if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
+        [seen addObject:bid];
+        if (!Allowed(bid)) {
+            [activeSince removeObjectForKey:bid];
+            continue;
+        }
         allowedCount++;
 
         BOOL pidValid=NO;
@@ -272,6 +277,9 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
                 [activeSince removeObjectForKey:bid];
             }
         }
+    }
+    for (NSString *tracked in [activeSince allKeys]) {
+        if (![seen containsObject:tracked]) [activeSince removeObjectForKey:tracked];
     }
     if (diag) {
         KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@",
