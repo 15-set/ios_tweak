@@ -73,13 +73,7 @@ static BOOL Bool(id o,NSString *s,BOOL *valid) {
     if (valid) *valid=YES;
     return ((BOOL(*)(id,SEL))objc_msgSend)(o,sel);
 }
-static id Obj1(id o, NSString *s, id arg) {
-    SEL sel=NSSelectorFromString(s);
-    if (!o || ![o respondsToSelector:sel]) return nil;
-    NSMethodSignature *sig=[o methodSignatureForSelector:sel];
-    if (!sig || sig.numberOfArguments!=3 || sig.methodReturnType[0]!='@') return nil;
-    return ((id(*)(id,SEL,id))objc_msgSend)(o,sel,arg);
-}
+
 static long long IntVal(id o,NSString *s,BOOL *valid) {
     SEL sel=NSSelectorFromString(s); if (valid) *valid=NO;
     if (!o || ![o respondsToSelector:sel]) return 0;
