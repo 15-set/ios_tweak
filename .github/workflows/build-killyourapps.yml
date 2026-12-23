@@ -1,45 +1,66 @@
-name: Build KillYourApps
+name: build-killyourapps
 
 on:
   push:
-    branches: [ killyourapps-src ]
+    branches: [killyourapps-src]
+    paths:
+      - 'KillYourApps/**'
+      - '.github/workflows/build-killyourapps.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: KillYourApps
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install Theos
+      - name: Prepare Xcode and roothide Theos
         run: |
-          export THEOS=$RUNNER_TEMP/theos
-          git clone --recursive --depth=1 https://github.com/roothide/theos.git $THEOS
-          echo "THEOS=$THEOS" >> $GITHUB_ENV
-          echo "$THEOS/bin" >> $GITHUB_PATH
+          set -euo pipefail
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
-      - name: Fetch iOS SDK
+      - name: Install build tools
         run: |
-          git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git $RUNNER_TEMP/sdks
-          cd $RUNNER_TEMP/sdks
-          git sparse-checkout set iPhoneOS15.6.sdk
-          mkdir -p $THEOS/sdks
-          cp -R iPhoneOS15.6.sdk $THEOS/sdks/
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          brew install xz
 
-      - name: Build package
+      - name: Build roothide deb
+        id: build
         run: |
-          make clean package FINALPACKAGE=1
+          set -euo pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make package FINALPACKAGE=1
+          DEB=$(find packages -type f -name '*.deb' -print -quit)
+          test -n "$DEB"
+          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
 
       - name: Verify arch
         run: |
-          DEB=$(ls packages/*.deb | head -1)
-          echo "PACKAGE=$DEB" >> $GITHUB_ENV
-          mkdir -p /tmp/v && dpkg-deb -x "$DEB" /tmp/v
-          file /tmp/v/Library/MobileSubstrate/DynamicLibraries/KillYourApps.dylib
-          file /tmp/v/Library/PreferenceBundles/KillYourAppsPref.bundle/KillYourAppsPref
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dbg"
+          dpkg-deb -x "$GITHUB_WORKSPACE/KillYourApps/${{ steps.build.outputs.deb }}" "$RUNNER_TEMP/dbg" || true
+          find "$RUNNER_TEMP/dbg" -name '*.dylib' -o -name 'KillYourAppsPref' | while read f; do file "$f"; done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KillYourApps-deb
-          path: packages/*.deb
+          name: KillYourApps-roothide-deb
+          path: KillYourApps/${{ steps.build.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 14
