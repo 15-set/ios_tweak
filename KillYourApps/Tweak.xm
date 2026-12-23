@@ -61,22 +61,22 @@ static void KYALog(NSString *fmt, ...) {
         va_end(args);
         NSDateFormatter *df=[NSDateFormatter new];
         df.dateFormat=@"HH:mm:ss";
-        line=[NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:NSDate.date], msg];
-        NSFileHandle *h=nil;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:LogPath]) {
+        NSString *line=[NSString stringWithFormat:@"[%@] %@\n",[df stringFromDate:NSDate.date],msg];
+        NSFileManager *fm=[NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:LogPath]) {
             [line writeToFile:LogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             return;
         }
-        h=[NSFileHandle fileHandleForWritingAtPath:LogPath];
+        NSFileHandle *h=[NSFileHandle fileHandleForWritingAtPath:LogPath];
         if (!h) return;
         [h seekToEndOfFile];
         [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-        if ([h offsetInFile] > 200000) { // keep it small
+        if ([h offsetInFile] > 200000) {
             [h closeFile];
             NSString *all=[NSString stringWithContentsOfFile:LogPath encoding:NSUTF8StringEncoding error:nil];
-            NSArray *lines=[all componentsSeparatedByString:@"\n"];
-            NSUInteger start=lines.count>100?lines.count-100:0;
-            NSString *tail=[[lines subarrayWithRange:NSMakeRange(start,lines.count-start)] componentsJoinedByString:@"\n"];
+            NSArray *ls=[all componentsSeparatedByString:@"\n"];
+            NSUInteger st=ls.count>100?ls.count-100:0;
+            NSString *tail=[[ls subarrayWithRange:NSMakeRange(st,ls.count-st)] componentsJoinedByString:@"\n"];
             [tail writeToFile:LogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             return;
         }
