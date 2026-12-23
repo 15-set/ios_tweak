@@ -208,7 +208,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"应用规则 b15";
+    self.title = @"应用规则";
 
     CGFloat w = self.view.bounds.size.width;
     self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, w, 44)];
@@ -359,5 +359,6 @@ static NSArray *KYAInstalledApps(void) {
 }
 
 @end
+
 
 
