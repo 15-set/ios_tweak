@@ -259,6 +259,11 @@ static NSArray *KYAInstalledApps(void) {
 
 @implementation KYAListController
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"KillYourApps 主页";
+}
+
 - (NSArray *)specifiers {
     if (_specifiers) return _specifiers;
     NSMutableArray *a = [NSMutableArray array];
