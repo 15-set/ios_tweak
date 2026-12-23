@@ -67,7 +67,7 @@ static BOOL HasForeground(NSString *bid, BOOL *certain) {
         NSString *b=Obj(Obj(scene,@"clientProcess"),@"bundleIdentifier");
         if (![b isEqual:bid]) continue;
         BOOL valid=NO; BOOL background=Bool(Obj(scene,@"settings"),@"isBackgrounded",&valid);
-        if (!valid) return YES; // cannot establish safety: skip
+        if (!valid) continue; // stale/unreadable scene: keep scanning
         seen=YES; if (!background) { *certain=YES; return YES; }
     }
     *certain=seen; return NO;
@@ -75,27 +75,31 @@ static BOOL HasForeground(NSString *bid, BOOL *certain) {
 static BOOL RequestTermination(NSString *bid) {
     if (!Allowed(bid)) return NO;
     BOOL certain=NO;
-    if (HasForeground(bid,&certain) || !certain) return NO;
-    // Request by application identifier, never send signals to a PID.
+    if (HasForeground(bid,&certain) || !certain) {
+        NSLog(@"[KYATimeout] skip %@ (foreground or unconfirmed scenes)",bid); return NO;
+    }
+    // Primary: BackBoardServices C export, the standard kill path on iOS 15.
+    void (*bksKill)(id, unsigned long, BOOL, id) =
+        (void (*)(id, unsigned long, BOOL, id))dlsym(RTLD_DEFAULT,"BKSTerminateApplicationForReasonAndReportWithDescription");
+    if (bksKill) {
+        bksKill(bid, 1, NO, @"background timeout");
+        NSLog(@"[KYATimeout] BKS terminate requested for %@",bid); return YES;
+    }
+    // Fallback: FBSSystemService ObjC selector.
     id service=Obj(NSClassFromString(@"FBSSystemService"),@"sharedService");
     SEL sel=NSSelectorFromString(@"terminateApplication:forReason:andReport:withDescription:");
     NSMethodSignature *sig=[service methodSignatureForSelector:sel];
-    const char *arg2=[sig getArgumentTypeAtIndex:2];
-    const char *arg5=[sig getArgumentTypeAtIndex:5];
-    if (!sig || sig.numberOfArguments!=6 || !arg2 || arg2[0]!='@' || !arg5 || arg5[0]!='@') {
-        NSLog(@"[KYATimeout] termination API unavailable; skipped %@",bid); return NO;
+    if (sig && sig.numberOfArguments==6) {
+        NSInvocation *inv=[NSInvocation invocationWithMethodSignature:sig];
+        inv.target=service; inv.selector=sel;
+        NSString *desc=@"background timeout";
+        unsigned long code=1; BOOL reportCrash=NO;
+        [inv setArgument:&bid atIndex:2]; [inv setArgument:&code atIndex:3];
+        [inv setArgument:&reportCrash atIndex:4]; [inv setArgument:&desc atIndex:5];
+        [inv invoke];
+        NSLog(@"[KYATimeout] FBS terminate requested for %@",bid); return YES;
     }
-    const char *reason=[sig getArgumentTypeAtIndex:3];
-    const char *report=[sig getArgumentTypeAtIndex:4];
-    if (!strchr("qQiIlL",reason[0]) || !strchr("Bc",report[0])) return NO;
-    NSInvocation *inv=[NSInvocation invocationWithMethodSignature:sig];
-    inv.target=service; inv.selector=sel;
-    NSString *desc=@"User configured background timeout";
-    NSUInteger code=1; BOOL reportCrash=NO;
-    [inv setArgument:&bid atIndex:2]; [inv setArgument:&code atIndex:3];
-    [inv setArgument:&reportCrash atIndex:4]; [inv setArgument:&desc atIndex:5];
-    [inv invoke];
-    NSLog(@"[KYATimeout] termination requested for %@",bid); return YES;
+    NSLog(@"[KYATimeout] no termination API available for %@",bid); return NO;
 }
 static void Arm(void) {
     StopTimer(); if (!enabled || !deadlines.count) return;
@@ -168,6 +172,7 @@ __attribute__((constructor)) static void Load(void) {
         if (v.majorVersion!=15) return;
         deadlines=[NSMutableDictionary new]; scenes=[NSMapTable strongToWeakObjectsMapTable];
         dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",RTLD_LAZY);
         Class cls=NSClassFromString(@"FBScene");
         SEL sel=NSSelectorFromString(@"_applyMutableSettings:withTransitionContext:completion:");
         Method method=class_getInstanceMethod(cls,sel);
