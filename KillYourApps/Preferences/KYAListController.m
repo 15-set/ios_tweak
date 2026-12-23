@@ -31,10 +31,23 @@ static BOOL KYAIsThirdPartyBundle(NSString *bid) {
     return [bid containsString:@"."];
 }
 
+static BOOL KYAIsUsableName(NSString *name, NSString *bid) {
+    if (![name isKindOfClass:NSString.class] || !name.length) return NO;
+    if ([name isEqualToString:bid]) return NO;
+    if ([name hasSuffix:@".app"]) return NO;
+    return YES;
+}
+
 static void KYAAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
-    if (!KYAIsThirdPartyBundle(bid) || !name.length) return;
+    if (!KYAIsThirdPartyBundle(bid)) return;
+    if (![name isKindOfClass:NSString.class] || !name.length) name = bid;
     NSDictionary *old = byId[bid];
-    if (!old) byId[bid] = @{ @"id": bid, @"name": name };
+    NSString *oldName = [old isKindOfClass:NSDictionary.class] ? old[@"name"] : nil;
+    // LS can expose the bundle identifier as localizedName. Let the filesystem
+    // fallback replace that placeholder with CFBundleDisplayName/CFBundleName.
+    if (!old || !KYAIsUsableName(oldName, bid)) {
+        byId[bid] = @{ @"id": bid, @"name": name };
+    }
 }
 
 // Enumerate installed user apps without relying solely on private LS APIs.
@@ -51,7 +64,6 @@ static NSArray *KYAInstalledApps(void) {
                 if (type.length && ![type isEqualToString:@"User"]) continue;
                 NSString *bid  = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
                 NSString *name = [app respondsToSelector:@selector(localizedName)] ? [app localizedName] : nil;
-                if (!name.length) name = [app respondsToSelector:@selector(bundleIdentifier)] ? bid : nil;
                 KYAAddApp(byId, bid, name);
             }
         }
@@ -80,8 +92,12 @@ static NSArray *KYAInstalledApps(void) {
                                       [appPath stringByAppendingPathComponent:@"Info.plist"]];
                 if (![info isKindOfClass:NSDictionary.class]) continue;
                 NSString *bid = info[@"CFBundleIdentifier"];
-                NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
-                if (!name.length || ![name isKindOfClass:NSString.class]) name = [appPath.lastPathComponent stringByDeletingPathExtension];
+                NSString *name = [info[@"CFBundleDisplayName"] isKindOfClass:NSString.class]
+                    ? info[@"CFBundleDisplayName"] : nil;
+                if (!name.length && [info[@"CFBundleName"] isKindOfClass:NSString.class]) {
+                    name = info[@"CFBundleName"];
+                }
+                if (!name.length) name = [appPath.lastPathComponent stringByDeletingPathExtension];
                 KYAAddApp(byId, bid, name);
             }
         }
@@ -102,7 +118,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"KillYourApps b15";
+    self.title = @"KillYourApps";
 }
 
 - (NSArray *)specifiers {
@@ -343,4 +359,5 @@ static NSArray *KYAInstalledApps(void) {
 }
 
 @end
+
 
