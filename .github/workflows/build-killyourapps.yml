@@ -10,14 +10,22 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
 
 jobs:
   build:
-    name: Build on native Apple Silicon macOS 15
-    runs-on: macos-15
+    name: Build on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    # A hosted pool may be unavailable. The gate below requires one good artifact.
+    continue-on-error: true
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     defaults:
       run:
         shell: bash
@@ -84,7 +92,25 @@ jobs:
       - name: Upload verified artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KillYourApps-roothide-deb
+          name: KillYourApps-roothide-deb-${{ matrix.runner }}
           path: KillYourApps/${{ steps.build.outputs.deb }}
           if-no-files-found: error
           retention-days: 14
+
+  gate:
+    name: Require at least one verified artifact
+    if: ${{ always() }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check artifacts from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          count="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for a in d.get("artifacts",[]) if a.get("name","").startswith("KillYourApps-roothide-deb-") and not a.get("expired")))')"
+          echo "verified artifact count: $count"
+          test "$count" -ge 1
