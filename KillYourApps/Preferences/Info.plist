@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.king.killyourappspref</string>
 <key>CFBundleName</key><string>KillYourApps</string>
-<key>CFBundleExecutable</key><string>KillYourAppsPref</string>
+<key>CFBundleExecutable</key><string>KingKillYourAppsPref</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>NSPrincipalClass</key><string>KYARootController</string>

@@ -10,23 +10,23 @@ KillYourApps_CFLAGS = -fobjc-arc -Wall -Wextra -I$(THEOS)/vendor/include
 KillYourApps_LDFLAGS = -Wl,-fixup_chains
 KillYourApps_FRAMEWORKS = Foundation
 
-BUNDLE_NAME = KillYourAppsPref
-KillYourAppsPref_FILES = Preferences/KYAListController.m
-KillYourAppsPref_INSTALL_PATH = /Library/PreferenceBundles
-KillYourAppsPref_PLIST = Preferences/Info.plist
-KillYourAppsPref_FRAMEWORKS = UIKit
-KillYourAppsPref_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup
-KillYourAppsPref_CFLAGS = -fobjc-arc -Wall -I$(THEOS)/vendor/include
-KillYourAppsPref_RESOURCE_DIRS = Resources/icons
+BUNDLE_NAME = KingKillYourAppsPref
+KingKillYourAppsPref_FILES = Preferences/KYAListController.m
+KingKillYourAppsPref_INSTALL_PATH = /Library/PreferenceBundles
+KingKillYourAppsPref_PLIST = Preferences/Info.plist
+KingKillYourAppsPref_FRAMEWORKS = UIKit
+KingKillYourAppsPref_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup
+KingKillYourAppsPref_CFLAGS = -fobjc-arc -Wall -I$(THEOS)/vendor/include
+KingKillYourAppsPref_RESOURCE_DIRS = Resources/icons
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 include $(THEOS_MAKE_PATH)/bundle.mk
 
 after-stage::
-	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/PreferenceBundles/KillYourAppsPref.bundle"$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/icons/icon.png Resources/icons/icon@2x.png Resources/icons/icon@3x.png "$(THEOS_STAGING_DIR)/Library/PreferenceBundles/KillYourAppsPref.bundle/"$(ECHO_END)
+	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/PreferenceBundles/KingKillYourAppsPref.bundle"$(ECHO_END)
+	$(ECHO_NOTHING)cp Resources/icons/icon.png Resources/icons/icon@2x.png Resources/icons/icon@3x.png "$(THEOS_STAGING_DIR)/Library/PreferenceBundles/KingKillYourAppsPref.bundle/"$(ECHO_END)
 	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences"$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/KillYourAppsPref.plist "$(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/KillYourAppsPref.plist"$(ECHO_END)
+	$(ECHO_NOTHING)cp Resources/KingKillYourApps.plist "$(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/KingKillYourApps.plist"$(ECHO_END)
 
 after-install::
 	install.exec "sbreload"
