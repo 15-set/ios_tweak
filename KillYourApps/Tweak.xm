@@ -52,13 +52,44 @@ static double KYADuration(NSString *bid) {
     if (!isfinite(n) || n<1) n=1;
     return MIN(n,10080)*60;
 }
+static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
+static void KYALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1,2);
+static void KYALog(NSString *fmt, ...) {
+    @try {
+        va_list args; va_start(args, fmt);
+        NSString *msg=[[NSString alloc] initWithFormat:fmt arguments:args];
+        va_end(args);
+        NSDateFormatter *df=[NSDateFormatter new];
+        df.dateFormat=@"HH:mm:ss";
+        line=[NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:NSDate.date], msg];
+        NSFileHandle *h=nil;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:LogPath]) {
+            [line writeToFile:LogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        h=[NSFileHandle fileHandleForWritingAtPath:LogPath];
+        if (!h) return;
+        [h seekToEndOfFile];
+        [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        if ([h offsetInFile] > 200000) { // keep it small
+            [h closeFile];
+            NSString *all=[NSString stringWithContentsOfFile:LogPath encoding:NSUTF8StringEncoding error:nil];
+            NSArray *lines=[all componentsSeparatedByString:@"\n"];
+            NSUInteger start=lines.count>100?lines.count-100:0;
+            NSString *tail=[[lines subarrayWithRange:NSMakeRange(start,lines.count-start)] componentsJoinedByString:@"\n"];
+            [tail writeToFile:LogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        [h closeFile];
+    } @catch (__unused NSException *e) {}
+}
 static void StopTimer(void) {
     generation++;
     if (timer) { dispatch_source_cancel(timer); timer=nil; }
 }
 static void Fault(void) {
     enabled=NO; StopTimer(); [deadlines removeAllObjects]; [scenes removeAllObjects];
-    NSLog(@"[KYATimeout] protection: disabled after private API/configuration exception");
+    KYALog(@"[KYATimeout] protection: disabled after private API/configuration exception");
 }
 static BOOL HasForeground(NSString *bid, BOOL *certain) {
     *certain=NO; BOOL seen=NO;
@@ -76,14 +107,14 @@ static BOOL RequestTermination(NSString *bid) {
     if (!Allowed(bid)) return NO;
     BOOL certain=NO;
     if (HasForeground(bid,&certain) || !certain) {
-        NSLog(@"[KYATimeout] skip %@ (foreground or unconfirmed scenes)",bid); return NO;
+        KYALog(@"[KYATimeout] skip %@ (foreground or unconfirmed scenes)",bid); return NO;
     }
     // Primary: BackBoardServices C export, the standard kill path on iOS 15.
     void (*bksKill)(id, unsigned long, BOOL, id) =
         (void (*)(id, unsigned long, BOOL, id))dlsym(RTLD_DEFAULT,"BKSTerminateApplicationForReasonAndReportWithDescription");
     if (bksKill) {
         bksKill(bid, 1, NO, @"background timeout");
-        NSLog(@"[KYATimeout] BKS terminate requested for %@",bid); return YES;
+        KYALog(@"[KYATimeout] BKS terminate requested for %@",bid); return YES;
     }
     // Fallback: FBSSystemService ObjC selector.
     id service=Obj(NSClassFromString(@"FBSSystemService"),@"sharedService");
@@ -97,9 +128,9 @@ static BOOL RequestTermination(NSString *bid) {
         [inv setArgument:&bid atIndex:2]; [inv setArgument:&code atIndex:3];
         [inv setArgument:&reportCrash atIndex:4]; [inv setArgument:&desc atIndex:5];
         [inv invoke];
-        NSLog(@"[KYATimeout] FBS terminate requested for %@",bid); return YES;
+        KYALog(@"[KYATimeout] FBS terminate requested for %@",bid); return YES;
     }
-    NSLog(@"[KYATimeout] no termination API available for %@",bid); return NO;
+    KYALog(@"[KYATimeout] no termination API available for %@",bid); return NO;
 }
 static void Arm(void) {
     StopTimer(); if (!enabled || !deadlines.count) return;
@@ -115,6 +146,7 @@ static void Arm(void) {
     dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),DISPATCH_TIME_FOREVER,NSEC_PER_SEC);
     dispatch_source_set_event_handler(timer,^{ @autoreleasepool { @try {
         if (token!=generation || !enabled) return;
+        KYALog(@"[KYATimeout] timer fired, checking %lu deadline(s)",(unsigned long)deadlines.count);
         StopTimer(); double now=TimeNow(); NSUInteger requests=0;
         for (NSString *bid in deadlines.allKeys) {
             if ([deadlines[bid] doubleValue]>now) continue;
@@ -133,7 +165,7 @@ static void Reload(void) {
         NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:Path];
         prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
         enabled=supported && [prefs[@"Enabled"] respondsToSelector:@selector(boolValue)] && [prefs[@"Enabled"] boolValue];
-        NSLog(@"[KYATimeout] enabled=%d supported=%d (fresh timing baseline)",enabled,supported);
+        KYALog(@"[KYATimeout] enabled=%d supported=%d (fresh timing baseline)",enabled,supported);
     } @catch (__unused NSException *e) { Fault(); }
 }
 static void Changed(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef info) {
@@ -153,7 +185,10 @@ static void NoteScene(id scene,id settings) {
         if (!background) [deadlines removeObjectForKey:bid];
         else if (Allowed(bid) && !deadlines[bid] && deadlines.count<256) {
             BOOL certain=NO;
-            if (!HasForeground(bid,&certain) && certain) deadlines[bid]=@(TimeNow()+KYADuration(bid));
+            if (!HasForeground(bid,&certain) && certain) {
+                deadlines[bid]=@(TimeNow()+KYADuration(bid));
+                KYALog(@"[KYATimeout] deadline set for %@ at +%.0fs",bid,KYADuration(bid));
+            }
         }
         Arm();
     } @catch (__unused NSException *e) { Fault(); }
@@ -183,6 +218,6 @@ __attribute__((constructor)) static void Load(void) {
         }
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,Changed,CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         Reload();
-        NSLog(@"[KYATimeout] loaded sceneHook=%d",supported);
+        KYALog(@"[KYATimeout] loaded sceneHook=%d",supported);
     } @catch (__unused NSException *e) { Fault(); } } });
 }
