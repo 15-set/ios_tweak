@@ -1,0 +1,37 @@
+name: MerryChristmas audio-only repair
+on:
+  push:
+    branches: [merry-musicfix]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install package tools
+        run: |
+          brew install dpkg xz
+          curl -fL --retry 3 -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x /tmp/ldid
+      - name: Patch original arm64e binary and sign
+        run: |
+          set -euo pipefail
+          shasum -a 256 original.deb
+          dpkg-deb -R original.deb package
+          python3 patch.py package
+          F=package/Library/MobileSubstrate/DynamicLibraries/MerryChristmas.dylib
+          /tmp/ldid -S "$F"
+          codesign --verify --verbose "$F"
+          file "$F"
+          otool -hv "$F"
+          mkdir -p dist
+          dpkg-deb -Zxz --build package dist/com.tsangbaby.merrychristmas_0.6.0+musicfix1_iphoneos-arm64e.deb
+          shasum -a 256 dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MerryChristmas-musicfix1
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
