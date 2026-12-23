@@ -216,7 +216,7 @@ __attribute__((constructor)) static void Load(void) {
         typedef void (*Hook)(Class,SEL,IMP,IMP *);
         Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
         if (!hook) hook=(Hook)dlsym(RTLD_DEFAULT,"_MSHookMessageEx");
-        KYALog(@"[KYATimeout] diag cls=%p hook=%p",(void*)cls,(void*)hook);
+        KYALog(@"[KYATimeout] diag cls=%p hook=%p",(__bridge void*)cls,(void*)hook);
         SEL sel=NSSelectorFromString(@"_applyMutableSettings:withTransitionContext:completion:");
         if (cls && hook && sel) {
             Method m=class_getInstanceMethod(cls,sel);
