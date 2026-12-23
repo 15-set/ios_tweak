@@ -14,6 +14,7 @@ static NSString *const kKYAPlist  = @"/var/mobile/Library/Preferences/com.king.k
 @interface LSApplicationProxy : NSObject
 @property(readonly) NSString *bundleIdentifier;
 @property(readonly) NSString *localizedName;
+@property(readonly) NSString *applicationType;
 @end
 
 #pragma mark - shared helpers
@@ -23,9 +24,15 @@ static NSDictionary *KYAReadPrefs(void) {
     return [p isKindOfClass:NSDictionary.class] ? p : @{};
 }
 
+static BOOL KYAIsThirdPartyBundle(NSString *bid) {
+    if (![bid isKindOfClass:NSString.class] || bid.length < 3) return NO;
+    NSArray *blocked = @[@"com.apple.", @"com.saurik.", @"com.opa334.", @"com.roothide."];
+    for (NSString *prefix in blocked) if ([bid hasPrefix:prefix]) return NO;
+    return [bid containsString:@"."];
+}
+
 static void KYAAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
-    if (!bid.length || !name.length) return;
-    if ([bid hasPrefix:@"com.apple."] && [bid hasSuffix:@"Widget"]) return;
+    if (!KYAIsThirdPartyBundle(bid) || !name.length) return;
     NSDictionary *old = byId[bid];
     if (!old) byId[bid] = @{ @"id": bid, @"name": name };
 }
@@ -40,6 +47,8 @@ static NSArray *KYAInstalledApps(void) {
         if ([ws respondsToSelector:@selector(allInstalledApplications)]) {
             NSArray *apps = [ws allInstalledApplications];
             for (id app in apps) {
+                NSString *type = [app respondsToSelector:@selector(applicationType)] ? [app applicationType] : nil;
+                if (type.length && ![type isEqualToString:@"User"]) continue;
                 NSString *bid  = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
                 NSString *name = [app respondsToSelector:@selector(localizedName)] ? [app localizedName] : nil;
                 if (!name.length) name = [app respondsToSelector:@selector(bundleIdentifier)] ? bid : nil;
@@ -50,11 +59,7 @@ static NSArray *KYAInstalledApps(void) {
 
     // 2) Filesystem scan (fallback, and covers apps LS misses inside bundles)
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSArray *roots = @[
-        @"/var/containers/Bundle/Application",
-        @"/Applications",
-        @"/var/jb/Applications"
-    ];
+    NSArray *roots = @[@"/var/containers/Bundle/Application"];
 
     for (NSString *root in roots) {
         NSArray *level1 = [fm contentsOfDirectoryAtPath:root error:NULL];
