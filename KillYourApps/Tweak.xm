@@ -9,10 +9,13 @@
 static NSString *const PrefPath=@"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
 static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
 
-static NSMutableDictionary *deadlines;   // bid -> expiry (mach seconds, double)
+static NSMutableDictionary *deadlines;   // bid -> expiry (seconds since boot, double)
 static dispatch_source_t pollTimer;
 static BOOL enabled=NO;
 static NSDictionary *prefs;
+static unsigned long pollTick=0;
+static unsigned long diagTick=0;
+
 static double bootTime(void) {
     static mach_timebase_info_data_t t;
     if (!t.denom) mach_timebase_info(&t);
@@ -37,11 +40,11 @@ static void KYALog(NSString *fmt, ...) {
         if (!h) return;
         [h seekToEndOfFile];
         [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-        if ([h offsetInFile] > 200000) {
+        if ([h offsetInFile] > 400000) {
             [h closeFile];
             NSString *all=[NSString stringWithContentsOfFile:LogPath encoding:NSUTF8StringEncoding error:nil];
             NSArray *ls=[all componentsSeparatedByString:@"\n"];
-            NSUInteger st=ls.count>100?ls.count-100:0;
+            NSUInteger st=ls.count>200?ls.count-200:0;
             NSString *tail=[[ls subarrayWithRange:NSMakeRange(st,ls.count-st)] componentsJoinedByString:@"\n"];
             [tail writeToFile:LogPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             return;
@@ -58,17 +61,20 @@ static id Obj(id o, NSString *s) {
     return ((id(*)(id,SEL))objc_msgSend)(o,sel);
 }
 static BOOL Bool(id o,NSString *s,BOOL *valid) {
-    SEL sel=NSSelectorFromString(s); *valid=NO;
+    SEL sel=NSSelectorFromString(s); if (valid) *valid=NO;
     if (!o || ![o respondsToSelector:sel]) return NO;
     NSMethodSignature *sig=[o methodSignatureForSelector:sel];
     if (!sig || sig.numberOfArguments!=2 || !strchr("Bc",sig.methodReturnType[0])) return NO;
-    *valid=YES; return ((BOOL(*)(id,SEL))objc_msgSend)(o,sel);
+    if (valid) *valid=YES;
+    return ((BOOL(*)(id,SEL))objc_msgSend)(o,sel);
 }
+
 static BOOL Protected(NSString *bid) {
     return ![bid isKindOfClass:NSString.class] || !bid.length ||
         [bid hasPrefix:@"com.apple."] || [bid hasPrefix:@"system"] ||
         [bid isEqualToString:@"com.opa334.Dopamine"] ||
-        [bid isEqualToString:@"com.roothide.Dopamine"];
+        [bid isEqualToString:@"com.roothide.Dopamine"] ||
+        [bid isEqualToString:@"com.king.killyourapps"];
 }
 static BOOL Allowed(NSString *bid) {
     if (!enabled || Protected(bid)) return NO;
@@ -91,15 +97,36 @@ static void ReadPrefs(void) {
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
 }
 
+static void LogPrefsDiag(void) {
+    @try {
+        BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:PrefPath];
+        id wl=prefs[@"WhitelistMode"];
+        id bl=prefs[@"BlacklistApps"], wh=prefs[@"WhitelistApps"], to=prefs[@"Timeouts"];
+        NSUInteger blc=[bl isKindOfClass:NSArray.class]?[bl count]:0;
+        NSUInteger whc=[wh isKindOfClass:NSArray.class]?[wh count]:0;
+        NSUInteger toc=[to isKindOfClass:NSDictionary.class]?[to count]:0;
+        KYALog(@"[KYATimeout] prefs file=%d enabled=%d mode=%@ black=%lu white=%lu timeouts=%lu",
+               (int)exists, (int)enabled,
+               ([wl respondsToSelector:@selector(boolValue)] && [wl boolValue])?@"white":@"black",
+               (unsigned long)blc,(unsigned long)whc,(unsigned long)toc);
+        if (toc) {
+            NSMutableString *s=[NSMutableString string];
+            [to enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){
+                if (s.length>300) { *stop=YES; return; }
+                [s appendFormat:@"%@=%@ ",k,v];
+            }];
+            KYALog(@"[KYATimeout] timeouts %@",s);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 static void Terminate(NSString *bid) {
-    // BackBoardServices C function (standard kill path on iOS 15)
     void (*bks)(id, unsigned long, BOOL, id) =
         (void (*)(id, unsigned long, BOOL, id))dlsym(RTLD_DEFAULT,"BKSTerminateApplicationForReasonAndReportWithDescription");
     if (bks) {
         bks(bid, 1, NO, @"background timeout");
         KYALog(@"[KYATimeout] terminate requested %@",bid); return;
     }
-    // Fallback: FBSSystemService selector
     id svc=Obj(NSClassFromString(@"FBSSystemService"),@"sharedService");
     SEL sel=NSSelectorFromString(@"terminateApplication:forReason:andReport:withDescription:");
     NSMethodSignature *sig=[svc methodSignatureForSelector:sel];
@@ -110,34 +137,57 @@ static void Terminate(NSString *bid) {
         [inv setArgument:&bid atIndex:2]; [inv setArgument:&code atIndex:3];
         [inv setArgument:&rep atIndex:4]; [inv setArgument:&desc atIndex:5];
         [inv invoke];
-        KYALog(@"[KYATimeout] terminate requested %@",bid); return;
+        KYALog(@"[KYATimeout] terminate requested via FBSSystemService %@",bid); return;
     }
     KYALog(@"[KYATimeout] no termination API available for %@",bid);
 }
 
-// Inspect the running app and decide foreground/background.
-static BOOL AppsPoll(NSMutableDictionary *activeSince, NSArray *apps) {
-    // returns YES if any app still running in background
-    BOOL any=NO;
+// Frontmost app bundle id (iOS 15 SpringBoard).
+static NSString *FrontmostBID(void) {
+    @try {
+        id sb=Obj(NSClassFromString(@"SpringBoard"),@"sharedApplication");
+        if (!sb) return nil;
+        id app=Obj(sb,@"_accessibilityFrontMostApplication");
+        id bid=Obj(app,@"bundleIdentifier");
+        if ([bid isKindOfClass:NSString.class] && [bid length]) return bid;
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSString *front, BOOL diag) {
+    NSUInteger allowedCount=0, bgCount=0, logged=0;
     for (id app in apps) {
         NSString *bid=Obj(app,@"bundleIdentifier");
         if (!bid) continue;
         if (!Allowed(bid)) continue;
+        allowedCount++;
+
         BOOL runningValid=NO;
         BOOL running=Bool(app,@"isRunning",&runningValid);
-        if (!runningValid) {
-            // SBApplication may expose pid; treat >0 as running
-            continue;
-        }
-        if (!running) { [activeSince removeObjectForKey:bid]; continue; }
-        // background state via mainScene.settings.isBackgrounded
+
         id scene=Obj(app,@"mainScene");
         id settings=Obj(scene,@"settings");
         BOOL bgValid=NO;
         BOOL bg=Bool(settings,@"isBackgrounded",&bgValid);
-        if (!bgValid) continue; // unknown -> skip this app this round
+
+        // Fallback: compare with the frontmost application.
+        if (!bgValid && front) {
+            bg = ![bid isEqualToString:front];
+            bgValid = YES;
+        }
+
+        if (diag && logged<12) {
+            logged++;
+            KYALog(@"[KYATimeout] app %@ running=%d(%d) bg=%d(%d) front=%@",
+                   bid,(int)running,(int)runningValid,(int)bg,(int)bgValid,front?:@"-");
+        }
+
+        if (!runningValid) running=YES; // assume running unless proven otherwise
+
+        if (!bgValid) continue;
         if (!bg) { [activeSince removeObjectForKey:bid]; continue; }
-        any=YES;
+        bgCount++;
+
         if (!activeSince[bid]) {
             activeSince[bid]=@(bootTime()+KYADuration(bid));
             KYALog(@"[KYATimeout] deadline set %@ in %.0fs",bid,KYADuration(bid));
@@ -149,19 +199,30 @@ static BOOL AppsPoll(NSMutableDictionary *activeSince, NSArray *apps) {
             }
         }
     }
-    return any;
+    if (diag) {
+        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu bg=%lu front=%@",
+               (unsigned long)apps.count,(unsigned long)allowedCount,
+               (unsigned long)bgCount,front?:@"-");
+    }
 }
 
 static void Poll(void) {
     @autoreleasepool { @try {
         if (!enabled) { [deadlines removeAllObjects]; return; }
+        pollTick++;
+        BOOL diag=NO;
+        if (pollTick==1) diag=YES;
+        else if (++diagTick>=4) { diagTick=0; diag=YES; }
+
         id ctl=Obj(NSClassFromString(@"SBApplicationController"),@"sharedInstance");
-        if (!ctl) { KYALog(@"[KYATimeout] no SBApplicationController"); return; }
+        if (!ctl) { if (diag) KYALog(@"[KYATimeout] no SBApplicationController"); return; }
         NSArray *apps=Obj(ctl,@"allApplications");
         if (![apps isKindOfClass:NSArray.class] || !apps.count) {
-            KYALog(@"[KYATimeout] no apps to inspect"); return;
+            if (diag) KYALog(@"[KYATimeout] no apps to inspect (%lu)",(unsigned long)([apps isKindOfClass:NSArray.class]?apps.count:0));
+            return;
         }
-        AppsPoll(deadlines,apps);
+        NSString *front=FrontmostBID();
+        AppsPoll(deadlines,apps,front,diag);
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] poll exception"); } }
 }
 
@@ -180,6 +241,9 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
         ReadPrefs();
         if (!enabled) [deadlines removeAllObjects];
         KYALog(@"[KYATimeout] reload enabled=%d",enabled);
+        LogPrefsDiag();
+        pollTick=0; diagTick=0;
+        Poll();
     });
 }
 
@@ -192,6 +256,7 @@ __attribute__((constructor)) static void Load(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         KYALog(@"[KYATimeout] loaded poll enabled=%d",enabled);
+        LogPrefsDiag();
         StartPoll();
         Poll();
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] load exception"); } } });
