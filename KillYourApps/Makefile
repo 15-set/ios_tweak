@@ -15,8 +15,7 @@ KillYourAppsPref_FILES = Preferences/KYAListController.m
 KillYourAppsPref_INSTALL_PATH = /Library/PreferenceBundles
 KillYourAppsPref_PLIST = Preferences/Info.plist
 KillYourAppsPref_FRAMEWORKS = UIKit
-KillYourAppsPref_PRIVATE_FRAMEWORKS = Preferences
-KillYourAppsPref_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup -F$(SYSROOT)/System/Library/PrivateFrameworks
+KillYourAppsPref_LDFLAGS = -Wl,-fixup_chains -Wl,-undefined,dynamic_lookup
 KillYourAppsPref_CFLAGS = -fobjc-arc -Wall -I$(THEOS)/vendor/include
 
 include $(THEOS_MAKE_PATH)/tweak.mk
