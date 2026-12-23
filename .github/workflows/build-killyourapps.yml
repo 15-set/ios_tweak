@@ -13,9 +13,19 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    name: Build on ${{ matrix.runner }}
+    strategy:
+      # An unavailable runner must not cancel a build on the other pool.
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     defaults:
       run:
+        shell: bash
         working-directory: KillYourApps
     steps:
       - name: Checkout
@@ -33,11 +43,18 @@ jobs:
       - name: Install build tools
         run: |
           set -euo pipefail
+          case "$RUNNER_ARCH" in
+            ARM64) arch=arm64 ;;
+            X64) arch=x86_64 ;;
+            *) echo "Unsupported runner architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
           mkdir -p "$HOME/.local/bin"
-          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" \
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${arch}"
           chmod +x "$HOME/.local/bin/ldid"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          brew install xz
+          if ! command -v xz >/dev/null; then brew install xz; fi
+          if ! command -v dpkg-deb >/dev/null; then brew install dpkg; fi
 
       - name: Build roothide deb
         id: build
@@ -46,21 +63,33 @@ jobs:
           export THEOS_PACKAGE_SCHEME=roothide
           make clean
           make package FINALPACKAGE=1
-          DEB=$(find packages -type f -name '*.deb' -print -quit)
-          test -n "$DEB"
-          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          test "${#debs[@]}" -eq 1
+          echo "deb=${debs[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify arch
+      - name: Verify package and both binaries
+        env:
+          DEB: ${{ steps.build.outputs.deb }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/dbg"
-          dpkg-deb -x "$GITHUB_WORKSPACE/KillYourApps/${{ steps.build.outputs.deb }}" "$RUNNER_TEMP/dbg" || true
-          find "$RUNNER_TEMP/dbg" -name '*.dylib' -o -name 'KillYourAppsPref' | while read f; do file "$f"; done
+          test "$(dpkg-deb -f "$DEB" Package)" = com.king.killyourapps
+          test "$(dpkg-deb -f "$DEB" Architecture)" = iphoneos-arm64e
+          unpacked="$RUNNER_TEMP/killyourapps"
+          dpkg-deb -x "$DEB" "$unpacked"
+          for bin in \
+            "$unpacked/Library/MobileSubstrate/DynamicLibraries/KillYourApps.dylib" \
+            "$unpacked/Library/PreferenceBundles/KingKillYourAppsPref.bundle/KingKillYourAppsPref"; do
+            test -f "$bin"
+            archs="$(xcrun lipo -archs "$bin")"
+            printf '%s: %s\n' "$bin" "$archs"
+            test "$archs" = arm64e
+          done
 
-      - name: Upload artifact
+      - name: Upload verified artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KillYourApps-roothide-deb
+          name: KillYourApps-roothide-deb-${{ matrix.runner }}
           path: KillYourApps/${{ steps.build.outputs.deb }}
           if-no-files-found: error
           retention-days: 14
