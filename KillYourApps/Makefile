@@ -1,4 +1,4 @@
-TARGET := iphone:clang:15.6:14.0
+TARGET := iphone:clang:latest:14.0
 ARCHS = arm64e
 THEOS_PACKAGE_SCHEME = roothide
 
