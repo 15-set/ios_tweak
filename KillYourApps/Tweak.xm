@@ -7,7 +7,7 @@
 #import <dlfcn.h>
 
 // Original beta, no code from the supplied binary is included.
-static NSString *const Path=@"/var/mobile/Library/Preferences/com.snail.killyourapps.plist";
+static NSString *const Path=@"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
 static NSMutableDictionary *deadlines;
 static NSMapTable<NSString *,id> *scenes;
 static NSDictionary *prefs;
@@ -176,7 +176,7 @@ __attribute__((constructor)) static void Load(void) {
         if (method && method_getNumberOfArguments(method)==5 && hook) {
             hook(cls,sel,(IMP)HookApply,(IMP *)&originalApply); supported=originalApply!=NULL;
         }
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,Changed,CFSTR("com.snail.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,Changed,CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         Reload();
         NSLog(@"[KYATimeout] loaded sceneHook=%d",supported);
     } @catch (__unused NSException *e) { Fault(); } } });

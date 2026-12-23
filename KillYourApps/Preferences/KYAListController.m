@@ -3,95 +3,273 @@
 #import <UIKit/UIKit.h>
 #import <math.h>
 
+static NSString *const kKYADomain = @"com.king.killyourapps";
+static NSString *const kKYAPlist  = @"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
+
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (NSArray *)allInstalledApplications;
 @end
+
 @interface LSApplicationProxy : NSObject
 @property(readonly) NSString *bundleIdentifier;
 @property(readonly) NSString *localizedName;
 @end
 
-@interface KYAListController : PSListController
-@end
+#pragma mark - shared helpers
 
-@implementation KYAListController
-- (NSArray *)specifiers {
-    if (_specifiers) return _specifiers;
-    NSMutableArray *a = [NSMutableArray array];
-    [a addObject:[PSSpecifier groupSpecifierWithName:@"自动清理"]];
-    PSSpecifier *(^sw)(NSString *, NSString *, id) = ^PSSpecifier *(NSString *name, NSString *key, id def) {
-        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name target:self set:@selector(setPreferenceValue:specifier:) get:@selector(readPreferenceValue:) detail:nil cell:PSSwitchCell edit:nil];
-        [s setProperty:@"com.snail.killyourapps" forKey:@"defaults"];
-        [s setProperty:key forKey:@"key"];
-        [s setProperty:def forKey:@"default"];
-        [s setProperty:@"com.snail.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
-        return s;
-    };
-    [a addObject:sw(@"总开关", @"Enabled", @YES)];
-    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
-    PSSpecifier *ruleGroup = [PSSpecifier groupSpecifierWithName:@"应用规则"];
-    [ruleGroup setProperty:@"每个应用显示选择开关与超时分钟数；最低 1 分钟。默认超时 1 分钟。" forKey:@"footerText"];
-    [a addObject:ruleGroup];
+static NSDictionary *KYAReadPrefs(void) {
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kKYAPlist];
+    return [p isKindOfClass:NSDictionary.class] ? p : @{};
+}
+
+static NSArray *KYAInstalledApps(void) {
+    NSMutableArray *out = [NSMutableArray array];
     NSArray *apps = @[];
     @try { apps = [[LSApplicationWorkspace defaultWorkspace] allInstalledApplications] ?: @[]; } @catch (__unused NSException *e) {}
-    NSMutableArray *sorted = [NSMutableArray array];
     for (id app in apps) {
         NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
         NSString *name = [app respondsToSelector:@selector(localizedName)] ? [app localizedName] : nil;
-        if (bid.length && name.length) [sorted addObject:@{ @"id":bid, @"name":name }];
+        if (bid.length && name.length) [out addObject:@{ @"id": bid, @"name": name }];
     }
-    [sorted sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) { return [x[@"name"] localizedCaseInsensitiveCompare:y[@"name"]]; }];
-    for (NSDictionary *app in sorted) {
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+        return [x[@"name"] localizedCaseInsensitiveCompare:y[@"name"]];
+    }];
+    return out;
+}
+
+#pragma mark - app list (second level)
+
+@interface KYAAppsController : PSListController <UISearchBarDelegate>
+@property (nonatomic, strong) UISearchBar *kyaSearchBar;
+@property (nonatomic, copy) NSArray *kyaApps;
+@property (nonatomic, copy) NSString *kyaQuery;
+@end
+
+@implementation KYAAppsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"应用规则";
+    self.kyaApps = KYAInstalledApps();
+
+    self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
+    self.kyaSearchBar.delegate = self;
+    self.kyaSearchBar.placeholder = @"搜索应用名称或标识符";
+    self.kyaSearchBar.searchBarStyle = UISearchBarStyleMinimal;
+    self.kyaSearchBar.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.kyaSearchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    [self.table setTableHeaderView:self.kyaSearchBar];
+}
+
+- (NSArray *)kyaFilteredApps {
+    NSString *q = [self.kyaQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (!q.length) return self.kyaApps;
+    NSPredicate *pred = [NSPredicate predicateWithBlock:^BOOL(NSDictionary *app, NSDictionary *bindings) {
+        return [app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
+               [app[@"id"]   rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound;
+    }];
+    return [self.kyaApps filteredArrayUsingPredicate:pred];
+}
+
+- (NSArray *)specifiers {
+    if (_specifiers) return _specifiers;
+
+    NSDictionary *prefs = KYAReadPrefs();
+    BOOL whiteMode = [prefs[@"WhitelistMode"] boolValue];
+    NSString *listKey = whiteMode ? @"WhitelistApps" : @"BlacklistApps";
+    NSDictionary *timeouts = [prefs[@"Timeouts"] isKindOfClass:NSDictionary.class] ? prefs[@"Timeouts"] : @{};
+
+    NSMutableArray *a = [NSMutableArray array];
+
+    PSSpecifier *head = [PSSpecifier groupSpecifierWithName:(whiteMode ? @"白名单模式：仅勾选的应用会被清理" : @"黑名单模式：勾选的应用不会被清理")];
+    [head setProperty:(whiteMode ? @"勾选后，该应用切到后台达到设定时间会被清理；未勾选的应用不受影响。"
+                                 : @"勾选后，该应用不会被自动清理；未勾选的应用达到设定时间会被清理。") forKey:@"footerText"];
+    [a addObject:head];
+
+    NSArray *list = [self kyaFilteredApps];
+    if (!list.count) {
+        [a addObject:[PSSpecifier groupSpecifierWithName:@"没有匹配的应用"]];
+    }
+
+    for (NSDictionary *app in list) {
         NSString *bid = app[@"id"], *name = app[@"name"];
-        NSString *selectedKey = [@"selected." stringByAppendingString:bid];
-        NSString *timeoutKey = [@"timeout." stringByAppendingString:bid];
-        PSSpecifier *select = sw(name, selectedKey, @NO);
-        [select setProperty:bid forKey:@"KYAAppID"];
-        [a addObject:select];
-        PSSpecifier *time = [PSSpecifier preferenceSpecifierNamed:[NSString stringWithFormat:@"%@ 超时（分钟）", name] target:self set:@selector(setPreferenceValue:specifier:) get:@selector(readPreferenceValue:) detail:nil cell:PSEditTextCell edit:nil];
-        [time setProperty:@"com.snail.killyourapps" forKey:@"defaults"];
-        [time setProperty:timeoutKey forKey:@"key"];
+
+        PSSpecifier *sel = [PSSpecifier preferenceSpecifierNamed:name
+                                                          target:self
+                                                             set:@selector(setPreferenceValue:specifier:)
+                                                             get:@selector(readPreferenceValue:)
+                                                          detail:nil
+                                                            cell:PSSwitchCell
+                                                            edit:nil];
+        [sel setProperty:kKYADomain forKey:@"defaults"];
+        [sel setProperty:[@"selected." stringByAppendingString:bid] forKey:@"key"];
+        [sel setProperty:@NO forKey:@"default"];
+        [sel setProperty:bid forKey:@"KYAAppID"];
+        [a addObject:sel];
+
+        PSSpecifier *time = [PSSpecifier preferenceSpecifierNamed:@"  └ 后台超时（分钟）"
+                                                           target:self
+                                                              set:@selector(setPreferenceValue:specifier:)
+                                                              get:@selector(readPreferenceValue:)
+                                                           detail:nil
+                                                             cell:PSEditTextCell
+                                                             edit:nil];
+        [time setProperty:kKYADomain forKey:@"defaults"];
+        [time setProperty:[@"timeout." stringByAppendingString:bid] forKey:@"key"];
         [time setProperty:@"1" forKey:@"default"];
         [time setProperty:@(UIKeyboardTypeNumberPad) forKey:@"keyboardType"];
         [time setProperty:@"1" forKey:@"placeholder"];
-        [time setProperty:@"com.snail.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
         [time setProperty:bid forKey:@"KYAAppID"];
         [a addObject:time];
+        (void)timeouts; (void)listKey;
     }
+
     _specifiers = [a copy];
     return _specifiers;
 }
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    self.kyaQuery = searchText ?: @"";
+    _specifiers = nil;
+    [self reloadSpecifiers];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+- (void)searchBarCancelButtonClicked:(UISearchBar *)searchBar {
+    searchBar.text = @"";
+    self.kyaQuery = @"";
+    _specifiers = nil;
+    [self reloadSpecifiers];
+    [searchBar resignFirstResponder];
+}
+
 - (id)readPreferenceValue:(PSSpecifier *)s {
-    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.snail.killyourapps.plist"] ?: @{};
+    NSDictionary *p = KYAReadPrefs();
     NSString *key = [s propertyForKey:@"key"];
     if ([key hasPrefix:@"selected."]) {
         NSString *listKey = [p[@"WhitelistMode"] boolValue] ? @"WhitelistApps" : @"BlacklistApps";
-        return @([p[listKey] containsObject:[key substringFromIndex:9]]);
+        NSArray *arr = [p[listKey] isKindOfClass:NSArray.class] ? p[listKey] : @[];
+        return @([arr containsObject:[key substringFromIndex:9]]);
     }
-    if ([key hasPrefix:@"timeout."]) return p[@"Timeouts"][[key substringFromIndex:8]] ?: @"1";
+    if ([key hasPrefix:@"timeout."]) {
+        id v = [p[@"Timeouts"] isKindOfClass:NSDictionary.class] ? p[@"Timeouts"][[key substringFromIndex:8]] : nil;
+        return v ?: @"1";
+    }
     return p[key] ?: [s propertyForKey:@"default"];
 }
+
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)s {
-    NSString *path = @"/var/mobile/Library/Preferences/com.snail.killyourapps.plist";
-    NSMutableDictionary *p = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *p = [KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
     NSString *key = [s propertyForKey:@"key"];
+
     if ([key hasPrefix:@"selected."]) {
         NSString *listKey = [p[@"WhitelistMode"] boolValue] ? @"WhitelistApps" : @"BlacklistApps";
-        NSMutableSet *set = [NSMutableSet setWithArray:p[listKey] ?: @[]];
+        NSMutableSet *set = [NSMutableSet setWithArray:([p[listKey] isKindOfClass:NSArray.class] ? p[listKey] : @[])];
         NSString *bid = [key substringFromIndex:9];
-        [value boolValue] ? [set addObject:bid] : [set removeObject:bid];
+        if ([value boolValue]) [set addObject:bid]; else [set removeObject:bid];
         p[listKey] = set.allObjects;
     } else if ([key hasPrefix:@"timeout."]) {
-        NSMutableDictionary *d = [p[@"Timeouts"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *d = [p[@"Timeouts"] isKindOfClass:NSDictionary.class] ? [p[@"Timeouts"] mutableCopy] : [NSMutableDictionary dictionary];
         double n = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 1;
         if (!isfinite(n) || n < 1) n = 1;
         if (n > 10080) n = 10080;
         d[[key substringFromIndex:8]] = @((NSInteger)n);
         p[@"Timeouts"] = d;
-    } else p[key] = value ?: [s propertyForKey:@"default"];
-    [p writeToFile:path atomically:YES];
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.snail.killyourapps/ReloadPrefs"), NULL, NULL, YES);
+    } else {
+        p[key] = value ?: [s propertyForKey:@"default"];
+    }
+
+    [p writeToFile:kKYAPlist atomically:YES];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.king.killyourapps/ReloadPrefs"), NULL, NULL, YES);
+}
+
+@end
+
+#pragma mark - root list
+
+@interface KYAListController : PSListController
+@end
+
+@implementation KYAListController
+
+- (NSArray *)specifiers {
+    if (_specifiers) return _specifiers;
+    NSMutableArray *a = [NSMutableArray array];
+
+    PSSpecifier *(^sw)(NSString *, NSString *, id, NSString *) = ^PSSpecifier *(NSString *name, NSString *key, id def, NSString *footer) {
+        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
+                                                        target:self
+                                                           set:@selector(setPreferenceValue:specifier:)
+                                                           get:@selector(readPreferenceValue:)
+                                                        detail:nil
+                                                          cell:PSSwitchCell
+                                                          edit:nil];
+        [s setProperty:kKYADomain forKey:@"defaults"];
+        [s setProperty:key forKey:@"key"];
+        [s setProperty:def forKey:@"default"];
+        [s setProperty:@"com.king.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
+        (void)footer;
+        return s;
+    };
+
+    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
+    [g1 setProperty:@"关闭总开关后，所有后台计时与清理行为全部停止。" forKey:@"footerText"];
+    [a addObject:g1];
+    [a addObject:sw(@"总开关", @"Enabled", @YES, nil)];
+
+    PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式"];
+    [g2 setProperty:@"白名单模式：只有勾选的应用会被清理。\n黑名单模式：勾选的应用不会被清理，其余应用都会在超时后被清理。" forKey:@"footerText"];
+    [a addObject:g2];
+    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO, nil)];
+
+    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
+    [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
+                    @"2. 进入下方「应用规则」，搜索并勾选应用。\n"
+                    @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
+                    @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
+                    @"5. 修改设置后无需重启，前台应用需切到后台再回到前台才会重新读取规则。\n"
+                    @"提示：系统关键进程、SpringBoard 本身以及越狱应用不会被清理。"
+       forKey:@"footerText"];
+    [a addObject:g3];
+
+    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则"
+                                                       target:self
+                                                          set:nil
+                                                          get:nil
+                                                       detail:NSClassFromString(@"KYAAppsController")
+                                                         cell:PSLinkCell
+                                                         edit:nil];
+    [a addObject:link];
+
+    _specifiers = [a copy];
+    return _specifiers;
+}
+
+- (id)readPreferenceValue:(PSSpecifier *)s {
+    NSDictionary *p = KYAReadPrefs();
+    NSString *key = [s propertyForKey:@"key"];
+    if ([key isEqualToString:@"Enabled"]) {
+        return p[@"Enabled"] ? @([p[@"Enabled"] boolValue]) : @YES;
+    }
+    if ([key isEqualToString:@"WhitelistMode"]) {
+        return @([p[@"WhitelistMode"] boolValue]);
+    }
+    return p[key] ?: [s propertyForKey:@"default"];
+}
+
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)s {
+    NSMutableDictionary *p = [KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString *key = [s propertyForKey:@"key"];
+    p[key] = value ?: [s propertyForKey:@"default"];
+    [p writeToFile:kKYAPlist atomically:YES];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.king.killyourapps/ReloadPrefs"), NULL, NULL, YES);
     if ([key isEqualToString:@"WhitelistMode"]) [self reloadSpecifiers];
 }
+
 @end
