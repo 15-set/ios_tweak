@@ -198,19 +198,19 @@ Sileodepiction: https://huayuarc.github.io/sileodepiction/CPUthermal/js.json
 
 Package: com.tsangbaby.merrychristmas
 Architecture: iphoneos-arm64e
-Version: 0.6.0-fix5
+Version: 0.6.0-fix8
 Maintainer: Tsangbaby
 Depends: mobilesubstrate, firmware (>= 15.0)
-Filename: debs/MerryChristmas-0.6.0-fix5-手势正常且修背景音乐-RootHide.deb
-Size: 112298
-MD5sum: 6433f0366cdc374498f43ef8c4048552
-SHA1: 6a056d0e763fe40a00bba8d74a964bbb13150fa8
-SHA256: a1fdf1968920a8c352a6a65b4bd3b21513f145ab145f942ef272dc8876dff1bc
-SHA512: ec6998b7efae60cbbc691f0c755847513bfe8684c3c821c01b7755ad7ac4eced01be2f5b5f2ab938ee6cd825fbfb90bec32b86bfd23fc2acc1a7ebd4b5b2365a
+Filename: debs/MerryChristmas-0.6.0-fix8-尊重背景音乐开关-RootHide.deb
+Size: 112512
+MD5sum: 33bfcad3fad134fbaea6f48b9bd3bb89
+SHA1: 247f8fd06920cf1d5d84eb145018a431c06add9f
+SHA256: 0fe4f6e9f62ffa5f427bd3fe3b42d1714a22e71806fa2a3d2a24df6c41646bc9
+SHA512: f850c73dc106d5a5bc6ef27b00d63df5419794b243e26204ea113a14e803d1bb2d5ac81d40a115e0d7ca04cc4e8c40ded5d985f6c2b153b47eb2a983ba7ee985
 Section: Tweaks
 Description: 主屏圣诞树：主屏图标拼成一棵会自转的 3D 圣诞树，带星星、彩灯、闪粉、飘雪和烟花。
  主屏空白处双指长按开始，单击停止，长按打开圣诞主题设置面板。
- 0.6.0-fix5 基于原作者官方 0.6.0 二进制，只修 stop() 残留的 in-flight 标志以恢复第二次打开播放背景音乐，并禁止设置「安装包被改过」标志以避免安全模式弹窗；手势、状态机与初始化链字节原样，两套 CodeDirectory 签名已同步更新。
+ 0.6.0-fix8 基于原作者官方 0.6.0 二进制，修 MCMusic 的 wanted/rendering 状态、残留 player 闸门与系统 secondaryAudioShouldBeSilencedHint 早退，恢复重复打开及注销后背景音乐播放；禁止设置「安装包被改过」标志以避免安全模式弹窗；保留设置面板「背景音乐」开关判断；手势、状态机与初始化链字节原样，两套 CodeDirectory 签名已同步更新。
 Name: MerryChristmas
 Author: Tsangbaby
 Icon: https://tsangbaby.github.io/Icon/MerryChristmas.png
