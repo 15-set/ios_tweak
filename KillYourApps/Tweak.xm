@@ -164,7 +164,9 @@ static void Reload(void) {
         StopTimer(); [deadlines removeAllObjects]; [scenes removeAllObjects];
         NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:Path];
         prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
-        enabled=supported && [prefs[@"Enabled"] respondsToSelector:@selector(boolValue)] && [prefs[@"Enabled"] boolValue];
+        id ev=prefs[@"Enabled"];
+        BOOL wantOn = [ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES; // default ON
+        enabled=supported && wantOn;
         KYALog(@"[KYATimeout] enabled=%d supported=%d (fresh timing baseline)",enabled,supported);
     } @catch (__unused NSException *e) { Fault(); }
 }
@@ -208,13 +210,21 @@ __attribute__((constructor)) static void Load(void) {
         deadlines=[NSMutableDictionary new]; scenes=[NSMapTable strongToWeakObjectsMapTable];
         dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/FrontBoard.framework/FrontBoard",RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_LAZY);
         Class cls=NSClassFromString(@"FBScene");
-        SEL sel=NSSelectorFromString(@"_applyMutableSettings:withTransitionContext:completion:");
-        Method method=class_getInstanceMethod(cls,sel);
         typedef void (*Hook)(Class,SEL,IMP,IMP *);
         Hook hook=(Hook)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
-        if (method && method_getNumberOfArguments(method)==5 && hook) {
-            hook(cls,sel,(IMP)HookApply,(IMP *)&originalApply); supported=originalApply!=NULL;
+        if (!hook) hook=(Hook)dlsym(RTLD_DEFAULT,"_MSHookMessageEx");
+        KYALog(@"[KYATimeout] diag cls=%p hook=%p",(void*)cls,(void*)hook);
+        SEL sel=NSSelectorFromString(@"_applyMutableSettings:withTransitionContext:completion:");
+        if (cls && hook && sel) {
+            Method m=class_getInstanceMethod(cls,sel);
+            KYALog(@"[KYATimeout] diag sel=%s method=%p argc=%d",sel_getName(sel),(void*)m,m?method_getNumberOfArguments(m):-1);
+            if (m && method_getNumberOfArguments(m)==5) {
+                hook(cls,sel,(IMP)HookApply,(IMP *)&originalApply);
+                supported=originalApply!=NULL;
+            }
         }
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,Changed,CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         Reload();
