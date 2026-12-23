@@ -1,0 +1,9 @@
+Package: com.snail.killyourapps
+Name: KillYourApps
+Version: 2.0.0~beta8
+Architecture: iphoneos-arm64e
+Description: SpringBoard background timeout controller for RootHide Dopamine iOS 15.
+Maintainer: Local Build
+Author: Local Build
+Section: Tweaks
+Depends: firmware (>= 15.0), ellekit, preferenceloader

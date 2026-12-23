@@ -1,0 +1,45 @@
+name: Build KillYourApps
+
+on:
+  push:
+    branches: [ killyourapps-src ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          export THEOS=$RUNNER_TEMP/theos
+          git clone --recursive --depth=1 https://github.com/theos/theos.git $THEOS
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "$THEOS/bin" >> $GITHUB_PATH
+
+      - name: Fetch iOS SDK
+        run: |
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git $RUNNER_TEMP/sdks
+          cd $RUNNER_TEMP/sdks
+          git sparse-checkout set iPhoneOS15.6.sdk
+          mkdir -p $THEOS/sdks
+          cp -R iPhoneOS15.6.sdk $THEOS/sdks/
+
+      - name: Build package
+        run: |
+          make clean package FINALPACKAGE=1
+
+      - name: Verify arch
+        run: |
+          DEB=$(ls packages/*.deb | head -1)
+          echo "PACKAGE=$DEB" >> $GITHUB_ENV
+          mkdir -p /tmp/v && dpkg-deb -x "$DEB" /tmp/v
+          file /tmp/v/Library/MobileSubstrate/DynamicLibraries/KillYourApps.dylib
+          file /tmp/v/Library/PreferenceBundles/KillYourAppsPref.bundle/KillYourAppsPref
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KillYourApps-deb
+          path: packages/*.deb
