@@ -318,11 +318,23 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
     (void)c;(void)o;(void)n;(void)obj;(void)info;
     dispatch_async(dispatch_get_main_queue(),^{
         ReadPrefs();
-        if (!enabled) [deadlines removeAllObjects];
+        // Any preference change can invalidate existing deadlines. Reset them
+        // so switching white/black mode cannot carry stale timers across.
+        [deadlines removeAllObjects];
+        if (!enabled) {
+            [lastTerm removeAllObjects];
+            // Do not keep waking SpringBoard every 15 seconds while disabled.
+            if (pollTimer) {
+                dispatch_source_cancel(pollTimer);
+                pollTimer = nil;
+            }
+        } else {
+            StartPoll();
+        }
         KYALog(@"[KYATimeout] reload enabled=%d",enabled);
         LogPrefsDiag();
         pollTick=0; diagTick=0;
-        Poll();
+        if (enabled) Poll();
     });
 }
 
