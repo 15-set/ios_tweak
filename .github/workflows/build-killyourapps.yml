@@ -13,13 +13,8 @@ permissions:
 
 jobs:
   build:
-    name: Build on ${{ matrix.runner }}
-    strategy:
-      # An unavailable runner must not cancel a build on the other pool.
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    name: Build on native Apple Silicon macOS 15
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -89,7 +84,7 @@ jobs:
       - name: Upload verified artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KillYourApps-roothide-deb-${{ matrix.runner }}
+          name: KillYourApps-roothide-deb
           path: KillYourApps/${{ steps.build.outputs.deb }}
           if-no-files-found: error
           retention-days: 14
