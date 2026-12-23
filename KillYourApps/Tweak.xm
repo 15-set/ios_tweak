@@ -215,18 +215,27 @@ static void CheckTerminations(void) {
     }
 }
 
-static long long ProcessPIDForBundle(NSString *bid) {
+static NSArray *FBProcesses(void) {
     @try {
-        id mgr=Obj(NSClassFromString(@"FBProcessManager"),@"sharedInstance");
-        id proc=Obj1(mgr,@"applicationProcessForBundleIdentifier:",bid);
-        if (!proc) proc=Obj1(mgr,@"applicationProcessesForBundleIdentifier:",bid);
+        static void *frontBoardHandle=NULL;
+        if (!frontBoardHandle) frontBoardHandle=dlopen("/System/Library/PrivateFrameworks/FrontBoard.framework/FrontBoard",RTLD_LAZY|RTLD_GLOBAL);
+        Class cls=NSClassFromString(@"FBProcessManager");
+        id mgr=Obj(cls,@"sharedInstance");
+        id raw=Obj(mgr,@"allApplicationProcesses");
+        return [raw isKindOfClass:NSArray.class]?raw:@[];
+    } @catch (__unused NSException *e) { return @[]; }
+}
+static long long ProcessPIDForBundle(NSString *bid, NSArray *procs) {
+    for (id proc in procs) {
+        NSString *pbid=Obj(proc,@"bundleIdentifier");
+        if (![pbid isKindOfClass:NSString.class] || ![pbid isEqualToString:bid]) continue;
         BOOL v=NO; long long pid=IntVal(proc,@"pid",&v);
         if (v && ProcessAlive(pid)) return pid;
-    } @catch (__unused NSException *e) {}
+    }
     return 0;
 }
 
-static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSString *front, BOOL diag) {
+static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *processes, NSString *front, BOOL diag) {
     if (!front) {
         if (diag) KYALog(@"[KYATimeout] front unknown, skip round");
         return;
@@ -242,7 +251,7 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSString *
         long long pid=IntVal(app,@"pid",&pidValid);
         BOOL alive = pidValid && ProcessAlive(pid);
         if (!alive) {
-            pid=ProcessPIDForBundle(bid);
+            pid=ProcessPIDForBundle(bid,processes);
             alive=pid>0;
         }
         if (!alive) { [activeSince removeObjectForKey:bid]; continue; }
@@ -294,8 +303,11 @@ static void Poll(void) {
             if (diag) KYALog(@"[KYATimeout] no apps to inspect (%lu)",(unsigned long)([apps isKindOfClass:NSArray.class]?apps.count:0));
             return;
         }
+        NSArray *processes=FBProcesses();
+        if (diag) KYALog(@"[KYATimeout] FBProcessManager=%d processes=%lu",
+                         (int)(NSClassFromString(@"FBProcessManager")!=Nil),(unsigned long)processes.count);
         NSString *front=FrontState();
-        AppsPoll(deadlines,apps,front,diag);
+        AppsPoll(deadlines,apps,processes,front,diag);
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] poll exception"); } }
 }
 
