@@ -23,19 +23,69 @@ static NSDictionary *KYAReadPrefs(void) {
     return [p isKindOfClass:NSDictionary.class] ? p : @{};
 }
 
+static void KYAAddApp(NSMutableDictionary *byId, NSString *bid, NSString *name) {
+    if (!bid.length || !name.length) return;
+    if ([bid hasPrefix:@"com.apple."] && [bid hasSuffix:@"Widget"]) return;
+    NSDictionary *old = byId[bid];
+    if (!old) byId[bid] = @{ @"id": bid, @"name": name };
+}
+
+// Enumerate installed user apps without relying solely on private LS APIs.
 static NSArray *KYAInstalledApps(void) {
-    NSMutableArray *out = [NSMutableArray array];
-    NSArray *apps = @[];
-    @try { apps = [[LSApplicationWorkspace defaultWorkspace] allInstalledApplications] ?: @[]; } @catch (__unused NSException *e) {}
-    for (id app in apps) {
-        NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
-        NSString *name = [app respondsToSelector:@selector(localizedName)] ? [app localizedName] : nil;
-        if (bid.length && name.length) [out addObject:@{ @"id": bid, @"name": name }];
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary];
+
+    // 1) LSApplicationWorkspace (works inside Preferences on most jailbreaks)
+    @try {
+        id ws = [NSClassFromString(@"LSApplicationWorkspace") performSelector:@selector(defaultWorkspace)];
+        if ([ws respondsToSelector:@selector(allInstalledApplications)]) {
+            NSArray *apps = [ws allInstalledApplications];
+            for (id app in apps) {
+                NSString *bid  = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+                NSString *name = [app respondsToSelector:@selector(localizedName)] ? [app localizedName] : nil;
+                if (!name.length) name = [app respondsToSelector:@selector(bundleIdentifier)] ? bid : nil;
+                KYAAddApp(byId, bid, name);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+
+    // 2) Filesystem scan (fallback, and covers apps LS misses inside bundles)
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *roots = @[
+        @"/var/containers/Bundle/Application",
+        @"/Applications",
+        @"/var/jb/Applications"
+    ];
+
+    for (NSString *root in roots) {
+        NSArray *level1 = [fm contentsOfDirectoryAtPath:root error:NULL];
+        for (NSString *d1 in level1) {
+            NSString *p1 = [root stringByAppendingPathComponent:d1];
+            NSArray *level2 = nil;
+            // Layout A: root/<UUID>/<Name>.app
+            if ([p1.pathExtension isEqualToString:@"app"]) {
+                level2 = @[ p1 ];
+            } else {
+                level2 = [fm contentsOfDirectoryAtPath:p1 error:NULL];
+            }
+            for (NSString *d2 in level2) {
+                NSString *appPath = [p1.pathExtension isEqualToString:@"app"] ? p1
+                                                                             : [p1 stringByAppendingPathComponent:d2];
+                if (![appPath.pathExtension isEqualToString:@"app"]) continue;
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                                      [appPath stringByAppendingPathComponent:@"Info.plist"]];
+                if (![info isKindOfClass:NSDictionary.class]) continue;
+                NSString *bid = info[@"CFBundleIdentifier"];
+                NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+                if (!name.length || ![name isKindOfClass:NSString.class]) name = [appPath.lastPathComponent stringByDeletingPathExtension];
+                KYAAddApp(byId, bid, name);
+            }
+        }
     }
-    [out sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+
+    NSArray *sorted = [byId.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
         return [x[@"name"] localizedCaseInsensitiveCompare:y[@"name"]];
     }];
-    return out;
+    return sorted;
 }
 
 #pragma mark - app list (second level)
@@ -51,15 +101,18 @@ static NSArray *KYAInstalledApps(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"应用规则";
-    self.kyaApps = KYAInstalledApps();
 
-    self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
+    CGFloat w = self.view.bounds.size.width;
+    self.kyaSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, w, 44)];
     self.kyaSearchBar.delegate = self;
     self.kyaSearchBar.placeholder = @"搜索应用名称或标识符";
     self.kyaSearchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.kyaSearchBar.autocorrectionType = UITextAutocorrectionTypeNo;
     self.kyaSearchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.kyaSearchBar.showsCancelButton = NO;
     [self.table setTableHeaderView:self.kyaSearchBar];
+
+    self.kyaApps = KYAInstalledApps();
 }
 
 - (NSArray *)kyaFilteredApps {
@@ -75,21 +128,31 @@ static NSArray *KYAInstalledApps(void) {
 - (NSArray *)specifiers {
     if (_specifiers) return _specifiers;
 
+    if (!self.kyaApps) self.kyaApps = KYAInstalledApps();
+
     NSDictionary *prefs = KYAReadPrefs();
     BOOL whiteMode = [prefs[@"WhitelistMode"] boolValue];
-    NSString *listKey = whiteMode ? @"WhitelistApps" : @"BlacklistApps";
-    NSDictionary *timeouts = [prefs[@"Timeouts"] isKindOfClass:NSDictionary.class] ? prefs[@"Timeouts"] : @{};
+    NSArray *list = [self kyaFilteredApps];
 
     NSMutableArray *a = [NSMutableArray array];
 
-    PSSpecifier *head = [PSSpecifier groupSpecifierWithName:(whiteMode ? @"白名单模式：仅勾选的应用会被清理" : @"黑名单模式：勾选的应用不会被清理")];
-    [head setProperty:(whiteMode ? @"勾选后，该应用切到后台达到设定时间会被清理；未勾选的应用不受影响。"
-                                 : @"勾选后，该应用不会被自动清理；未勾选的应用达到设定时间会被清理。") forKey:@"footerText"];
+    PSSpecifier *head = [PSSpecifier groupSpecifierWithName:(whiteMode
+                                                             ? [NSString stringWithFormat:@"白名单模式 · 共 %lu 个应用", (unsigned long)self.kyaApps.count]
+                                                             : [NSString stringWithFormat:@"黑名单模式 · 共 %lu 个应用", (unsigned long)self.kyaApps.count])];
+    [head setProperty:(whiteMode
+                        ? @"勾选的应用切到后台达到设定时间会被清理；未勾选的应用不受影响。"
+                        : @"勾选的应用不会被自动清理；未勾选的应用达到设定时间会被清理。")
+              forKey:@"footerText"];
     [a addObject:head];
 
-    NSArray *list = [self kyaFilteredApps];
     if (!list.count) {
-        [a addObject:[PSSpecifier groupSpecifierWithName:@"没有匹配的应用"]];
+        PSSpecifier *empty = [PSSpecifier groupSpecifierWithName:(self.kyaApps.count ? @"没有匹配的应用" : @"未能读取已安装应用列表")];
+        if (!self.kyaApps.count) {
+            [empty setProperty:@"若列表为空，请尝试重启设置或注销后重试。" forKey:@"footerText"];
+        }
+        [a addObject:empty];
+        _specifiers = [a copy];
+        return _specifiers;
     }
 
     for (NSDictionary *app in list) {
@@ -122,7 +185,6 @@ static NSArray *KYAInstalledApps(void) {
         [time setProperty:@"1" forKey:@"placeholder"];
         [time setProperty:bid forKey:@"KYAAppID"];
         [a addObject:time];
-        (void)timeouts; (void)listKey;
     }
 
     _specifiers = [a copy];
@@ -201,7 +263,7 @@ static NSArray *KYAInstalledApps(void) {
     if (_specifiers) return _specifiers;
     NSMutableArray *a = [NSMutableArray array];
 
-    PSSpecifier *(^sw)(NSString *, NSString *, id, NSString *) = ^PSSpecifier *(NSString *name, NSString *key, id def, NSString *footer) {
+    PSSpecifier *(^sw)(NSString *, NSString *, id) = ^PSSpecifier *(NSString *name, NSString *key, id def) {
         PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
                                                         target:self
                                                            set:@selector(setPreferenceValue:specifier:)
@@ -213,27 +275,26 @@ static NSArray *KYAInstalledApps(void) {
         [s setProperty:key forKey:@"key"];
         [s setProperty:def forKey:@"default"];
         [s setProperty:@"com.king.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
-        (void)footer;
         return s;
     };
 
     PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
     [g1 setProperty:@"关闭总开关后，所有后台计时与清理行为全部停止。" forKey:@"footerText"];
     [a addObject:g1];
-    [a addObject:sw(@"总开关", @"Enabled", @YES, nil)];
+    [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式"];
     [g2 setProperty:@"白名单模式：只有勾选的应用会被清理。\n黑名单模式：勾选的应用不会被清理，其余应用都会在超时后被清理。" forKey:@"footerText"];
     [a addObject:g2];
-    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO, nil)];
+    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
-                    @"2. 进入下方「应用规则」，搜索并勾选应用。\n"
+                    @"2. 进入下方「应用规则」，可搜索并勾选应用。\n"
                     @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
                     @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
-                    @"5. 修改设置后无需重启，前台应用需切到后台再回到前台才会重新读取规则。\n"
-                    @"提示：系统关键进程、SpringBoard 本身以及越狱应用不会被清理。"
+                    @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
+                    @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
        forKey:@"footerText"];
     [a addObject:g3];
 
