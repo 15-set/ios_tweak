@@ -12,41 +12,22 @@ static id AVReadPrefObject(NSString *key) {
     return result;
 }
 
-static void AVWritePrefObject(NSString *key, id value) {
-    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kAVPrefDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
-}
-
-static NSString *AVSelectedVPNName(void) {
-    id autoValue = AVReadPrefObject(@"autoMatchRecentVPN");
-    BOOL autoMatch = autoValue ? [autoValue boolValue] : YES;
-    if (autoMatch) {
-        id recent = AVReadPrefObject(@"lastConnectedVPN");
-        if ([recent isKindOfClass:[NSString class]] && [recent length]) return recent;
-    }
-    id value = AVReadPrefObject(@"selectedVPN");
-    if ([value isKindOfClass:[NSString class]] && [value length]) return value;
-    return @"LightXtreme VPN";
-}
-
-#pragma mark - VPN selection list
+#pragma mark - VPN observation list (read-only)
 
 @interface AVVPNListController : UITableViewController
 @property (nonatomic, strong) NSArray *names;
-@property (nonatomic, copy) NSString *selected;
 @end
 
 @implementation AVVPNListController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"选择已配置的 VPN";
+    self.title = @"本机已配置 VPN";
     self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                                                                              target:self
                                                                              action:@selector(refreshList)];
     self.navigationItem.rightBarButtonItem = refresh;
-    self.selected = AVSelectedVPNName();
     [self loadNames];
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.15set.autovpncontrol.refreshvpns"), NULL, NULL, true);
@@ -65,10 +46,6 @@ static NSString *AVSelectedVPNName(void) {
             if ([item isKindOfClass:[NSString class]] && [item length] && ![list containsObject:item])
                 [list addObject:item];
         }
-    }
-    if (!list.count) {
-        NSString *configured = AVSelectedVPNName();
-        if (configured.length) [list addObject:configured];
     }
     self.names = list;
 }
@@ -94,7 +71,7 @@ static NSString *AVSelectedVPNName(void) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.names.count)
         return @"未读取到 VPN 配置。请确认系统“设置 → VPN”中已有配置，然后返回桌面等待几秒，再回来点右上角刷新。";
-    return @"列表来自 SpringBoard 当前枚举到的 VPN 配置。默认自动匹配最近连接过的 VPN；在这里手动选择会同时更新当前匹配。";
+    return @"仅用于查看本机已配置的 VPN，点击不会选择或连接。自动匹配跟随最近在系统中连接过的 VPN。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -106,21 +83,13 @@ static NSString *AVSelectedVPNName(void) {
     }
     NSString *name = indexPath.row < (NSInteger)self.names.count ? self.names[indexPath.row] : @"";
     cell.textLabel.text = name;
-    cell.accessoryType = [name isEqualToString:self.selected] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row >= (NSInteger)self.names.count) return;
-    NSString *name = self.names[indexPath.row];
-    self.selected = name;
-    AVWritePrefObject(@"selectedVPN", name);
-    AVWritePrefObject(@"lastConnectedVPN", name);
-    [self.tableView reloadData];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.navigationController popViewControllerAnimated:YES];
-    });
+    [tableView deselectRowAtIndexPath:indexPath animated:NO];
 }
 
 @end
