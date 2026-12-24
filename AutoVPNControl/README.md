@@ -2,6 +2,12 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.6 changes
+
+- Auto-match recent VPN is now the default (`autoMatchRecentVPN`): the picker list is kept, and the active selection follows the last VPN that reached connected/connecting/reasserting (including manual connections). Picking a VPN in the list also updates the recent choice.
+- Added 2-second status polling (`NEVPNStatusDidChangeNotification` is unreliable from SpringBoard), so current status, ownership, and `lastVPNWasConnected` stay accurate.
+- `vpn-list` log now records `name:enabled` for every configuration; `NEVPNErrorDomain 1` for a profile means its `NEVPN.isEnabled` is false.
+
 ## What 0.4.5 changes
 
 - Fixed switching selected VPNs: stop the previously tweak-owned active tunnel, recreate Invalid connection objects, and retry the new selected profile.

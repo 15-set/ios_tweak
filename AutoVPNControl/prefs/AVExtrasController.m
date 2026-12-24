@@ -18,6 +18,12 @@ static void AVWritePrefObject(NSString *key, id value) {
 }
 
 static NSString *AVSelectedVPNName(void) {
+    id autoValue = AVReadPrefObject(@"autoMatchRecentVPN");
+    BOOL autoMatch = autoValue ? [autoValue boolValue] : YES;
+    if (autoMatch) {
+        id recent = AVReadPrefObject(@"lastConnectedVPN");
+        if ([recent isKindOfClass:[NSString class]] && [recent length]) return recent;
+    }
     id value = AVReadPrefObject(@"selectedVPN");
     if ([value isKindOfClass:[NSString class]] && [value length]) return value;
     return @"LightXtreme VPN";
@@ -88,7 +94,7 @@ static NSString *AVSelectedVPNName(void) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.names.count)
         return @"未读取到 VPN 配置。请确认系统“设置 → VPN”中已有配置，然后返回桌面等待几秒，再回来点右上角刷新。";
-    return @"列表来自 SpringBoard 当前枚举到的已启用 VPN 配置（个人 VPN 是否出现取决于系统的返回结果）。选择后立即生效。";
+    return @"列表来自 SpringBoard 当前枚举到的 VPN 配置。默认自动匹配最近连接过的 VPN；在这里手动选择会同时更新当前匹配。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -110,6 +116,7 @@ static NSString *AVSelectedVPNName(void) {
     NSString *name = self.names[indexPath.row];
     self.selected = name;
     AVWritePrefObject(@"selectedVPN", name);
+    AVWritePrefObject(@"lastConnectedVPN", name);
     [self.tableView reloadData];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self.navigationController popViewControllerAnimated:YES];

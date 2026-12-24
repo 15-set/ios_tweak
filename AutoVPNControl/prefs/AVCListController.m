@@ -18,6 +18,8 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)respringNow;
 - (void)refreshAppList;
 - (id)readStatus:(PSSpecifier *)specifier;
+- (id)readPreferenceObject:(NSString *)key;
+- (NSString *)effectiveVPNName;
 - (id)readSSID:(PSSpecifier *)specifier;
 @end
 
@@ -32,13 +34,31 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     return specifiers;
 }
 
+- (NSString *)effectiveVPNName {
+    id autoValue = [self readPreferenceObject:@"autoMatchRecentVPN"];
+    BOOL autoMatch = autoValue ? [autoValue boolValue] : YES;
+    if (autoMatch) {
+        NSString *recent = [self stringPreference:@"lastConnectedVPN"];
+        if (recent.length) return recent;
+    }
+    NSString *selected = [self stringPreference:@"selectedVPN"];
+    return selected.length ? selected : @"LightXtreme VPN";
+}
+
+- (id)readPreferenceObject:(NSString *)key {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kAVPrefDomain);
+    if (!value) return nil;
+    id result = [(__bridge id)value copy];
+    CFRelease(value);
+    return result;
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
     PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
     if (vpnSpec) {
-        NSString *selected = [self stringPreference:@"selectedVPN"];
-        if (!selected.length) selected = @"LightXtreme VPN";
+        NSString *selected = [self effectiveVPNName];
         [vpnSpec setProperty:[NSString stringWithFormat:@"选择 VPN（当前：%@）", selected] forKey:@"label"];
         [self reloadSpecifier:vpnSpec animated:NO];
     }
@@ -167,14 +187,15 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     NSArray *keys = @[@"enabled", @"selectedVPN", @"needVPNApps", @"noNeedVPNApps",
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
                       @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
-                      @"protectManual", @"avoidOtherVPN"];
+                      @"protectManual", @"avoidOtherVPN",
+                      @"autoMatchRecentVPN", @"lastConnectedVPN"];
     for (NSString *key in keys)
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
     [self reloadSpecifiers];
     PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
     if (vpnSpec) {
-        [vpnSpec setProperty:@"选择 VPN（当前：LightXtreme VPN）" forKey:@"label"];
+        [vpnSpec setProperty:[NSString stringWithFormat:@"选择 VPN（当前：%@）", [self effectiveVPNName]] forKey:@"label"];
         [self reloadSpecifier:vpnSpec animated:NO];
     }
     [self showMessage:@"已还原全部设置（运行日志、已安装 App 列表和 VPN 列表保留）。"];

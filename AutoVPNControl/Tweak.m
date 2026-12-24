@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.5";
+static NSString * const kAVBuild = @"0.4.6";
 
 /* NEVPNStatus */
 enum {
@@ -51,6 +51,8 @@ static NSTimeInterval sSSIDAt = 0;
 static dispatch_source_t sTimerKeepAlive = nil;
 static BOOL sWasConnectedBeforeRespring = NO;
 static BOOL sStartupStateDecided = NO;
+static long sLastObservedStatus = -1;
+static int sActiveScanTick = 0;
 
 static void AVLog(NSString *line) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
@@ -100,7 +102,17 @@ static BOOL AVEnabled(void) {
     return AVFlag(@"enabled");
 }
 
+static NSString *AVRecentConnectedVPN(void) {
+    id value = AVPref(@"lastConnectedVPN", @"");
+    if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) return value;
+    return nil;
+}
+
 static NSString *AVSelectedVPN(void) {
+    if (AVFlagDefault(@"autoMatchRecentVPN", YES)) {
+        NSString *recent = AVRecentConnectedVPN();
+        if (recent.length) return recent;
+    }
     id value = AVPref(@"selectedVPN", kAVDefaultVPN);
     return [value isKindOfClass:[NSString class]] && [value length] ? value : kAVDefaultVPN;
 }
@@ -197,6 +209,60 @@ static void AVHandleStatusChange(long status) {
     AVUpdateStatusPref();
 }
 
+static NSString *AVFindActiveVPNName(void) {
+    if (!sVPNNames.count) return nil;
+    NSString *selected = AVSelectedVPN();
+    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
+    static NSTimeInterval sInvalidRecreateAt = 0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    BOOL allowRecreate = (now - sInvalidRecreateAt) > 20.0;
+    if (allowRecreate) sInvalidRecreateAt = now;
+    NSString *best = nil;
+    long bestRank = 0;
+    for (NSString *name in sVPNNames) {
+        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
+        id connection = nil;
+        if ([name isEqualToString:selected] && sConnection) {
+            connection = sConnection;
+        } else {
+            connection = sConnectionCache[name];
+            long cachedStatus = AVConnectionStatus(connection);
+            if (!connection || (cachedStatus == kAVStatusInvalid && allowRecreate)) {
+                connection = AVCreateConnection(name);
+                if (connection) sConnectionCache[name] = connection;
+            }
+        }
+        if (!connection) continue;
+        long status = AVConnectionStatus(connection);
+        long rank = 0;
+        if (status == kAVStatusConnected) rank = 3;
+        else if (status == kAVStatusReasserting) rank = 2;
+        else if (status == kAVStatusConnecting) rank = 1;
+        if (rank > bestRank) {
+            bestRank = rank;
+            best = name;
+            if (rank == 3) break;
+        }
+    }
+    return best;
+}
+
+static void AVObserveStatus(void) {
+    if (!sConnection) return;
+    long status = AVConnectionStatus(sConnection);
+    if (status == sLastObservedStatus) return;
+    long previous = sLastObservedStatus;
+    sLastObservedStatus = status;
+    AVLog([NSString stringWithFormat:@"status-change(polled) from=%ld to=%ld(%@) our=%d name=%@",
+           previous, status, AVStatusLabel(status), sConnectedByUs ? 1 : 0, AVSelectedVPN()]);
+    if (status == kAVStatusDisconnected && sConnectedByUs) {
+        AVLog(@"connection ended unexpectedly or failed; clearing ownership");
+        sConnectedByUs = NO;
+    }
+    AVRecordConnectionState(status);
+    AVUpdateStatusPref();
+}
+
 static id AVEnsureConnection(void) {
     NSString *name = AVSelectedVPN();
     if (sConnection && sConnectionName && [sConnectionName isEqualToString:name]) {
@@ -210,6 +276,7 @@ static id AVEnsureConnection(void) {
     }
     sConnection = nil;
     sConnectedByUs = NO;
+    sLastObservedStatus = -1;
     sConnectionName = [name copy];
     sConnection = AVCreateConnection(name);
     if (sConnection) {
@@ -269,13 +336,10 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     if (ok) sConnectedByUs = YES;
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
-    AVRecordConnectionState(AVConnectionStatus(connection));
     AVFinish();
     if (!ok) AVRefreshVPNList();
-    __weak id weakConn = connection;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!weakConn) return;
-        AVUpdateStatusPref();
+        AVObserveStatus();
     });
 }
 
@@ -317,12 +381,9 @@ static void AVDisconnect(NSString *reason, BOOL force) {
     ((void (*)(id, SEL))objc_msgSend)(connection, stopSel);
     sConnectedByUs = NO;
     AVLog([NSString stringWithFormat:@"disconnect name=%@ result=sent reason=%@", AVSelectedVPN(), reason]);
-    AVRecordConnectionState(AVConnectionStatus(connection));
     AVFinish();
-    __weak id weakConn = connection;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        (void)weakConn;
-        AVUpdateStatusPref();
+        AVObserveStatus();
     });
 }
 
@@ -585,11 +646,17 @@ static void AVRefreshVPNList(void) {
             return;
         }
         NSMutableArray *names = [NSMutableArray array];
+        NSMutableArray *details = [NSMutableArray array];
         for (id config in configs) {
             id name = AVSend(config, @"name");
             if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
-            if ([config respondsToSelector:sel_registerName("vpn")] && !AVSend(config, @"vpn")) continue;
-            if (![names containsObject:name]) [names addObject:name];
+            id vpn = AVSend(config, @"vpn");
+            if ([config respondsToSelector:sel_registerName("vpn")] && !vpn) continue;
+            BOOL enabled = vpn ? AVBoolSend(vpn, @"isEnabled") : NO;
+            if (![names containsObject:name]) {
+                [names addObject:name];
+                [details addObject:[NSString stringWithFormat:@"%@:%d", name, enabled ? 1 : 0]];
+            }
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
         sVPNNames = [names copy];
@@ -603,8 +670,8 @@ static void AVRefreshVPNList(void) {
             sConnectionCache = filtered;
         }
         AVWritePref(@"availableVPNs", names);
-        AVLog([NSString stringWithFormat:@"vpn-list count=%lu names=%@",
-               (unsigned long)names.count, [names componentsJoinedByString:@", "]]);
+        AVLog([NSString stringWithFormat:@"vpn-list count=%lu enabled=%@",
+               (unsigned long)names.count, [details componentsJoinedByString:@", "]]);
     });
 }
 
@@ -670,6 +737,21 @@ static void AVTick(void) {
     if (sBusy && (now - sBusyAt) > 12.0) {
         AVLog([NSString stringWithFormat:@"busy-timeout reset age=%.1fs", now - sBusyAt]);
         AVFinish();
+    }
+
+    AVObserveStatus();
+
+    static int activeTick = 0;
+    activeTick++;
+    if ((activeTick % 2) == 0) {
+        NSString *activeVPN = AVFindActiveVPNName();
+        if (activeVPN.length) {
+            NSString *recent = AVRecentConnectedVPN();
+            if (![activeVPN isEqualToString:recent ?: @""]) {
+                AVWritePref(@"lastConnectedVPN", activeVPN);
+                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (previous=%@)", activeVPN, recent ?: @""]);
+            }
+        }
     }
 
     BOOL enabled = AVEnabled();
@@ -770,6 +852,28 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
+    [[NSNotificationCenter defaultCenter] addObserverForName:@"NEVPNStatusDidChangeNotification"
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        @autoreleasepool {
+            id changed = note.object;
+            long changedStatus = AVConnectionStatus(changed);
+            NSString *changedName = AVSend(changed, @"configurationName");
+            if (![changedName isKindOfClass:[NSString class]] || ![(NSString *)changedName length]) {
+                if (changed == sConnection) changedName = AVSelectedVPN();
+            }
+            AVLog([NSString stringWithFormat:@"status-notify name=%@ state=%ld(%@)",
+                   changedName ?: @"(unknown)", changedStatus, AVStatusLabel(changedStatus)]);
+            if ([changedName isKindOfClass:[NSString class]] && changedName.length && AVStatusActive(changedStatus)) {
+                if (![changedName isEqualToString:AVRecentConnectedVPN() ?: @""]) {
+                    AVWritePref(@"lastConnectedVPN", changedName);
+                    AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (from notify)", changedName]);
+                }
+            }
+            AVObserveStatus();
+        }
+    }];
     AVLog([NSString stringWithFormat:@"loaded springboard build=%@ enabled=%d selected=%@", kAVBuild, sLastEnabled ? 1 : 0, sLastSelected]);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         @autoreleasepool {
