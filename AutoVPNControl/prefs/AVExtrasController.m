@@ -38,6 +38,11 @@ static id AVReadPrefObject(NSString *key) {
     });
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"com.15set.autovpncontrol.ui.refresh" object:nil];
+}
+
 - (void)loadNames {
     id stored = AVReadPrefObject(@"availableVPNs");
     NSMutableArray *list = [NSMutableArray array];
@@ -121,6 +126,11 @@ static id AVReadPrefObject(NSString *key) {
                                                                                            target:self
                                                                                            action:@selector(reloadLog)];
     [self reloadLog];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"com.15set.autovpncontrol.ui.refresh" object:nil];
 }
 
 - (void)reloadLog {
