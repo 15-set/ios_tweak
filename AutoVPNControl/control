@@ -1,6 +1,6 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.8
+Version: 0.4.9
 Architecture: iphoneos-arm64e
 Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
 Maintainer: 15-set
