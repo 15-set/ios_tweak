@@ -1,8 +1,9 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.10
+Version: 0.4.12+srcfix1
 Architecture: iphoneos-arm64e
 Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
+ 0.4.12+srcfix1: 从源码修复自动匹配最近连接的 VPN（撤销导致安全模式的机器码补丁）；headless NEVPNConnection 状态恒 Invalid 时回退到 NEConfiguration VPN.isEnabled 与连接成功记录写 lastConnectedVPN，受 autoMatchRecentVPN 开关门控。
 Maintainer: 15-set
 Author: Independent project
 Section: Tweaks
