@@ -6,6 +6,7 @@ include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = AutoVPNControlPrefs
 AutoVPNControlPrefs_FILES = AVCListController.m AVAppListController.m AVExtrasController.m
+AutoVPNControlPrefs_CFLAGS = -fobjc-arc -Wall -Wextra
 AutoVPNControlPrefs_FRAMEWORKS = UIKit
 AutoVPNControlPrefs_LDFLAGS = -Wl,-undefined,dynamic_lookup
 AutoVPNControlPrefs_INSTALL_PATH = /Library/PreferenceBundles
