@@ -215,7 +215,7 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 }
 
 - (void)resetAll {
-    NSArray *keys = @[@"enabled", @"selectedVPN", @"needVPNApps", @"noNeedVPNApps",
+    NSArray *keys = @[@"enabled", @"needVPNApps", @"noNeedVPNApps",
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
                       @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
                       @"protectManual", @"avoidOtherVPN",
