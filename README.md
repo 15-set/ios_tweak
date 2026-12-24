@@ -1,38 +1,47 @@
-# AutoVPNControl — independent experimental controller
+# Insulation-Mod
 
-This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
+Insulation（解除温控）0.0.18 的 Logos 源码级重建版，新增「电池原生温控」开关（key: `chragingBatteryThermalProtect`）：打开 = 电池温控永久交还系统原生；关闭 = 完全恢复插件原行为；CPU 永不降频不受该开关影响。详见 [CHANGES.md](CHANGES.md)。
 
-## What 0.4.2 changes
+## 为什么不在本机构建
 
-- Added a search bar above both app lists (需要 VPN / 不需要 VPN): filters by app display name or bundle ID as you type, shows a result count, and keeps the last query per list.
+开发机是 Windows 10：无 clang/make/ldid/dpkg-deb/perl，无 iOS SDK；WSL 功能刚启用、需重启后安装发行版。iOS tweak 只能交叉编译，所以用 **GitHub Actions 云端编译**（ubuntu-latest 上装 theos + iPhoneOS SDK，见 [.github/workflows/build.yml](.github/workflows/build.yml)），或重启后走本机 WSL2（见 NEXT-STEPS-WSL.md）。
 
-## What 0.4.1 changes
+## 推送到 GitHub（在本仓库根目录执行）
 
-- Removed the “快速加入 YouTube” shortcut button (the app lists cover it).
-- Settings icon artwork shrank to match the visual size of other PreferenceLoader icons (~61% of canvas height) across 29/58/87 pt assets.
-- Manual “连接选中的 VPN” now works even when “启用控制” is off.
-- Current Wi-Fi name refreshes periodically (every ~60 s) and on “立即扫描”, instead of only when a Wi-Fi exception is filled in.
-- Battery: when no rule is configured (empty lists, all auto switches off, no Wi-Fi exception), the 2 s timer stops enumerating apps entirely; locked state still pauses all checks.
-- VPN picker now filters to configurations that actually carry a VPN payload.
+```powershell
+cd C:\Users\Administrator\Documents\ios_tweak
+git init
+git add .
+git commit -m "Insulation 0.0.19: Logos rebuild + charging battery thermal protect"
+git branch -M main
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git   # 先在 github.com 建好空仓库
+git push -u origin main
+```
 
-## What 0.4.0 adds
+> 本机 github.com 间歇性连接重置（实测偶发 000/200 波动）；push 失败时直接重试，或稍后网络稳定时再推。无任何代理介入（已核实 WinHTTP/WinINET/环境变量均为直连）。
 
-- **Real VPN state tracking**: uses `NEVPNConnection.status` and `NEVPNStatusDidChangeNotification`, and only starts a tunnel when the selected profile is not already connecting/connected. Every transition is logged.
-- **Manual-connection protection**: automatic rules only disconnect a connection the tweak itself started. A manually opened VPN stays up unless “不主动断开手动连接” is turned off; the manual “断开选中的 VPN” button always works.
-- **Swipe-away detection** (`turnOffWhenDeleted`): the need-app must be confirmed not running for two consecutive ticks (~4 s) before an automatic disconnect, avoiding false positives while an app is merely suspended. Works even when the user switched to an app in neither list.
-- **Background playback hold** (`holdWhenPlaying`): when audio is playing (`SBMediaController.isPlaying`), returning to Home or locking the screen keeps the tunnel up instead of disconnecting.
-- **Dynamic VPN list**: SpringBoard enumerates configured/enabled VPNs through `NEConfigurationManager` and publishes them to Preferences (`availableVPNs`). The picker is no longer a hard-coded title list.
-- **Other-VPN guard** (`avoidOtherVPN`): if another configured VPN is already connected/connecting, automatic connect is skipped.
-- **Wi-Fi exception diagnostics**: current SSID is published to Preferences (`currentSSID`) so the exception list can be checked from the UI.
-- **Preferences additions**: current VPN status row, current Wi-Fi name row, VPN picker, log viewer (log tail is mirrored into prefs so it also works under the Settings sandbox), and the new protection switches.
-- **Battery/IO fixes**: `lastForegroundApp` is only written when the bundle actually changes (previously every 2 s); app/VPN lists are refreshed periodically instead of once.
+## 从 CI 取 deb
 
-The 2-second poll, lock pause, and cached foreground signature from 0.3.1 are kept.
+push 后进入仓库 **Actions** 页 → 选最新 `build-insulation` 运行 → 页面底部 Artifacts 下载：
 
-## Build
+| Artifact | 产物 | 适用 |
+|---|---|---|
+| `insulation-rootless` | `com.be-huge.insulation_0.0.19_iphoneos-arm64.deb` | palera1n / Dopamine（iOS 15+，路径前缀 `/var/jb`） |
+| `insulation-rootful` | `com.be-huge.insulation_0.0.19_iphoneos-arm.deb` | 传统越狱（iOS 12.2~14） |
 
-The package is built by `.github/workflows/build-autovpn-control.yml` on a macOS runner with roothide Theos. A green build means only that the package was compiled and structurally checked; device behavior still needs testing.
+两个 matrix 产物文件名天然不同（架构后缀不同），不会混淆。
 
-## Not yet verified on device
+**注意**：GitHub 私有仓库的 Actions 有每月免费分钟数限制（免费账户约 2000 分钟/月）；单次构建约几分钟，通常够用。公开仓库无此限制。
 
-Everything in 0.4.x is compiled and statically checked in CI only. In particular these need a real device run: the `NEVPNStatusDidChangeNotification` ownership tracking, `avoidOtherVPN` status probing of other VPNs, the deleted-app debounce timing, and SSID availability from SpringBoard on iOS 15.
+## 如果你有 Mac
+
+不必走 CI：装好 Xcode 命令行工具 + theos 后直接 `./build.sh`（默认 rootless），比云端快得多。
+
+## 真机安装
+
+```bash
+# 拷贝到设备后（rootless 示例）
+ssh root@<设备IP>
+dpkg -i com.be-huge.insulation_0.0.19_iphoneos-arm64.deb
+# postinst 由 theos 自动生成, 会 killall thermalmonitord 使其重载
+```

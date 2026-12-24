@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.0";
+static NSString * const kAVBuild = @"0.4.2";
 
 /* NEVPNStatus */
 enum {
@@ -212,8 +212,8 @@ static id AVEnsureConnection(void) {
 
 static void AVRefreshVPNList(void);
 
-static void AVConnect(NSString *reason) {
-    if (!AVEnabled()) {
+static void AVConnect(NSString *reason, BOOL requireEnabled) {
+    if (requireEnabled && !AVEnabled()) {
         AVLog([NSString stringWithFormat:@"connect skipped disabled reason=%@", reason]);
         return;
     }
@@ -462,7 +462,7 @@ static void AVAutoEvaluateForeground(void) {
             }
             if (changed) AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", needHit]);
             sLastConnectTry = now;
-            AVConnect(@"app-need");
+            AVConnect(@"app-need", YES);
         }
         return;
     }
@@ -569,6 +569,7 @@ static void AVRefreshVPNList(void) {
         for (id config in configs) {
             id name = AVSend(config, @"name");
             if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
+            if ([config respondsToSelector:sel_registerName("vpn")] && !AVSend(config, @"vpn")) continue;
             if (![names containsObject:name]) [names addObject:name];
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
@@ -596,6 +597,7 @@ static void AVRefreshDerivedListsIfNeeded(BOOL force) {
 
 static void AVForceScanNow(void) {
     NSArray *foregrounds = AVForegroundBundles();
+    AVCachedSSID();
     NSString *list = foregrounds.count ? [foregrounds componentsJoinedByString:@"|"] : @"(none)";
     long status = AVConnectionStatus(sConnection);
     AVLog([NSString stringWithFormat:@"manual-scan enabled=%d selected=%@ state=%@ our=%d activeNeed=%@ fg=%@ ssid=%@ media=%d vpns=%@",
@@ -631,6 +633,19 @@ static void AVLockStateChanged(int token) {
     }
 }
 
+static BOOL AVHasConfiguredRules(void) {
+    id need = AVPref(@"needVPNApps", @"");
+    id noNeed = AVPref(@"noNeedVPNApps", @"");
+    id wifi = AVPref(@"disabledWiFiNetworks", @"");
+    if ([need isKindOfClass:[NSString class]] && [(NSString *)need length]) return YES;
+    if ([noNeed isKindOfClass:[NSString class]] && [(NSString *)noNeed length]) return YES;
+    if ([wifi isKindOfClass:[NSString class]] && [(NSString *)wifi length]) return YES;
+    if (AVFlag(@"turnOffOnHome")) return YES;
+    if (AVFlag(@"turnOffWhenLocked")) return YES;
+    if (AVFlag(@"turnOffWhenDeleted")) return YES;
+    return NO;
+}
+
 static void AVTick(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (sBusy && (now - sBusyAt) > 12.0) {
@@ -656,11 +671,18 @@ static void AVTick(void) {
         AVUpdateStatusPref();
     }
 
-    if (sLocked || !enabled) return;
+    if (sLocked) return;
+
+    static int sTickCount = 0;
+    sTickCount++;
+    if ((sTickCount % 30) == 0) AVCachedSSID();
+
+    AVRefreshDerivedListsIfNeeded(NO);
+    if (!enabled) return;
+    if (!AVHasConfiguredRules()) return;
 
     AVAutoEvaluateForeground();
     AVCheckDeletedNeedApp();
-    AVRefreshDerivedListsIfNeeded(NO);
 }
 
 static void AVStartAutomaticRules(void) {
@@ -693,7 +715,7 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
     (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect(@"manual");
+        if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect(@"manual", NO);
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect(@"manual", YES);
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.scan"]) AVForceScanNow();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.refreshapps"]) AVRefreshAppList();
@@ -738,7 +760,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             @autoreleasepool {
                 AVLog(@"auto respring connect");
-                AVConnect(@"respring");
+                AVConnect(@"respring", YES);
             }
         });
     }

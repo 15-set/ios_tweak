@@ -1,9 +1,9 @@
-Package: com.15set.autovpncontrol
-Name: AutoVPN Control
-Version: 0.4.2
-Architecture: iphoneos-arm64e
-Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
-Maintainer: 15-set
-Author: Independent project
+Package: com.be-huge.insulation
+Name: insulation
+Version: 0.0.22
+Architecture: iphoneos-arm
+Description: 解除温控，一切从简即可。内置 ChargeLimiter 功能（充电上限、回充下限、暂停/恢复充电、温度保护），全部在插件页面内直接生效，不安装也不打开桌面 app。代码基于开源项目 https://github.com/be-huge/insulation 重建
+Maintainer: doimty
+Author: be-huge & doimty
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader
+Depends: mobilesubstrate, firmware (>= 12.2)

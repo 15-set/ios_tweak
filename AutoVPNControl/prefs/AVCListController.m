@@ -12,7 +12,6 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)openNoNeedList;
 - (void)openVPNList;
 - (void)openLog;
-- (void)addYouTubeNeedVPN;
 - (void)connectSelected;
 - (void)disconnectSelected;
 - (void)resetAll;
@@ -164,19 +163,6 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     [self showMessage:@"已请求扫描一次，结果写入运行日志，可在“查看最近日志”中查看。"];
 }
 
-- (void)addYouTubeNeedVPN {
-    NSString *key = @"needVPNApps";
-    NSString *youtube = @"com.google.ios.youtube";
-    NSMutableArray *items = [NSMutableArray array];
-    for (NSString *item in [[self stringPreference:key] componentsSeparatedByString:@","]) {
-        NSString *trim = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (trim.length && ![items containsObject:trim]) [items addObject:trim];
-    }
-    if (![items containsObject:youtube]) [items addObject:youtube];
-    [self setStringPreference:[items componentsJoinedByString:@","] forKey:key];
-    [self showMessage:@"已加入 YouTube（com.google.ios.youtube）"];
-}
-
 - (void)resetAll {
     NSArray *keys = @[@"enabled", @"selectedVPN", @"needVPNApps", @"noNeedVPNApps",
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
@@ -186,6 +172,11 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
     [self reloadSpecifiers];
+    PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
+    if (vpnSpec) {
+        [vpnSpec setProperty:@"选择 VPN（当前：LightXtreme VPN）" forKey:@"label"];
+        [self reloadSpecifier:vpnSpec animated:NO];
+    }
     [self showMessage:@"已还原全部设置（运行日志、已安装 App 列表和 VPN 列表保留）。"];
 }
 

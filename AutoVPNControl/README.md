@@ -2,6 +2,19 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.2 changes
+
+- Added a search bar above both app lists (需要 VPN / 不需要 VPN): filters by app display name or bundle ID as you type, shows a result count, and keeps the last query per list.
+
+## What 0.4.1 changes
+
+- Removed the “快速加入 YouTube” shortcut button (the app lists cover it).
+- Settings icon artwork shrank to match the visual size of other PreferenceLoader icons (~61% of canvas height) across 29/58/87 pt assets.
+- Manual “连接选中的 VPN” now works even when “启用控制” is off.
+- Current Wi-Fi name refreshes periodically (every ~60 s) and on “立即扫描”, instead of only when a Wi-Fi exception is filled in.
+- Battery: when no rule is configured (empty lists, all auto switches off, no Wi-Fi exception), the 2 s timer stops enumerating apps entirely; locked state still pauses all checks.
+- VPN picker now filters to configurations that actually carry a VPN payload.
+
 ## What 0.4.0 adds
 
 - **Real VPN state tracking**: uses `NEVPNConnection.status` and `NEVPNStatusDidChangeNotification`, and only starts a tunnel when the selected profile is not already connecting/connected. Every transition is logged.
@@ -22,4 +35,4 @@ The package is built by `.github/workflows/build-autovpn-control.yml` on a macOS
 
 ## Not yet verified on device
 
-Everything in 0.4.0 is compiled and statically checked in CI only. In particular these need a real device run: the `NEVPNStatusDidChangeNotification` ownership tracking, `avoidOtherVPN` status probing of other VPNs, the deleted-app debounce timing, and SSID availability from SpringBoard on iOS 15.
+Everything in 0.4.x is compiled and statically checked in CI only. In particular these need a real device run: the `NEVPNStatusDidChangeNotification` ownership tracking, `avoidOtherVPN` status probing of other VPNs, the deleted-app debounce timing, and SSID availability from SpringBoard on iOS 15.
