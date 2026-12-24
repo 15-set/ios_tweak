@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.6";
+static NSString * const kAVBuild = @"0.4.7";
 
 /* NEVPNStatus */
 enum {
@@ -646,18 +646,30 @@ static void AVRefreshVPNList(void) {
         }
         NSMutableArray *names = [NSMutableArray array];
         NSMutableArray *details = [NSMutableArray array];
+        NSMutableArray *enabledNames = [NSMutableArray array];
         for (id config in configs) {
             id name = AVSend(config, @"name");
             if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
-            id vpn = AVSend(config, @"vpn");
-            if ([config respondsToSelector:sel_registerName("vpn")] && !vpn) continue;
-            BOOL enabled = vpn ? AVBoolSend(vpn, @"isEnabled") : NO;
+            id vpn = AVSend(config, @"VPN");
+            if (!vpn && [config respondsToSelector:sel_registerName("VPN")]) {
+                if ([config respondsToSelector:sel_registerName("vpn")]) vpn = AVSend(config, @"vpn");
+            }
+            if (!vpn) continue;
+            BOOL enabled = AVBoolSend(vpn, @"isEnabled");
             if (![names containsObject:name]) {
                 [names addObject:name];
                 [details addObject:[NSString stringWithFormat:@"%@:%d", name, enabled ? 1 : 0]];
+                if (enabled) [enabledNames addObject:name];
             }
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        if (enabledNames.count == 1) {
+            NSString *recent = AVRecentConnectedVPN();
+            if (![enabledNames[0] isEqualToString:recent ?: @""]) {
+                AVWritePref(@"lastConnectedVPN", enabledNames[0]);
+                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (enabled-config, previous=%@)", enabledNames[0], recent ?: @""]);
+            }
+        }
         sVPNNames = [names copy];
         sVPNNamesAt = [NSDate date].timeIntervalSince1970;
         if (sConnectionCache) {

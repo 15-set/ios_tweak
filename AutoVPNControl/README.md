@@ -2,6 +2,11 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.7 changes
+
+- Fixed VPN configuration property lookup (`NEConfiguration.VPN`, not `vpn`), so `enabled=` diagnostics now reflect real `NEVPN.isEnabled`.
+- When exactly one VPN configuration is enabled in the system, it is recorded as `lastConnectedVPN` and auto-match picks it up (iOS keeps only the most recently used VPN enabled).
+
 ## What 0.4.6 changes
 
 - Auto-match recent VPN is now the default (`autoMatchRecentVPN`): the picker list is kept, and the active selection follows the last VPN that reached connected/connecting/reasserting (including manual connections). Picking a VPN in the list also updates the recent choice.
