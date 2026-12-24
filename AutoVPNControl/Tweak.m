@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.8";
+static NSString * const kAVBuild = @"0.4.9";
 
 /* NEVPNStatus */
 enum {
@@ -52,6 +52,8 @@ static dispatch_source_t sTimerKeepAlive = nil;
 static BOOL sWasConnectedBeforeRespring = NO;
 static BOOL sStartupStateDecided = NO;
 static long sLastObservedStatus = -1;
+static NSTimeInterval sLastManagerScanAt = 0;
+static NSTimeInterval sLastManagerScanLogAt = 0;
 
 static void AVLog(NSString *line) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
@@ -161,8 +163,15 @@ static NSString *AVStatusLabel(long status) {
 
 static id AVCreateConnection(NSString *name) {
     Class connectionClass = objc_getClass("NEVPNConnection");
+    if (!connectionClass) return nil;
+    SEL headlessSel = sel_registerName("initHeadlessWithName:");
+    if ([connectionClass instancesRespondToSelector:headlessSel]) {
+        id allocated = ((id (*)(id, SEL))objc_msgSend)(connectionClass, sel_registerName("alloc"));
+        id connection = ((id (*)(id, SEL, id))objc_msgSend)(allocated, headlessSel, name);
+        if (connection) return connection;
+    }
     SEL makeSel = sel_registerName("createConnectionForEnabledEnterpriseConfigurationWithName:");
-    if (!connectionClass || ![connectionClass respondsToSelector:makeSel]) return nil;
+    if (![connectionClass respondsToSelector:makeSel]) return nil;
     return ((id (*)(id, SEL, id))objc_msgSend)(connectionClass, makeSel, name);
 }
 
@@ -208,53 +217,37 @@ static void AVHandleStatusChange(long status) {
     AVUpdateStatusPref();
 }
 
-static NSString *AVFindActiveVPNName(void) {
-    Class managerClass = objc_getClass("NEVPNManager");
-    NSArray *managers = AVSend(managerClass, @"loadedManagers");
-    if (![managers isKindOfClass:[NSArray class]]) return nil;
+static void AVScanActiveVPNManagers(void) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if ((now - sLastManagerScanAt) < 8.0) return;
+    sLastManagerScanAt = now;
+    if (!sVPNNames.count) return;
+    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
+    NSMutableArray *details = [NSMutableArray array];
     NSString *best = nil;
     long bestRank = 0;
-    for (id manager in managers) {
-        id name = AVSend(manager, @"localizedDescription");
-        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) {
-            id config = AVSend(manager, @"configuration");
-            name = AVSend(config, @"name");
-        }
-        id connection = AVSend(manager, @"connection");
-        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length] || !connection) continue;
-        long status = AVConnectionStatus(connection);
-        long rank = 0;
-        if (status == kAVStatusConnected) rank = 3;
-        else if (status == kAVStatusReasserting) rank = 2;
-        else if (status == kAVStatusConnecting) rank = 1;
-        if (rank > bestRank) {
-            bestRank = rank;
-            best = name;
-            if (rank == 3) break;
-        }
-    }
-    if (best.length) return best;
-
-    /* Some iOS 15 builds do not expose every manager in loadedManagers.
-       Keep the config-manager path as a fallback for enterprise VPNs. */
-    if (!sVPNNames.count) return nil;
-    NSString *selected = AVSelectedVPN();
-    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
     for (NSString *name in sVPNNames) {
-        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
-        id connection = [name isEqualToString:selected] ? sConnection : sConnectionCache[name];
+        id connection = [name isEqualToString:sConnectionName] ? sConnection : sConnectionCache[name];
         if (!connection) {
             connection = AVCreateConnection(name);
             if (connection) sConnectionCache[name] = connection;
         }
         long status = AVConnectionStatus(connection);
+        [details addObject:[NSString stringWithFormat:@"%@:%ld", name, status]];
         long rank = status == kAVStatusConnected ? 3 : (status == kAVStatusReasserting ? 2 : (status == kAVStatusConnecting ? 1 : 0));
-        if (rank > bestRank) {
-            bestRank = rank;
-            best = name;
+        if (rank > bestRank) { bestRank = rank; best = name; }
+    }
+    if ((now - sLastManagerScanLogAt) > 60.0 || best.length) {
+        sLastManagerScanLogAt = now;
+        AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu detail=%@", (unsigned long)sVPNNames.count, [details componentsJoinedByString:@", "]]);
+    }
+    if (best.length) {
+        NSString *recent = AVRecentConnectedVPN();
+        if (![best isEqualToString:recent ?: @""]) {
+            AVWritePref(@"lastConnectedVPN", best);
+            AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (headless NEVPNConnection status, previous=%@)", best, recent ?: @""]);
         }
     }
-    return best;
 }
 
 static void AVObserveStatus(void) {
@@ -754,18 +747,7 @@ static void AVTick(void) {
 
     AVObserveStatus();
 
-    static int activeTick = 0;
-    activeTick++;
-    if ((activeTick % 2) == 0) {
-        NSString *activeVPN = AVFindActiveVPNName();
-        if (activeVPN.length) {
-            NSString *recent = AVRecentConnectedVPN();
-            if (![activeVPN isEqualToString:recent ?: @""]) {
-                AVWritePref(@"lastConnectedVPN", activeVPN);
-                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (manager connection status, previous=%@)", activeVPN, recent ?: @""]);
-            }
-        }
-    }
+    AVScanActiveVPNManagers();
 
     BOOL enabled = AVEnabled();
     if (enabled != sLastEnabled) {
