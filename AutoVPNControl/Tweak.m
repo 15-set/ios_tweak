@@ -13,7 +13,9 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.9";
+static NSString * const kAVBuild = @"0.4.13+srcfix2";
+static NSTimeInterval const kAVFailCooldown = 180.0;
+static NSUInteger const kAVMaxFailCache = 16;
 
 /* NEVPNStatus */
 enum {
@@ -43,6 +45,9 @@ static NSString *sLastStatusText = nil;
 static NSString *sLastRemembered = nil;
 static NSMutableDictionary *sConnectionCache = nil;
 static NSArray *sVPNNames = nil;
+static NSArray *sEnabledVPNNames = nil;
+static NSMutableDictionary *sFailedVPNs = nil;
+static BOOL sInFailoverRetry = NO;
 static NSTimeInterval sVPNNamesAt = 0;
 static NSTimeInterval sAppsAt = 0;
 static NSTimeInterval sLastConnectTry = 0;
@@ -116,6 +121,106 @@ static NSString *AVSelectedVPN(void) {
     }
     id value = AVPref(@"selectedVPN", kAVDefaultVPN);
     return [value isKindOfClass:[NSString class]] && [value length] ? value : kAVDefaultVPN;
+}
+
+/* srcfix1: 只写 lastConnectedVPN，受 autoMatchRecentVPN 开关门控，且值变化才落盘。 */
+static void AVWriteRecentVPN(NSString *name, NSString *reason) {
+    if (![name isKindOfClass:[NSString class]] || !name.length) return;
+    if (!AVFlagDefault(@"autoMatchRecentVPN", YES)) return;
+    NSString *recent = AVRecentConnectedVPN();
+    if ([name isEqualToString:recent ?: @""]) return;
+    AVWritePref(@"lastConnectedVPN", name);
+    AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (%@, previous=%@)",
+           name, reason, recent ?: @"(none)"]);
+}
+
+/* srcfix1: 从内存日志尾倒序找最近一次真实连接成功的配置名。 */
+static NSString *AVRecentSuccessFromLogTail(void) {
+    NSArray *tail = sLogTail;
+    for (NSInteger i = (NSInteger)tail.count - 1; i >= 0; i--) {
+        NSString *line = tail[(NSUInteger)i];
+        if (![line isKindOfClass:[NSString class]]) continue;
+        NSRange r = [line rangeOfString:@"connect name="];
+        if (r.location == NSNotFound) continue;
+        NSString *rest = [line substringFromIndex:NSMaxRange(r)];
+        NSRange r2 = [rest rangeOfString:@" result=1"];
+        if (r2.location == NSNotFound) continue;
+        NSString *candidate = [rest substringToIndex:r2.location];
+        if (candidate.length) return candidate;
+    }
+    return nil;
+}
+
+/* srcfix2: 记录连接失败的配置，短时冷却，避免自动匹配反复撞已失效配置。 */
+static void AVMarkVPNFailed(NSString *name, long errorCode) {
+    if (!name.length) return;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (!sFailedVPNs) sFailedVPNs = [NSMutableDictionary dictionary];
+    sFailedVPNs[name] = @(now);
+    if (sFailedVPNs.count > kAVMaxFailCache) {
+        NSMutableArray *oldest = [NSMutableArray array];
+        for (NSString *key in sFailedVPNs) {
+            NSTimeInterval at = [sFailedVPNs[key] doubleValue];
+            if (now - at > kAVFailCooldown) [oldest addObject:key];
+        }
+        for (NSString *key in oldest) [sFailedVPNs removeObjectForKey:key];
+        while (sFailedVPNs.count > kAVMaxFailCache) {
+            NSString *oldestKey = nil;
+            NSTimeInterval oldestAt = now;
+            for (NSString *key in sFailedVPNs) {
+                NSTimeInterval at = [sFailedVPNs[key] doubleValue];
+                if (!oldestKey || at < oldestAt) { oldestKey = key; oldestAt = at; }
+            }
+            if (!oldestKey) break;
+            [sFailedVPNs removeObjectForKey:oldestKey];
+        }
+    }
+    AVLog([NSString stringWithFormat:@"auto-match failed name=%@ code=%ld cooling=%.0fs",
+           name, errorCode, kAVFailCooldown]);
+}
+
+static BOOL AVIsVPNCooling(NSString *name) {
+    if (!name.length || !sFailedVPNs) return NO;
+    NSNumber *at = sFailedVPNs[name];
+    if (!at) return NO;
+    NSTimeInterval delta = [NSDate date].timeIntervalSince1970 - at.doubleValue;
+    if (delta < kAVFailCooldown) return YES;
+    [sFailedVPNs removeObjectForKey:name];
+    return NO;
+}
+
+/* srcfix2: 在已启用配置里挑一个不在冷却期、且优先最近真实连上过的名字。 */
+static NSString *AVPickUsableEnabledVPN(void) {
+    NSArray *enabled = sEnabledVPNNames;
+    if (!enabled.count) return nil;
+    NSMutableArray *usable = [NSMutableArray array];
+    for (NSString *name in enabled) {
+        if (!AVIsVPNCooling(name)) [usable addObject:name];
+    }
+    if (!usable.count) return nil;
+    NSString *lastSuccess = AVPref(@"lastSuccessfulVPN", @"");
+    if ([lastSuccess isKindOfClass:[NSString class]] && [usable containsObject:lastSuccess]) {
+        return lastSuccess;
+    }
+    NSString *fromLog = AVRecentSuccessFromLogTail();
+    if (fromLog.length && [usable containsObject:fromLog]) return fromLog;
+    return usable.firstObject;
+}
+
+/* srcfix1+srcfix2: NEVPNConnection initHeadlessWithName: 在 SpringBoard 恒返回 Invalid(0)，
+   改由 NEConfiguration 的 VPN.isEnabled 作为可用集；命中失败冷却时自动切换候选。
+   返回 YES 表示 lastConnectedVPN 发生了变化。 */
+static BOOL AVApplyEnabledVPNFallback(NSString *reason) {
+    NSArray *enabled = sEnabledVPNNames;
+    if (!enabled.count) return NO;
+    NSString *recent = AVRecentConnectedVPN();
+    if (recent.length && [enabled containsObject:recent] && !AVIsVPNCooling(recent)) return NO;
+    NSString *chosen = AVPickUsableEnabledVPN();
+    if (!chosen.length) return NO;
+    NSString *before = AVRecentConnectedVPN();
+    AVWriteRecentVPN(chosen, reason);
+    NSString *after = AVRecentConnectedVPN();
+    return after.length && ![after isEqualToString:before ?: @""];
 }
 
 static id AVSend(id receiver, NSString *selectorName) {
@@ -242,11 +347,9 @@ static void AVScanActiveVPNManagers(void) {
         AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu detail=%@", (unsigned long)sVPNNames.count, [details componentsJoinedByString:@", "]]);
     }
     if (best.length) {
-        NSString *recent = AVRecentConnectedVPN();
-        if (![best isEqualToString:recent ?: @""]) {
-            AVWritePref(@"lastConnectedVPN", best);
-            AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (headless NEVPNConnection status, previous=%@)", best, recent ?: @""]);
-        }
+        AVWriteRecentVPN(best, @"headless NEVPNConnection status");
+    } else {
+        AVApplyEnabledVPNFallback(@"enabled config fallback");
     }
 }
 
@@ -339,11 +442,28 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     if (ok) sConnectedByUs = YES;
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
+    if (ok) {
+        AVWriteRecentVPN(name, @"connect success");
+        AVWritePref(@"lastSuccessfulVPN", name);
+    } else {
+        AVMarkVPNFailed(name, (long)error.code);
+    }
     AVFinish();
-    if (!ok) AVRefreshVPNList();
+    BOOL didFailover = NO;
+    if (!ok) {
+        AVRefreshVPNList();
+        if (!sInFailoverRetry) didFailover = AVApplyEnabledVPNFallback(@"connect failed failover");
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AVObserveStatus();
     });
+    if (didFailover) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            sInFailoverRetry = YES;
+            AVConnect(reason, YES);
+            sInFailoverRetry = NO;
+        });
+    }
 }
 
 static void AVDisconnect(NSString *reason, BOOL force) {
@@ -649,6 +769,7 @@ static void AVRefreshVPNList(void) {
             return;
         }
         NSMutableArray *names = [NSMutableArray array];
+        NSMutableArray *enabledNames = [NSMutableArray array];
         NSMutableArray *details = [NSMutableArray array];
         for (id config in configs) {
             id name = AVSend(config, @"name");
@@ -663,9 +784,12 @@ static void AVRefreshVPNList(void) {
                 [names addObject:name];
                 [details addObject:[NSString stringWithFormat:@"%@:%d", name, enabled ? 1 : 0]];
             }
+            if (enabled && ![enabledNames containsObject:name]) [enabledNames addObject:name];
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        [enabledNames sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
         sVPNNames = [names copy];
+        sEnabledVPNNames = [enabledNames copy];
         sVPNNamesAt = [NSDate date].timeIntervalSince1970;
         if (sConnectionCache) {
             NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
@@ -678,6 +802,7 @@ static void AVRefreshVPNList(void) {
         AVWritePref(@"availableVPNs", names);
         AVLog([NSString stringWithFormat:@"vpn-list count=%lu enabled=%@",
                (unsigned long)names.count, [details componentsJoinedByString:@", "]]);
+        AVApplyEnabledVPNFallback(@"vpn-list enabled");
     });
 }
 
