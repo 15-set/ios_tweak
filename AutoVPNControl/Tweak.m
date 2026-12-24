@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.7";
+static NSString * const kAVBuild = @"0.4.8";
 
 /* NEVPNStatus */
 enum {
@@ -209,29 +209,19 @@ static void AVHandleStatusChange(long status) {
 }
 
 static NSString *AVFindActiveVPNName(void) {
-    if (!sVPNNames.count) return nil;
-    NSString *selected = AVSelectedVPN();
-    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
-    static NSTimeInterval sInvalidRecreateAt = 0;
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    BOOL allowRecreate = (now - sInvalidRecreateAt) > 20.0;
-    if (allowRecreate) sInvalidRecreateAt = now;
+    Class managerClass = objc_getClass("NEVPNManager");
+    NSArray *managers = AVSend(managerClass, @"loadedManagers");
+    if (![managers isKindOfClass:[NSArray class]]) return nil;
     NSString *best = nil;
     long bestRank = 0;
-    for (NSString *name in sVPNNames) {
-        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
-        id connection = nil;
-        if ([name isEqualToString:selected] && sConnection) {
-            connection = sConnection;
-        } else {
-            connection = sConnectionCache[name];
-            long cachedStatus = AVConnectionStatus(connection);
-            if (!connection || (cachedStatus == kAVStatusInvalid && allowRecreate)) {
-                connection = AVCreateConnection(name);
-                if (connection) sConnectionCache[name] = connection;
-            }
+    for (id manager in managers) {
+        id name = AVSend(manager, @"localizedDescription");
+        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) {
+            id config = AVSend(manager, @"configuration");
+            name = AVSend(config, @"name");
         }
-        if (!connection) continue;
+        id connection = AVSend(manager, @"connection");
+        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length] || !connection) continue;
         long status = AVConnectionStatus(connection);
         long rank = 0;
         if (status == kAVStatusConnected) rank = 3;
@@ -241,6 +231,27 @@ static NSString *AVFindActiveVPNName(void) {
             bestRank = rank;
             best = name;
             if (rank == 3) break;
+        }
+    }
+    if (best.length) return best;
+
+    /* Some iOS 15 builds do not expose every manager in loadedManagers.
+       Keep the config-manager path as a fallback for enterprise VPNs. */
+    if (!sVPNNames.count) return nil;
+    NSString *selected = AVSelectedVPN();
+    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
+    for (NSString *name in sVPNNames) {
+        if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
+        id connection = [name isEqualToString:selected] ? sConnection : sConnectionCache[name];
+        if (!connection) {
+            connection = AVCreateConnection(name);
+            if (connection) sConnectionCache[name] = connection;
+        }
+        long status = AVConnectionStatus(connection);
+        long rank = status == kAVStatusConnected ? 3 : (status == kAVStatusReasserting ? 2 : (status == kAVStatusConnecting ? 1 : 0));
+        if (rank > bestRank) {
+            bestRank = rank;
+            best = name;
         }
     }
     return best;
@@ -646,7 +657,6 @@ static void AVRefreshVPNList(void) {
         }
         NSMutableArray *names = [NSMutableArray array];
         NSMutableArray *details = [NSMutableArray array];
-        NSMutableArray *enabledNames = [NSMutableArray array];
         for (id config in configs) {
             id name = AVSend(config, @"name");
             if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
@@ -659,17 +669,9 @@ static void AVRefreshVPNList(void) {
             if (![names containsObject:name]) {
                 [names addObject:name];
                 [details addObject:[NSString stringWithFormat:@"%@:%d", name, enabled ? 1 : 0]];
-                if (enabled) [enabledNames addObject:name];
             }
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-        if (enabledNames.count == 1) {
-            NSString *recent = AVRecentConnectedVPN();
-            if (![enabledNames[0] isEqualToString:recent ?: @""]) {
-                AVWritePref(@"lastConnectedVPN", enabledNames[0]);
-                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (enabled-config, previous=%@)", enabledNames[0], recent ?: @""]);
-            }
-        }
         sVPNNames = [names copy];
         sVPNNamesAt = [NSDate date].timeIntervalSince1970;
         if (sConnectionCache) {
@@ -760,7 +762,7 @@ static void AVTick(void) {
             NSString *recent = AVRecentConnectedVPN();
             if (![activeVPN isEqualToString:recent ?: @""]) {
                 AVWritePref(@"lastConnectedVPN", activeVPN);
-                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (previous=%@)", activeVPN, recent ?: @""]);
+                AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (manager connection status, previous=%@)", activeVPN, recent ?: @""]);
             }
         }
     }

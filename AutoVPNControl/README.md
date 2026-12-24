@@ -2,6 +2,11 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.8 changes
+
+- Recent VPN detection now checks `NEVPNManager.loadedManagers` and each manager connection status (connected/connecting/reasserting), rather than treating `isEnabled` as current connection. Keeps enterprise configuration fallback.
+- Removed the incorrect “exactly one enabled config means recent” inference; enabled does not mean connected.
+
 ## What 0.4.7 changes
 
 - Fixed VPN configuration property lookup (`NEConfiguration.VPN`, not `vpn`), so `enabled=` diagnostics now reflect real `NEVPN.isEnabled`.
