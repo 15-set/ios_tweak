@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.20+singletruth1";
+static NSString * const kAVBuild = @"0.4.21+observeonly1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -36,7 +36,6 @@ static BOOL sLocked = NO;
 static BOOL sConnectedByUs = NO;
 static BOOL sLastEnabled = NO;
 static NSString *sLastSelected = nil;
-static NSString *sLastManualSelected = nil;
 static NSString *sLastSignature = nil;
 static NSString *sActiveNeedApp = nil;
 static int sActiveGoneTicks = 0;
@@ -121,13 +120,10 @@ static NSString *AVRecentConnectedVPN(void) {
     return nil;
 }
 
+/* 0.4.21: 不再有「手动选择」；只按时间序跟随最近在系统中连接/断开过的 VPN。 */
 static NSString *AVSelectedVPN(void) {
-    if (AVFlagDefault(@"autoMatchRecentVPN", YES)) {
-        NSString *recent = AVRecentConnectedVPN();
-        if (recent.length) return recent;
-    }
-    id value = AVPref(@"selectedVPN", kAVDefaultVPN);
-    return [value isKindOfClass:[NSString class]] && [value length] ? value : kAVDefaultVPN;
+    NSString *recent = AVRecentConnectedVPN();
+    return recent.length ? recent : kAVDefaultVPN;
 }
 
 /* srcfix1: 只写 lastConnectedVPN，受 autoMatchRecentVPN 开关门控，且值变化才落盘。 */
@@ -205,12 +201,6 @@ static NSString *AVPickUsableEnabledVPN(void) {
         if (!AVIsVPNCooling(name)) [usable addObject:name];
     }
     if (!usable.count) return nil;
-    /* manualfollow1: 用户在插件设置页手动选过的配置优先于作者默认首选。 */
-    NSString *manual = AVPref(@"selectedVPN", @"");
-    if ([manual isKindOfClass:[NSString class]] && [sVPNNames containsObject:manual] &&
-        [usable containsObject:manual]) {
-        return manual;
-    }
     NSString *lastSuccess = AVPref(@"lastSuccessfulVPN", @"");
     if ([lastSuccess isKindOfClass:[NSString class]] && [usable containsObject:lastSuccess]) {
         return lastSuccess;
@@ -488,9 +478,9 @@ static void AVHandleStatusChange(long status) {
 
 static void AVScanActiveVPNManagers(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    /* singletruth1: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
+    /* 0.4.21: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
        只在状态边沿（用户刚在系统/VPN App 里连上或断开）时改写真相源，静态旧连接绝不反复
-       覆盖用户在插件设置页里刚做的选择。 */
+       覆盖最近的操作；设置页已无手动选择，只有观察用途。 */
     if ((now - sLastManagerScanAt) < 2.5) return;
     sLastManagerScanAt = now;
     if (!sVPNNames.count) return;
@@ -1111,16 +1101,7 @@ static void AVTick(void) {
 
     AVObserveStatus();
 
-    /* singletruth1: 插件设置页手动选择写入同一条时间序真相源 lastConnectedVPN，
-       与系统 VPN App 的连接/断开边沿平权——最后操作者胜出。 */
-    NSString *manualPref = AVPref(@"selectedVPN", nil);
-    if ([manualPref isKindOfClass:[NSString class]] && manualPref.length &&
-        ![manualPref isEqualToString:sLastManualSelected ?: @""]) {
-        sLastManualSelected = [manualPref copy];
-        if (sFailedVPNs) [sFailedVPNs removeObjectForKey:manualPref];
-        AVWriteRecentVPN(manualPref, @"manual preference");
-    }
-
+    /* 0.4.21: 已移除设置页手动选择分支；真相源只有系统连接/断开边沿写入的 lastConnectedVPN。 */
     AVScanActiveVPNManagers();
 
     BOOL enabled = AVEnabled();
@@ -1233,8 +1214,6 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     }
     sLastEnabled = AVEnabled();
     sLastSelected = [AVSelectedVPN() copy];
-    id initialManual = AVPref(@"selectedVPN", @"");
-    sLastManualSelected = [initialManual isKindOfClass:[NSString class]] ? [initialManual copy] : @"";
     sWasConnectedBeforeRespring = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
