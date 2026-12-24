@@ -202,6 +202,9 @@ static NSString *AVPickUsableEnabledVPN(void) {
     if ([lastSuccess isKindOfClass:[NSString class]] && [usable containsObject:lastSuccess]) {
         return lastSuccess;
     }
+    /* 作者默认首选即用户当前使用的闪连 LightXtreme VPN；升级首次无成功记录时直接命中，
+       避免先撞一次更旧的已启用配置。 */
+    if ([usable containsObject:kAVDefaultVPN]) return kAVDefaultVPN;
     NSString *fromLog = AVRecentSuccessFromLogTail();
     if (fromLog.length && [usable containsObject:fromLog]) return fromLog;
     return usable.firstObject;
