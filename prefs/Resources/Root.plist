@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.1：选好 VPN 后，用下方两张列表勾选 App。切换到列表内 App 时自动连接或断开；自动规则只断开由本插件建立的连接。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.2：选好 VPN 后，用下方两张列表勾选 App。切换到列表内 App 时自动连接或断开；自动规则只断开由本插件建立的连接。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>选择 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
