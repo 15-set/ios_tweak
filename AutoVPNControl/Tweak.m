@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.19+manager2";
+static NSString * const kAVBuild = @"0.4.20+singletruth1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -54,6 +54,7 @@ static NSMutableDictionary *sAltSessionTried = nil;
 static BOOL sInFailoverRetry = NO;
 static NSMutableDictionary *sManagerByName = nil;
 static NSTimeInterval sManagerCollectAt = 0;
+static NSMutableDictionary *sScanStatusByName = nil;
 static NSTimeInterval sVPNNamesAt = 0;
 static NSTimeInterval sAppsAt = 0;
 static NSTimeInterval sLastConnectTry = 0;
@@ -487,12 +488,17 @@ static void AVHandleStatusChange(long status) {
 
 static void AVScanActiveVPNManagers(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    /* manualfollow1: 8s 内「开一下又关」的系统手动连接会被漏掉，缩短到 2.5s 只做轻量 status 读取。 */
+    /* singletruth1: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
+       只在状态边沿（用户刚在系统/VPN App 里连上或断开）时改写真相源，静态旧连接绝不反复
+       覆盖用户在插件设置页里刚做的选择。 */
     if ((now - sLastManagerScanAt) < 2.5) return;
     sLastManagerScanAt = now;
     if (!sVPNNames.count) return;
     if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
+    if (!sScanStatusByName) sScanStatusByName = [NSMutableDictionary dictionary];
     NSMutableArray *details = [NSMutableArray array];
+    NSString *edgeName = nil;
+    long edgeFrom = -1, edgeTo = -1;
     NSString *best = nil;
     long bestRank = 0;
     for (NSString *name in sVPNNames) {
@@ -503,19 +509,39 @@ static void AVScanActiveVPNManagers(void) {
         }
         long status = AVConnectionStatus(connection);
         [details addObject:[NSString stringWithFormat:@"%@:%ld", name, status]];
+        NSNumber *prevNum = sScanStatusByName[name];
+        long prev = prevNum ? prevNum.longValue : -1;
+        if (prev != status) {
+            sScanStatusByName[name] = @(status);
+            BOOL rising = (prev <= 1 && status >= 2);
+            BOOL falling = (prev >= 2 && status <= 1);
+            if ((rising || falling) && !edgeName.length) {
+                edgeName = name; edgeFrom = prev; edgeTo = status;
+            }
+        }
         long rank = status == kAVStatusConnected ? 3 : (status == kAVStatusReasserting ? 2 : (status == kAVStatusConnecting ? 1 : 0));
         if (rank > bestRank) { bestRank = rank; best = name; }
     }
-    if ((now - sLastManagerScanLogAt) > 60.0 || best.length) {
+    if (sScanStatusByName.count > 32) {
+        NSMutableArray *stale = [NSMutableArray array];
+        for (NSString *key in sScanStatusByName) {
+            if (![sVPNNames containsObject:key]) [stale addObject:key];
+        }
+        for (NSString *key in stale) [sScanStatusByName removeObjectForKey:key];
+    }
+    if ((now - sLastManagerScanLogAt) > 60.0 || edgeName.length) {
         sLastManagerScanLogAt = now;
         AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu selected=%@ recent=%@ detail=%@",
                (unsigned long)sVPNNames.count, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)",
                [details componentsJoinedByString:@", "]]);
     }
-    if (best.length) {
-        if (sFailedVPNs) [sFailedVPNs removeObjectForKey:best];
-        AVWriteRecentVPN(best, @"headless NEVPNConnection status");
-    } else {
+    if (edgeName.length) {
+        AVLog([NSString stringWithFormat:@"system vpn edge name=%@ from=%ld to=%ld",
+               edgeName, edgeFrom, edgeTo]);
+        if (sFailedVPNs) [sFailedVPNs removeObjectForKey:edgeName];
+        AVWriteRecentVPN(edgeName,
+            [NSString stringWithFormat:@"system vpn status %ld->%ld", edgeFrom, edgeTo]);
+    } else if (!best.length) {
         AVApplyEnabledVPNFallback(@"enabled config fallback");
     }
 }
@@ -1085,15 +1111,14 @@ static void AVTick(void) {
 
     AVObserveStatus();
 
-    /* manualfollow1: 用户在设置页手动选定某个 VPN 时同步为最近连接，清除其冷却，
-       使手动选择在「自动匹配最近连接」开启时也不会被旧 recent 覆盖。 */
+    /* singletruth1: 插件设置页手动选择写入同一条时间序真相源 lastConnectedVPN，
+       与系统 VPN App 的连接/断开边沿平权——最后操作者胜出。 */
     NSString *manualPref = AVPref(@"selectedVPN", nil);
     if ([manualPref isKindOfClass:[NSString class]] && manualPref.length &&
         ![manualPref isEqualToString:sLastManualSelected ?: @""]) {
         sLastManualSelected = [manualPref copy];
         if (sFailedVPNs) [sFailedVPNs removeObjectForKey:manualPref];
-        AVWritePref(@"lastConnectedVPN", manualPref);
-        AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (manual preference)", manualPref]);
+        AVWriteRecentVPN(manualPref, @"manual preference");
     }
 
     AVScanActiveVPNManagers();
