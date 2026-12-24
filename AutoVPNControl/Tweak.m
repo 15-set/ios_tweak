@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.15+manualfollow1";
+static NSString * const kAVBuild = @"0.4.16+managerfix1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -64,6 +64,10 @@ static BOOL sStartupStateDecided = NO;
 static long sLastObservedStatus = -1;
 static NSTimeInterval sLastManagerScanAt = 0;
 static NSTimeInterval sLastManagerScanLogAt = 0;
+static NSMutableDictionary *sManagerByName = nil;
+static BOOL sManagerLoadAttempted = NO;
+static BOOL sLoadAllAttempted = NO;
+static NSTimeInterval sManagerLoadAt = 0;
 
 static void AVLog(NSString *line) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
@@ -304,12 +308,27 @@ static BOOL AVBoolProp(id obj, NSString *selName) {
 
 static void AVLogConnDiag(NSString *name, id connection, long errCode) {
     id manager = AVSend(connection, @"manager");
-    AVLog([NSString stringWithFormat:@"vpn conn diag name=%@ err=%ld status=%ld initialized=%d installed=%d sessionType=%ld hasManager=%d",
+    id weakManager = AVSend(connection, @"weakmanager");
+    AVLog([NSString stringWithFormat:@"vpn conn diag name=%@ err=%ld status=%ld initialized=%d installed=%d sessionType=%ld hasManager=%d hasWeak=%d hasSystemMgr=%d",
            name, errCode, AVConnectionStatus(connection),
            AVBoolProp(connection, @"initialized") ? 1 : 0,
            AVBoolProp(connection, @"installed") ? 1 : 0,
            AVLongProp(connection, @"sessionType"),
-           manager ? 1 : 0]);
+           manager ? 1 : 0,
+           weakManager ? 1 : 0,
+           (name.length && sManagerByName[name]) ? 1 : 0]);
+}
+
+/* managerfix1: +[NEVPNManager loadedManagers] 是以 NEConfiguration.identifier 为 key 的
+   字典（不是 NSArray），旧版误判 non-array 而一直以为系统侧没有 manager。 */
+static void AVCollectSystemManager(id mgr) {
+    if (!mgr) return;
+    id cfg = AVSend(mgr, @"configuration");
+    NSString *name = AVSend(cfg, @"name");
+    if (![name isKindOfClass:[NSString class]] || !name.length) return;
+    if (!sManagerByName) sManagerByName = [NSMutableDictionary dictionary];
+    if (sManagerByName.count >= 32 && !sManagerByName[name]) return;
+    sManagerByName[name] = mgr;
 }
 
 static void AVLogLoadedManagers(void) {
@@ -322,20 +341,84 @@ static void AVLogLoadedManagers(void) {
         return;
     }
     id list = ((id (*)(id, SEL))objc_msgSend)(managerClass, sel);
-    if (![list isKindOfClass:[NSArray class]]) {
-        AVLog(@"loaded-managers count=0 (non-array)");
+    NSMutableArray *items = [NSMutableArray array];
+    if ([list isKindOfClass:[NSDictionary class]]) {
+        for (id key in (NSDictionary *)list) {
+            id mgr = [(NSDictionary *)list objectForKey:key];
+            AVCollectSystemManager(mgr);
+            id cfg = AVSend(mgr, @"configuration");
+            NSString *cname = AVSend(cfg, @"name");
+            long status = AVConnectionStatus(AVSend(mgr, @"connection"));
+            [items addObject:[NSString stringWithFormat:@"%@:%ld",
+                              [cname isKindOfClass:[NSString class]] ? cname : @"(unnamed)", status]];
+        }
+        AVLog([NSString stringWithFormat:@"loaded-managers type=dict count=%lu cached=%lu detail=%@",
+               (unsigned long)[(NSDictionary *)list count], (unsigned long)sManagerByName.count,
+               [items componentsJoinedByString:@", "]]);
+    } else if ([list isKindOfClass:[NSArray class]]) {
+        for (id mgr in (NSArray *)list) {
+            AVCollectSystemManager(mgr);
+            id cfg = AVSend(mgr, @"configuration");
+            NSString *cname = AVSend(cfg, @"name");
+            long status = AVConnectionStatus(AVSend(mgr, @"connection"));
+            [items addObject:[NSString stringWithFormat:@"%@:%ld",
+                              [cname isKindOfClass:[NSString class]] ? cname : @"(unnamed)", status]];
+        }
+        AVLog([NSString stringWithFormat:@"loaded-managers type=array count=%lu cached=%lu detail=%@",
+               (unsigned long)[(NSArray *)list count], (unsigned long)sManagerByName.count,
+               [items componentsJoinedByString:@", "]]);
+    } else {
+        AVLog([NSString stringWithFormat:@"loaded-managers count=0 type=%@",
+               list ? NSStringFromClass([list class]) : @"nil"]);
+    }
+}
+
+/* managerfix1: 加载系统 NEVPNManager 表，拿到与 iOS 设置页同一类带 manager 绑定的
+   NEVPNConnection（initWithGrade:connection:tunnelType: + setConfiguration:），
+   取代无 manager 的 initHeadlessWithName: 裸连接。 */
+static void AVLoadSystemManagers(void) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (sManagerLoadAttempted && (now - sManagerLoadAt) < 20.0) return;
+    sManagerLoadAttempted = YES;
+    sManagerLoadAt = now;
+    if (!sManagerByName) sManagerByName = [NSMutableDictionary dictionary];
+    Class managerClass = objc_getClass("NEVPNManager");
+    if (!managerClass) return;
+
+    SEL loadAllSel = sel_registerName("loadAllFromPreferencesWithCompletionHandler:");
+    if (!sLoadAllAttempted && [managerClass respondsToSelector:loadAllSel]) {
+        sLoadAllAttempted = YES;
+        ((void (*)(id, SEL, id))objc_msgSend)(managerClass, loadAllSel, ^(id managers, NSError *error) {
+            @autoreleasepool {
+                if (error) {
+                    AVLog([NSString stringWithFormat:@"vpn manager loadAll error=%ld", (long)error.code]);
+                }
+                if ([managers isKindOfClass:[NSArray class]]) {
+                    for (id mgr in (NSArray *)managers) AVCollectSystemManager(mgr);
+                } else if ([managers isKindOfClass:[NSDictionary class]]) {
+                    for (id key in (NSDictionary *)managers) AVCollectSystemManager([(NSDictionary *)managers objectForKey:key]);
+                }
+                AVLogLoadedManagers();
+                AVLog([NSString stringWithFormat:@"vpn manager loadAll done cached=%lu", (unsigned long)sManagerByName.count]);
+            }
+        });
+        AVLog(@"vpn manager loadAll requested");
         return;
     }
-    NSMutableArray *items = [NSMutableArray array];
-    for (id mgr in (NSArray *)list) {
-        id cfg = AVSend(mgr, @"configuration");
-        NSString *cname = AVSend(cfg, @"name");
-        long status = AVConnectionStatus(AVSend(mgr, @"connection"));
-        [items addObject:[NSString stringWithFormat:@"%@:%ld",
-                          [cname isKindOfClass:[NSString class]] ? cname : @"(unnamed)", status]];
-    }
-    AVLog([NSString stringWithFormat:@"loaded-managers count=%lu detail=%@",
-           (unsigned long)[(NSArray *)list count], [items componentsJoinedByString:@", "]]);
+
+    id shared = AVSend(managerClass, @"sharedManager");
+    SEL loadSel = sel_registerName("loadFromPreferencesWithCompletionHandler:");
+    if (!shared || ![shared respondsToSelector:loadSel]) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(shared, loadSel, ^(NSError *error) {
+        @autoreleasepool {
+            if (error) {
+                AVLog([NSString stringWithFormat:@"vpn manager shared load error=%ld", (long)error.code]);
+            }
+            AVLogLoadedManagers();
+            AVLog([NSString stringWithFormat:@"vpn manager shared load done cached=%lu", (unsigned long)sManagerByName.count]);
+        }
+    });
+    AVLog(@"vpn manager shared load requested");
 }
 
 /* 返回实际调用的方法名，便于日志定位；NO 表示没有可用会话初始化方法。 */
@@ -384,6 +467,16 @@ static NSString *AVInitHeadlessSession(id connection, NSString *name, BOOL alter
 }
 
 static id AVCreateConnection(NSString *name) {
+    AVLoadSystemManagers();
+    if (name.length) {
+        id sysMgr = sManagerByName[name];
+        id sysConn = sysMgr ? AVSend(sysMgr, @"connection") : nil;
+        if (sysConn && AVConnectionStatus(sysConn) != kAVStatusInvalid) {
+            AVLog([NSString stringWithFormat:@"vpn manager connection name=%@ state=%ld source=manager",
+                   name, AVConnectionStatus(sysConn)]);
+            return sysConn;
+        }
+    }
     Class connectionClass = objc_getClass("NEVPNConnection");
     if (!connectionClass) return nil;
     id headless = nil;
@@ -574,6 +667,26 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     if (ok) {
         AVWriteRecentVPN(name, @"connect success");
         AVWritePref(@"lastSuccessfulVPN", name);
+        /* managerfix1: startVPNTunnelAndReturnError: 返回 YES 只代表请求已受理；
+           若 3 秒后状态仍未进入连接/已连接，记为假成功并刷新系统 manager 表，
+           让下一轮 30s 重试改用带 manager 绑定的系统连接。 */
+        NSString *stallName = [name copy];
+        id stallConn = connection;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                long st = AVConnectionStatus(stallConn);
+                if (!AVStatusActive(st) && st != kAVStatusDisconnecting &&
+                    [stallName isEqualToString:AVSelectedVPN() ?: @""]) {
+                    AVLog([NSString stringWithFormat:@"connect stall name=%@ state=%ld(%@) our=%d",
+                           stallName, st, AVStatusLabel(st), sConnectedByUs ? 1 : 0]);
+                    AVLogConnDiag(stallName, stallConn, 0);
+                    sConnectedByUs = NO;
+                    sManagerLoadAttempted = NO;
+                    sManagerLoadAt = 0;
+                    AVRefreshVPNList();
+                }
+            }
+        });
     } else {
         AVMarkVPNFailed(name, (long)error.code);
         AVLogConnDiag(name, connection, (long)error.code);
@@ -1158,6 +1271,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
+    AVLoadSystemManagers();
     [[NSNotificationCenter defaultCenter] addObserverForName:@"NEVPNStatusDidChangeNotification"
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
