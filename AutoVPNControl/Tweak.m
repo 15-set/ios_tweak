@@ -67,6 +67,9 @@ static NSTimeInterval sLastManagerScanAt = 0;
 static NSTimeInterval sLastManagerScanLogAt = 0;
 static NSTimeInterval sTickInterval = 2.0;
 static NSTimeInterval sLastSSIDRefreshAt = 0;
+static NSTimeInterval sFastUntil = 0;
+static NSTimeInterval sLastForegroundEventAt = 0;
+static void AVApplyTickSchedule(void);
 
 static void AVLog(NSString *line) {
     /* 0.4.22: 复用时间戳格式化器，避免每条日志创建 NSDateFormatter（全在主队列调用）。 */
@@ -885,6 +888,10 @@ static void AVAutoEvaluateForeground(void) {
                 return;
             }
             if (changed) AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", needHit]);
+            /* 0.4.22: 前台切到需要 VPN 的 App 后短时进入 400ms 快档，压缩检测与握手确认延迟；
+               连上或 2s 后自动回到常规省电频率。 */
+            sFastUntil = now + 2.0;
+            AVApplyTickSchedule();
             sLastConnectTry = now;
             AVConnect(@"app-need", YES);
         }
@@ -1069,7 +1076,10 @@ static void AVWriteLogTailToPrefs(void) {
    系统 VPN 状态变化走 NEVPNStatusDidChangeNotification 事件驱动，降频不丢边沿。 */
 static void AVApplyTickSchedule(void) {
     if (!sTimerKeepAlive) return;
-    NSTimeInterval target = sLastEnabled ? (sLocked ? 10.0 : 2.0) : 6.0;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSTimeInterval target;
+    if (now < sFastUntil && sLastEnabled && !sLocked) target = 0.4;
+    else target = sLastEnabled ? (sLocked ? 10.0 : 2.0) : 6.0;
     if (target == sTickInterval) return;
     sTickInterval = target;
     dispatch_source_set_timer(sTimerKeepAlive,
@@ -1121,6 +1131,7 @@ static void AVTick(void) {
     }
 
     AVObserveStatus();
+    AVApplyTickSchedule();
 
     /* 0.4.21: 已移除设置页手动选择分支；真相源只有系统连接/断开边沿写入的 lastConnectedVPN。 */
     AVScanActiveVPNManagers();
@@ -1227,6 +1238,48 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
     });
 }
 
+/* 0.4.22: 前台切换事件驱动加速——消除 2s 轮询带来的 1-2s 连接延迟。
+   监听常见 SpringBoard 前台通知名（监听不存在的名字无副作用），命中且前台已是需要 VPN 的 App 时
+   立刻启动 400ms 快档并评估连接；断开类规则仍走原轮询，避免切换瞬间误断。 */
+static void AVObserveForegroundEvents(void) {
+    NSArray *names = @[
+        @"SBApplicationDidActivateNotification",
+        @"SBApplicationDidDeactivateNotification",
+        @"SBApplicationDidChangeProcessStateNotification",
+        @"SBApplicationProcessStateDidChangeNotification",
+        @"SBWorkspaceApplicationDidActivateNotification",
+        @"SBWorkspaceApplicationDidDeactivateNotification",
+        @"SBSceneDidBecomeActiveNotification",
+        @"SBUIControllerDidActivateApplicationNotification"
+    ];
+    for (NSString *name in names) {
+        [[NSNotificationCenter defaultCenter] addObserverForName:name
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            @autoreleasepool {
+                NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+                if ((now - sLastForegroundEventAt) < 0.15) return;
+                sLastForegroundEventAt = now;
+                if (!sLastEnabled || sLocked) return;
+                if (!AVHasConfiguredRules()) return;
+                NSString *need = AVPref(@"needVPNApps", @"");
+                if (![need isKindOfClass:[NSString class]] || ![(NSString *)need length]) return;
+                NSArray *foregrounds = AVForegroundBundles();
+                for (NSString *bundle in foregrounds) {
+                    if (AVListContains(need, bundle)) {
+                        sFastUntil = now + 2.0;
+                        AVApplyTickSchedule();
+                        AVLog([NSString stringWithFormat:@"fg fast name=%@ bundle=%@", note.name ?: @"(unknown)", bundle]);
+                        AVAutoEvaluateForeground();
+                        return;
+                    }
+                }
+            }
+        }];
+    }
+}
+
 __attribute__((constructor)) static void AutoVPNControlInit(void) {
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier;
     if (![bundle isEqualToString:@"com.apple.springboard"]) return;
@@ -1242,6 +1295,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
+    AVObserveForegroundEvents();
     [[NSNotificationCenter defaultCenter] addObserverForName:@"NEVPNStatusDidChangeNotification"
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
