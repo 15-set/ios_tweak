@@ -5,25 +5,25 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.21：只保留「自动匹配最近连接的 VPN」——在系统中用 VPN App 或设置连接/断开后，打开需要 VPN 的 App 时会自动匹配最近操作过的 VPN。「本机已配置 VPN」仅供查看，不参与选择。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.22：只保留「自动匹配最近连接的 VPN」且始终开启——在系统中用 VPN App 或设置连接/断开后，打开需要 VPN 的 App 时会自动匹配最近操作过的 VPN。「本机已配置 VPN」仅供查看，不参与选择。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>本机已配置 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
-        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>自动匹配最近连接的 VPN</string><key>key</key><string>autoMatchRecentVPN</string><key>default</key><true/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
+        <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>自动匹配最近连接的 VPN</string><key>id</key><string>autoMatchRow</string></dict>
 
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>App 列表</string><key>footerText</key><string>两张列表都可多选；同一条规则同时命中时，“需要 VPN”优先。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>需要 VPN 的 App</string><key>action</key><string>openNeedList</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>不需要 VPN 的 App</string><key>action</key><string>openNoNeedList</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>刷新 App 与 VPN 列表</string><key>action</key><string>refreshAppList</string></dict>
 
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则</string><key>footerText</key><string>每隔约 2 秒检查一次前台 App；锁屏期间暂停检查以省电。划掉 App 后需连续两次确认进程已退出才会断开。“注销后恢复已连接的 VPN”仅在注销前 VPN 已连接/连接中时才会自动重连；注销前未连接则不会主动打开。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则</string><key>footerText</key><string>启用时约每 2 秒检查一次前台 App；锁屏或关闭总开关后自动降频以省电，VPN 状态变化仍实时响应。划掉 App 后需连续两次确认进程已退出才会断开。“注销后恢复已连接的 VPN”仅在注销前 VPN 已连接/连接中时才会自动重连；注销前未连接则不会主动打开。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>回到桌面自动断开</string><key>key</key><string>turnOffOnHome</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏自动断开</string><key>key</key><string>turnOffWhenLocked</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>后台划掉 App 后断开</string><key>key</key><string>turnOffWhenDeleted</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>后台播放时保持连接</string><key>key</key><string>holdWhenPlaying</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>注销后恢复已连接的 VPN</string><key>key</key><string>turnOnAfterRespring</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
 
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>连接保护</string><key>footerText</key><string>“不主动断开手动连接”开启时，由你手动打开或由其他途径建立的连接不会被自动规则断开；下方“断开选中的 VPN”按钮仍可强制断开。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>连接保护</string><key>footerText</key><string>“不主动断开手动连接”开启时，由你手动打开或由其他途径建立的连接不会被自动规则断开；下方“断开当前 VPN”按钮仍可强制断开。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>不主动断开手动连接</string><key>key</key><string>protectManual</string><key>default</key><true/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>其他 VPN 已连接时不干预</string><key>key</key><string>avoidOtherVPN</string><key>default</key><true/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
 
