@@ -10,12 +10,16 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)scanForegroundNow;
 - (void)openNeedList;
 - (void)openNoNeedList;
+- (void)openVPNList;
+- (void)openLog;
 - (void)addYouTubeNeedVPN;
 - (void)connectSelected;
 - (void)disconnectSelected;
 - (void)resetAll;
 - (void)respringNow;
 - (void)refreshAppList;
+- (id)readStatus:(PSSpecifier *)specifier;
+- (id)readSSID:(PSSpecifier *)specifier;
 @end
 
 @implementation AVCListController
@@ -27,6 +31,29 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
         [self setValue:specifiers forKey:@"_specifiers"];
     }
     return specifiers;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadSpecifiers];
+    PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
+    if (vpnSpec) {
+        NSString *selected = [self stringPreference:@"selectedVPN"];
+        if (!selected.length) selected = @"LightXtreme VPN";
+        [vpnSpec setProperty:[NSString stringWithFormat:@"选择 VPN（当前：%@）", selected] forKey:@"label"];
+        [self reloadSpecifier:vpnSpec animated:NO];
+    }
+    for (NSString *identifier in @[@"statusRow", @"ssidRow"]) {
+        PSSpecifier *spec = [self specifierForID:identifier];
+        if (spec) [self reloadSpecifier:spec animated:NO];
+    }
+}
+
+- (PSSpecifier *)specifierForID:(NSString *)identifier {
+    for (PSSpecifier *spec in [self specifiers]) {
+        if ([[spec propertyForKey:@"id"] isEqual:identifier]) return spec;
+    }
+    return nil;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -60,6 +87,30 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
 }
 
+- (id)readStatus:(PSSpecifier *)specifier {
+    (void)specifier;
+    CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("vpnStatusText"), (__bridge CFStringRef)kAVPrefDomain);
+    NSString *text = nil;
+    if (value) {
+        id result = [(__bridge id)value copy];
+        CFRelease(value);
+        if ([result isKindOfClass:[NSString class]]) text = result;
+    }
+    return text.length ? text : @"尚未获取（等待 SpringBoard 上报）";
+}
+
+- (id)readSSID:(PSSpecifier *)specifier {
+    (void)specifier;
+    CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("currentSSID"), (__bridge CFStringRef)kAVPrefDomain);
+    NSString *text = nil;
+    if (value) {
+        id result = [(__bridge id)value copy];
+        CFRelease(value);
+        if ([result isKindOfClass:[NSString class]]) text = result;
+    }
+    return text.length ? text : @"未获取";
+}
+
 - (void)openNeedList {
     Class cls = NSClassFromString(@"AVNeedListController");
     if (cls) [self pushController:[[cls alloc] init]];
@@ -72,24 +123,41 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     else [self showMessage:@"列表控制器未加载"];
 }
 
+- (void)openVPNList {
+    Class cls = NSClassFromString(@"AVVPNListController");
+    if (cls) {
+        UIViewController *controller = [[cls alloc] initWithStyle:UITableViewStyleGrouped];
+        [self pushController:controller];
+    } else {
+        [self showMessage:@"VPN 列表控制器未加载"];
+    }
+}
+
+- (void)openLog {
+    Class cls = NSClassFromString(@"AVLogViewController");
+    if (cls) [self pushController:[[cls alloc] init]];
+    else [self showMessage:@"日志控制器未加载"];
+}
+
 - (void)refreshAppList {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.refreshapps"), NULL, NULL, true);
-    [self showMessage:@"已请求刷新 App 列表，返回桌面几秒后再进入即可看到。"];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.refreshvpns"), NULL, NULL, true);
+    [self showMessage:@"已请求刷新 App 与 VPN 列表，返回桌面等待几秒后再进入即可看到。"];
 }
 
 - (void)connectSelected {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.connect"), NULL, NULL, true);
-    [self showMessage:@"已发送连接请求"];
+    [self showMessage:@"已发送连接请求（若已连接或正在连接会跳过）。"];
 }
 
 - (void)disconnectSelected {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.disconnect"), NULL, NULL, true);
-    [self showMessage:@"已发送断开请求"];
+    [self showMessage:@"已发送断开请求。"];
 }
 
 - (void)scanForegroundNow {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.scan"), NULL, NULL, true);
-    [self showMessage:@"已请求扫描一次前台 App。"];
+    [self showMessage:@"已请求扫描一次，结果写入运行日志，可在“查看最近日志”中查看。"];
 }
 
 - (void)addYouTubeNeedVPN {
@@ -108,12 +176,13 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)resetAll {
     NSArray *keys = @[@"enabled", @"selectedVPN", @"needVPNApps", @"noNeedVPNApps",
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
-                      @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks"];
+                      @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
+                      @"protectManual", @"avoidOtherVPN"];
     for (NSString *key in keys)
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
     [self reloadSpecifiers];
-    [self showMessage:@"已还原全部设置。"];
+    [self showMessage:@"已还原全部设置（运行日志、已安装 App 列表和 VPN 列表保留）。"];
 }
 
 - (void)respringNow {

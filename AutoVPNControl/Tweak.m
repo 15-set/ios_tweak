@@ -13,20 +13,52 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.3.1";
+static NSString * const kAVBuild = @"0.4.0";
+
+/* NEVPNStatus */
+enum {
+    kAVStatusInvalid = 0,
+    kAVStatusDisconnected = 1,
+    kAVStatusConnecting = 2,
+    kAVStatusConnected = 3,
+    kAVStatusReasserting = 4,
+    kAVStatusDisconnecting = 5
+};
 
 static id sConnection = nil;
+static NSString *sConnectionName = nil;
+static id sStatusObserver = nil;
 static BOOL sBusy = NO;
+static NSTimeInterval sBusyAt = 0;
 static BOOL sLocked = NO;
 static BOOL sConnectedByUs = NO;
+static BOOL sLastEnabled = NO;
+static NSString *sLastSelected = nil;
 static NSString *sLastSignature = nil;
-static NSString *sLastScanSignature = nil;
 static NSString *sActiveNeedApp = nil;
+static int sActiveGoneTicks = 0;
 static int sLockToken = 0;
-static dispatch_source_t sTimer = nil;
+static NSMutableArray *sLogTail = nil;
+static NSString *sLastStatusText = nil;
+static NSString *sLastRemembered = nil;
+static NSMutableDictionary *sConnectionCache = nil;
+static NSArray *sVPNNames = nil;
+static NSTimeInterval sVPNNamesAt = 0;
+static NSTimeInterval sAppsAt = 0;
+static NSTimeInterval sLastConnectTry = 0;
+static NSString *sLastSSID = nil;
+static NSTimeInterval sSSIDAt = 0;
+static dispatch_source_t sTimerKeepAlive = nil;
 
 static void AVLog(NSString *line) {
-    NSString *text = [line stringByAppendingString:@"\n"];
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"HH:mm:ss";
+    NSString *stamped = [NSString stringWithFormat:@"[%@] %@", [fmt stringFromDate:[NSDate date]], line];
+    if (!sLogTail) sLogTail = [NSMutableArray array];
+    [sLogTail addObject:stamped];
+    while (sLogTail.count > 150) [sLogTail removeObjectAtIndex:0];
+
+    NSString *text = [stamped stringByAppendingString:@"\n"];
     NSUInteger limit = 256 * 1024;
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:kAVLogPath error:NULL];
     if (attrs && [attrs fileSize] > limit) {
@@ -39,6 +71,11 @@ static void AVLog(NSString *line) {
     }
 }
 
+static void AVWritePref(NSString *key, id value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kAVDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+}
+
 static id AVPref(NSString *key, id fallback) {
     CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kAVDomain);
     if (!value) return fallback;
@@ -49,6 +86,12 @@ static id AVPref(NSString *key, id fallback) {
 
 static BOOL AVFlag(NSString *key) {
     return [AVPref(key, @NO) boolValue];
+}
+
+static BOOL AVFlagDefault(NSString *key, BOOL fallback) {
+    id value = AVPref(key, nil);
+    if (!value) return fallback;
+    return [value boolValue];
 }
 
 static BOOL AVEnabled(void) {
@@ -81,76 +124,187 @@ static BOOL AVListContains(NSString *list, NSString *bundle) {
     return NO;
 }
 
-static void AVFinish(void) { sBusy = NO; }
+static long AVConnectionStatus(id connection) {
+    if (!connection) return kAVStatusInvalid;
+    SEL sel = sel_registerName("status");
+    if (![connection respondsToSelector:sel]) return kAVStatusInvalid;
+    return ((long (*)(id, SEL))objc_msgSend)(connection, sel);
+}
 
-static void AVConnect(void) {
-    if (!AVEnabled()) { AVLog(@"connect skipped enabled=0"); return; }
-    if (sBusy) { AVLog(@"connect skipped busy=1"); return; }
-    sBusy = YES;
-    NSString *name = AVSelectedVPN();
-    Class managerClass = objc_getClass("NEConfigurationManager");
+static BOOL AVStatusActive(long status) {
+    return status == kAVStatusConnecting || status == kAVStatusConnected || status == kAVStatusReasserting;
+}
+
+static NSString *AVStatusLabel(long status) {
+    switch (status) {
+        case kAVStatusDisconnected: return @"未连接";
+        case kAVStatusConnecting: return @"正在连接";
+        case kAVStatusConnected: return @"已连接";
+        case kAVStatusReasserting: return @"重连中";
+        case kAVStatusDisconnecting: return @"正在断开";
+        default: return @"未知";
+    }
+}
+
+static id AVCreateConnection(NSString *name) {
     Class connectionClass = objc_getClass("NEVPNConnection");
-    if (!managerClass || !connectionClass) { AVLog(@"connect failed missing-class"); AVFinish(); return; }
-    id manager = AVSend(managerClass, @"sharedManager");
-    SEL loadSel = sel_registerName("loadConfigurationsWithCompletionQueue:handler:");
     SEL makeSel = sel_registerName("createConnectionForEnabledEnterpriseConfigurationWithName:");
-    if (!manager || ![manager respondsToSelector:loadSel] || ![connectionClass respondsToSelector:makeSel]) {
-        AVLog(@"connect failed missing-method");
+    if (!connectionClass || ![connectionClass respondsToSelector:makeSel]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(connectionClass, makeSel, name);
+}
+
+static BOOL AVTryBegin(void) {
+    if (sBusy) return NO;
+    sBusy = YES;
+    sBusyAt = [NSDate date].timeIntervalSince1970;
+    return YES;
+}
+
+static void AVFinish(void) {
+    sBusy = NO;
+    sBusyAt = 0;
+}
+
+static void AVUpdateStatusPref(void) {
+    NSString *label = AVStatusLabel(sConnection ? AVConnectionStatus(sConnection) : kAVStatusDisconnected);
+    NSString *text = [NSString stringWithFormat:@"%@（%@）", label, AVSelectedVPN()];
+    if (![text isEqualToString:sLastStatusText ?: @""]) {
+        sLastStatusText = [text copy];
+        AVWritePref(@"vpnStatusText", text);
+    }
+}
+
+static void AVHandleStatusChange(long status) {
+    AVLog([NSString stringWithFormat:@"status-change state=%ld(%@) our=%d name=%@",
+           status, AVStatusLabel(status), sConnectedByUs ? 1 : 0, AVSelectedVPN()]);
+    if (status == kAVStatusDisconnected && sConnectedByUs) {
+        AVLog(@"connection ended unexpectedly or failed; clearing ownership");
+        sConnectedByUs = NO;
+    }
+    AVUpdateStatusPref();
+}
+
+static id AVEnsureConnection(void) {
+    NSString *name = AVSelectedVPN();
+    if (sConnection && sConnectionName && [sConnectionName isEqualToString:name]) return sConnection;
+    if (sStatusObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:sStatusObserver];
+        sStatusObserver = nil;
+    }
+    sConnection = nil;
+    sConnectedByUs = NO;
+    sConnectionName = [name copy];
+    sConnection = AVCreateConnection(name);
+    if (sConnection) {
+        sStatusObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:@"NEVPNStatusDidChangeNotification"
+                        object:sConnection
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        AVHandleStatusChange(AVConnectionStatus(sConnection));
+                    }];
+    }
+    AVLog([NSString stringWithFormat:@"connection prepared name=%@ exists=%d state=%ld",
+          name, sConnection ? 1 : 0, AVConnectionStatus(sConnection)]);
+    return sConnection;
+}
+
+static void AVRefreshVPNList(void);
+
+static void AVConnect(NSString *reason) {
+    if (!AVEnabled()) {
+        AVLog([NSString stringWithFormat:@"connect skipped disabled reason=%@", reason]);
+        return;
+    }
+    if (!AVTryBegin()) {
+        AVLog([NSString stringWithFormat:@"connect skipped busy reason=%@", reason]);
+        return;
+    }
+    NSString *name = AVSelectedVPN();
+    id connection = AVEnsureConnection();
+    if (!connection) {
+        AVLog([NSString stringWithFormat:@"connect failed no-connection name=%@ reason=%@", name, reason]);
+        AVFinish();
+        AVRefreshVPNList();
+        return;
+    }
+    long status = AVConnectionStatus(connection);
+    if (AVStatusActive(status)) {
+        AVLog([NSString stringWithFormat:@"connect skipped already-active state=%@ our=%d reason=%@",
+               AVStatusLabel(status), sConnectedByUs ? 1 : 0, reason]);
         AVFinish();
         return;
     }
-    void (^completion)(NSArray *, NSError *) = ^(NSArray *configs, NSError *error) {
-        if (error) {
-            AVLog([NSString stringWithFormat:@"connect load-error code=%ld", (long)error.code]);
-            AVFinish();
-            return;
-        }
-        BOOL found = NO;
-        for (id config in configs) {
-            id configName = AVSend(config, @"name");
-            if ([configName isEqual:name]) { found = YES; break; }
-        }
-        if (!found) {
-            AVLog([NSString stringWithFormat:@"connect profile-not-found name=%@", name]);
-            AVFinish();
-            return;
-        }
-        sConnection = ((id (*)(id, SEL, id))objc_msgSend)(connectionClass, makeSel, name);
-        if (!sConnection) {
-            AVLog([NSString stringWithFormat:@"connect create-failed name=%@", name]);
-            AVFinish();
-            return;
-        }
-        NSError *startError = nil;
-        SEL startSel = sel_registerName("startVPNTunnelAndReturnError:");
-        BOOL ok = NO;
-        if ([sConnection respondsToSelector:startSel])
-            ok = ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(sConnection, startSel, &startError);
-        if (ok) sConnectedByUs = YES;
-        AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld", name, ok, (long)startError.code]);
+    if (status == kAVStatusDisconnecting) {
+        AVLog([NSString stringWithFormat:@"connect skipped disconnecting reason=%@", reason]);
         AVFinish();
-    };
-    ((void (*)(id, SEL, id, id))objc_msgSend)(manager, loadSel, dispatch_get_main_queue(), completion);
+        return;
+    }
+    SEL startSel = sel_registerName("startVPNTunnelAndReturnError:");
+    if (![connection respondsToSelector:startSel]) {
+        AVLog(@"connect failed missing startVPNTunnelAndReturnError:");
+        AVFinish();
+        return;
+    }
+    NSError *error = nil;
+    BOOL ok = ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(connection, startSel, &error);
+    if (ok) sConnectedByUs = YES;
+    AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
+           name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
+    AVFinish();
+    if (!ok) AVRefreshVPNList();
+    __weak id weakConn = connection;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!weakConn) return;
+        AVUpdateStatusPref();
+    });
 }
 
-static void AVDisconnect(void) {
-    if (sBusy) { AVLog(@"disconnect skipped busy=1"); return; }
-    sBusy = YES;
-    if (!sConnection) {
-        Class connectionClass = objc_getClass("NEVPNConnection");
-        SEL makeSel = sel_registerName("createConnectionForEnabledEnterpriseConfigurationWithName:");
-        if (connectionClass && [connectionClass respondsToSelector:makeSel])
-            sConnection = ((id (*)(id, SEL, id))objc_msgSend)(connectionClass, makeSel, AVSelectedVPN());
+static void AVDisconnect(NSString *reason, BOOL force) {
+    if (!AVTryBegin()) {
+        AVLog([NSString stringWithFormat:@"disconnect skipped busy reason=%@", reason]);
+        return;
+    }
+    id connection = AVEnsureConnection();
+    if (!connection) {
+        AVLog([NSString stringWithFormat:@"disconnect failed no-connection reason=%@", reason]);
+        AVFinish();
+        return;
+    }
+    long status = AVConnectionStatus(connection);
+    if (status == kAVStatusDisconnecting) {
+        AVLog([NSString stringWithFormat:@"disconnect skipped already-disconnecting reason=%@", reason]);
+        AVFinish();
+        return;
+    }
+    if (status != kAVStatusConnected && status != kAVStatusConnecting && status != kAVStatusReasserting) {
+        AVLog([NSString stringWithFormat:@"disconnect skipped not-connected state=%@ reason=%@",
+               AVStatusLabel(status), reason]);
+        AVUpdateStatusPref();
+        AVFinish();
+        return;
+    }
+    if (!force && AVFlagDefault(@"protectManual", YES) && !sConnectedByUs) {
+        AVLog([NSString stringWithFormat:@"disconnect skipped manual-connection-protected reason=%@", reason]);
+        AVFinish();
+        return;
     }
     SEL stopSel = sel_registerName("stopVPNTunnel");
-    if (sConnection && [sConnection respondsToSelector:stopSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(sConnection, stopSel);
-        sConnectedByUs = NO;
-        AVLog([NSString stringWithFormat:@"disconnect name=%@ result=sent", AVSelectedVPN()]);
-    } else {
-        AVLog(@"disconnect failed no-connection");
+    if (![connection respondsToSelector:stopSel]) {
+        AVLog(@"disconnect failed missing stopVPNTunnel");
+        AVFinish();
+        return;
     }
+    ((void (*)(id, SEL))objc_msgSend)(connection, stopSel);
+    sConnectedByUs = NO;
+    AVLog([NSString stringWithFormat:@"disconnect name=%@ result=sent reason=%@", AVSelectedVPN(), reason]);
     AVFinish();
+    __weak id weakConn = connection;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        (void)weakConn;
+        AVUpdateStatusPref();
+    });
 }
 
 static BOOL AVMediaPlaying(void) {
@@ -159,8 +313,6 @@ static BOOL AVMediaPlaying(void) {
     id controller = AVSend(mediaClass, @"sharedInstance");
     if (!controller) return NO;
     if (AVBoolSend(controller, @"isPlaying")) return YES;
-    id player = AVSend(controller, @"nowPlayingApplication");
-    (void)player;
     return NO;
 }
 
@@ -168,25 +320,14 @@ static NSArray *AVForegroundBundles(void) {
     Class controllerClass = objc_getClass("SBApplicationController");
     id controller = AVSend(controllerClass, @"sharedInstance");
     NSArray *apps = AVSend(controller, @"allApplications");
-    NSMutableArray *observed = [NSMutableArray array];
     NSMutableArray *foregrounds = [NSMutableArray array];
-    NSUInteger appCount = [apps isKindOfClass:[NSArray class]] ? apps.count : 0;
+    if (![apps isKindOfClass:[NSArray class]]) return foregrounds;
     for (id app in apps) {
         NSString *bundle = AVSend(app, @"bundleIdentifier");
         if (![bundle isKindOfClass:[NSString class]] || !bundle.length) continue;
         id state = AVSend(app, @"processState");
-        BOOL running = AVBoolSend(state, @"isRunning");
         BOOL isForeground = AVBoolSend(state, @"isForeground");
-        if ([bundle isEqualToString:@"com.google.ios.youtube"] || isForeground) {
-            [observed addObject:[NSString stringWithFormat:@"%@/%d/%d", bundle, running, isForeground]];
-        }
         if (isForeground) [foregrounds addObject:bundle];
-    }
-    if (!sLastScanSignature || YES) {
-        NSString *signature = [NSString stringWithFormat:@"apps=%lu fg=%@", (unsigned long)appCount, [foregrounds componentsJoinedByString:@"|"]];
-        if (![signature isEqualToString:sLastScanSignature]) {
-            sLastScanSignature = [signature copy];
-        }
     }
     return foregrounds;
 }
@@ -223,26 +364,49 @@ static NSString *AVCurrentSSID(void) {
     return nil;
 }
 
-static BOOL AVWiFiDisabled(void) {
-    NSString *configured = AVPref(@"disabledWiFiNetworks", @"");
-    if (![configured isKindOfClass:[NSString class]] || !configured.length) return NO;
-    static NSString *cachedSSID = nil;
-    static NSTimeInterval cachedAt = 0;
+static NSString *AVCachedSSID(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (cachedAt && (now - cachedAt) < 20.0) return AVListContains(configured, cachedSSID ?: @"");
+    if (sSSIDAt && (now - sSSIDAt) < 20.0) return sLastSSID;
     NSString *ssid = AVCurrentSSID();
-    cachedSSID = [ssid copy];
-    cachedAt = now;
-    return AVListContains(configured, ssid ?: @"");
+    sLastSSID = [ssid copy];
+    sSSIDAt = now;
+    id stored = AVPref(@"currentSSID", nil);
+    NSString *shown = ssid ?: @"(不可用)";
+    if (![stored isKindOfClass:[NSString class]] || ![stored isEqualToString:shown])
+        AVWritePref(@"currentSSID", shown);
+    return ssid ?: @"";
 }
 
-static void AVAutoEvaluateForeground(void) {
-    if (!AVEnabled()) return;
-    NSArray *foregrounds = AVForegroundBundles();
-    NSString *signature = [foregrounds componentsJoinedByString:@"|"];
-    BOOL changed = ![signature isEqualToString:sLastSignature];
-    if (changed) sLastSignature = [signature copy];
+static BOOL AVWiFiDisabled(void) {
+    id configured = AVPref(@"disabledWiFiNetworks", @"");
+    if (![configured isKindOfClass:[NSString class]] || !configured.length) return NO;
+    NSString *ssid = AVCachedSSID();
+    if (!ssid.length) return NO;
+    return AVListContains(configured, ssid);
+}
 
+static NSString *AVOtherActiveVPNName(void) {
+    if (!AVFlagDefault(@"avoidOtherVPN", YES)) return nil;
+    if (!sVPNNames.count) return nil;
+    NSString *selected = AVSelectedVPN();
+    if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
+    for (NSString *name in sVPNNames) {
+        if (![name isKindOfClass:[NSString class]] || !name.length) continue;
+        if ([name isEqualToString:selected]) continue;
+        id connection = sConnectionCache[name];
+        if (!connection) {
+            connection = AVCreateConnection(name);
+            if (connection) sConnectionCache[name] = connection;
+        }
+        if (!connection) continue;
+        long status = AVConnectionStatus(connection);
+        if (status == kAVStatusConnected || status == kAVStatusConnecting || status == kAVStatusReasserting)
+            return name;
+    }
+    return nil;
+}
+
+static void AVRememberForeground(NSArray *foregrounds) {
     NSString *remember = nil;
     for (NSString *candidate in foregrounds) {
         if (![candidate isEqualToString:@"com.apple.Preferences"] &&
@@ -251,14 +415,28 @@ static void AVAutoEvaluateForeground(void) {
             break;
         }
     }
-    if (remember) {
-        CFPreferencesSetAppValue(CFSTR("lastForegroundApp"), (__bridge CFStringRef)remember, (__bridge CFStringRef)kAVDomain);
-        CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+    if (!remember || [remember isEqualToString:sLastRemembered ?: @""]) return;
+    sLastRemembered = [remember copy];
+    AVWritePref(@"lastForegroundApp", remember);
+}
+
+static void AVAutoEvaluateForeground(void) {
+    NSArray *reported = AVForegroundBundles();
+    AVRememberForeground(reported);
+    NSMutableArray *foregrounds = [NSMutableArray arrayWithCapacity:reported.count];
+    for (NSString *bundle in reported) {
+        if ([bundle isEqualToString:@"com.apple.springboard"]) continue;
+        [foregrounds addObject:bundle];
     }
+    NSString *signature = foregrounds.count ? [foregrounds componentsJoinedByString:@"|"] : @"(home)";
+    BOOL changed = ![signature isEqualToString:sLastSignature ?: @"<init>"];
+    if (changed) sLastSignature = [signature copy];
 
     if (AVWiFiDisabled()) {
-        if (changed) AVLog(@"auto wifi-disabled");
-        if (sConnectedByUs) AVDisconnect();
+        if (changed) AVLog([NSString stringWithFormat:@"rule wifi-exception ssid=%@", sLastSSID ?: @""]);
+        if (sConnectedByUs) AVDisconnect(@"wifi-exception", NO);
+        sActiveNeedApp = nil;
+        sActiveGoneTicks = 0;
         return;
     }
 
@@ -272,42 +450,76 @@ static void AVAutoEvaluateForeground(void) {
 
     if (needHit) {
         sActiveNeedApp = [needHit copy];
-        if (changed) {
-            AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", needHit]);
-            AVConnect();
+        sActiveGoneTicks = 0;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        long status = AVConnectionStatus(sConnection);
+        BOOL retry = !AVStatusActive(status) && (now - sLastConnectTry) > 30.0;
+        if (changed || retry) {
+            NSString *other = AVOtherActiveVPNName();
+            if (other) {
+                if (changed) AVLog([NSString stringWithFormat:@"auto app-need bundle=%@ skipped other-vpn=%@", needHit, other]);
+                return;
+            }
+            if (changed) AVLog([NSString stringWithFormat:@"auto app-need bundle=%@", needHit]);
+            sLastConnectTry = now;
+            AVConnect(@"app-need");
         }
         return;
     }
     if (noNeedHit) {
+        sActiveNeedApp = nil;
+        sActiveGoneTicks = 0;
         if (changed) {
             AVLog([NSString stringWithFormat:@"auto app-no-need bundle=%@", noNeedHit]);
-            AVDisconnect();
+            AVDisconnect(@"app-no-need", NO);
         }
         return;
     }
 
     if (!foregrounds.count) {
-        if (sActiveNeedApp && AVAppRunning(sActiveNeedApp)) return;
-        if (AVFlag(@"holdWhenPlaying") && AVMediaPlaying()) {
+        BOOL activeAlive = sActiveNeedApp && AVAppRunning(sActiveNeedApp);
+        BOOL playing = AVMediaPlaying();
+        if (activeAlive && playing && AVFlag(@"holdWhenPlaying")) {
+            if (changed) AVLog([NSString stringWithFormat:@"auto home hold-playing bundle=%@", sActiveNeedApp]);
+            return;
+        }
+        if (AVFlag(@"turnOffOnHome")) {
+            if (changed) {
+                AVLog(@"auto home disconnect");
+                AVDisconnect(@"home", NO);
+                sActiveNeedApp = nil;
+                sActiveGoneTicks = 0;
+            }
+            return;
+        }
+        if (playing && AVFlag(@"holdWhenPlaying")) {
             if (changed) AVLog(@"auto home hold-playing");
             return;
         }
-        if (AVFlag(@"turnOffOnHome") && changed) {
-            AVLog(@"auto home disconnect");
-            AVDisconnect();
-        }
-        sActiveNeedApp = nil;
+        if (activeAlive && changed) AVLog([NSString stringWithFormat:@"auto home background-keep bundle=%@", sActiveNeedApp]);
+        return;
     }
+    /* Some unlisted app is in the foreground: keep the current state, but let
+       AVCheckDeletedNeedApp decide whether the need-app was swiped away. */
 }
 
 static void AVCheckDeletedNeedApp(void) {
     if (!AVEnabled() || !sActiveNeedApp) return;
-    if (AVAppRunning(sActiveNeedApp)) return;
-    if (AVFlag(@"turnOffWhenDeleted")) {
-        AVLog([NSString stringWithFormat:@"auto deleted bundle=%@", sActiveNeedApp]);
-        AVDisconnect();
+    if (AVAppRunning(sActiveNeedApp)) {
+        sActiveGoneTicks = 0;
+        return;
     }
+    sActiveGoneTicks++;
+    if (sActiveGoneTicks < 2) return;
+    if (AVAppRunning(sActiveNeedApp)) {
+        sActiveGoneTicks = 0;
+        return;
+    }
+    NSString *bundle = [sActiveNeedApp copy];
+    AVLog([NSString stringWithFormat:@"auto app-gone bundle=%@ ticks=%d", bundle, sActiveGoneTicks]);
+    if (AVFlag(@"turnOffWhenDeleted")) AVDisconnect(@"app-deleted", NO);
     sActiveNeedApp = nil;
+    sActiveGoneTicks = 0;
 }
 
 static NSArray *AVInstalledAppList(void) {
@@ -335,15 +547,67 @@ static NSArray *AVInstalledAppList(void) {
 static void AVRefreshAppList(void) {
     NSArray *list = AVInstalledAppList();
     if (!list) list = @[];
-    CFPreferencesSetAppValue(CFSTR("installedApps"), (__bridge CFPropertyListRef)list, (__bridge CFStringRef)kAVDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+    sAppsAt = [NSDate date].timeIntervalSince1970;
+    AVWritePref(@"installedApps", list);
     AVLog([NSString stringWithFormat:@"app-list refreshed count=%lu", (unsigned long)list.count]);
+}
+
+static void AVRefreshVPNList(void) {
+    Class managerClass = objc_getClass("NEConfigurationManager");
+    SEL loadSel = sel_registerName("loadConfigurationsWithCompletionQueue:handler:");
+    id manager = AVSend(managerClass, @"sharedManager");
+    if (!manager || ![manager respondsToSelector:loadSel]) {
+        AVLog(@"vpn-list failed missing-manager");
+        return;
+    }
+    ((void (*)(id, SEL, id, id))objc_msgSend)(manager, loadSel, dispatch_get_main_queue(), ^(NSArray *configs, NSError *error) {
+        if (error) {
+            AVLog([NSString stringWithFormat:@"vpn-list load-error code=%ld", (long)error.code]);
+            return;
+        }
+        NSMutableArray *names = [NSMutableArray array];
+        for (id config in configs) {
+            id name = AVSend(config, @"name");
+            if (![name isKindOfClass:[NSString class]] || !name.length) continue;
+            if (![names containsObject:name]) [names addObject:name];
+        }
+        [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        sVPNNames = [names copy];
+        sVPNNamesAt = [NSDate date].timeIntervalSince1970;
+        if (sConnectionCache) {
+            NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
+            for (NSString *name in names) {
+                id cached = sConnectionCache[name];
+                if (cached) filtered[name] = cached;
+            }
+            sConnectionCache = filtered;
+        }
+        AVWritePref(@"availableVPNs", names);
+        AVLog([NSString stringWithFormat:@"vpn-list count=%lu names=%@",
+               (unsigned long)names.count, [names componentsJoinedByString:@", "]]);
+    });
+}
+
+static void AVRefreshDerivedListsIfNeeded(BOOL force) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (force || (now - sAppsAt) > 300.0) AVRefreshAppList();
+    if (force || (now - sVPNNamesAt) > 180.0) AVRefreshVPNList();
 }
 
 static void AVForceScanNow(void) {
     NSArray *foregrounds = AVForegroundBundles();
     NSString *list = foregrounds.count ? [foregrounds componentsJoinedByString:@"|"] : @"(none)";
-    AVLog([NSString stringWithFormat:@"manual-scan enabled=%@ fg=%@", AVEnabled() ? @"1" : @"0", list]);
+    long status = AVConnectionStatus(sConnection);
+    AVLog([NSString stringWithFormat:@"manual-scan enabled=%d selected=%@ state=%@ our=%d activeNeed=%@ fg=%@ ssid=%@ media=%d vpns=%@",
+           AVEnabled() ? 1 : 0, AVSelectedVPN(), AVStatusLabel(status), sConnectedByUs ? 1 : 0,
+           sActiveNeedApp ?: @"(none)", list, sLastSSID ?: @"(unknown)", AVMediaPlaying() ? 1 : 0,
+           sVPNNames ? [sVPNNames componentsJoinedByString:@","] : @"(unknown)"]);
+}
+
+static void AVWriteLogTailToPrefs(void) {
+    NSArray *tail = sLogTail ? [sLogTail copy] : @[];
+    AVWritePref(@"logTail", tail);
+    AVLog([NSString stringWithFormat:@"log-tail dumped lines=%lu", (unsigned long)tail.count]);
 }
 
 static void AVLockStateChanged(int token) {
@@ -351,27 +615,71 @@ static void AVLockStateChanged(int token) {
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
     BOOL wasLocked = sLocked;
     sLocked = (state != 0);
-    if (sLocked && !wasLocked && AVEnabled() && AVFlag(@"turnOffWhenLocked")) {
-        AVLog(@"auto lock disconnect");
-        AVDisconnect();
+    if (sLocked && !wasLocked) {
+        AVLog(@"lock state=locked");
+        if (AVEnabled() && AVFlag(@"turnOffWhenLocked")) {
+            if (AVFlag(@"holdWhenPlaying") && AVMediaPlaying()) {
+                AVLog(@"lock hold-playing");
+            } else {
+                AVLog(@"auto lock disconnect");
+                AVDisconnect(@"lock", NO);
+            }
+        }
+    } else if (!sLocked && wasLocked) {
+        AVLog(@"lock state=unlocked");
+        sLastSignature = nil;
     }
+}
+
+static void AVTick(void) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (sBusy && (now - sBusyAt) > 12.0) {
+        AVLog([NSString stringWithFormat:@"busy-timeout reset age=%.1fs", now - sBusyAt]);
+        AVFinish();
+    }
+
+    BOOL enabled = AVEnabled();
+    if (enabled != sLastEnabled) {
+        sLastEnabled = enabled;
+        sLastSignature = nil;
+        sLastConnectTry = 0;
+        AVLog(enabled ? @"rule-switch enabled=1" : @"rule-switch enabled=0");
+    }
+
+    NSString *selected = AVSelectedVPN();
+    if (![selected isEqualToString:sLastSelected ?: @""]) {
+        sLastSelected = [selected copy];
+        sLastSignature = nil;
+        sLastConnectTry = 0;
+        AVLog([NSString stringWithFormat:@"selected-vpn changed name=%@", selected]);
+        AVEnsureConnection();
+        AVUpdateStatusPref();
+    }
+
+    if (sLocked || !enabled) return;
+
+    AVAutoEvaluateForeground();
+    AVCheckDeletedNeedApp();
+    AVRefreshDerivedListsIfNeeded(NO);
 }
 
 static void AVStartAutomaticRules(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        sTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(sTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 2 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(sTimer, ^{
-            if (sLocked) return;
-            AVAutoEvaluateForeground();
-            AVCheckDeletedNeedApp();
+        sTimerKeepAlive = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(sTimerKeepAlive, DISPATCH_TIME_NOW, 2000ull * NSEC_PER_MSEC, 200ull * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(sTimerKeepAlive, ^{
+            @autoreleasepool {
+                AVTick();
+            }
         });
-        dispatch_resume(sTimer);
+        dispatch_resume(sTimerKeepAlive);
 
         notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
             AVLockStateChanged(token);
         });
+        uint64_t initialState = 0;
+        if (notify_get_state(sLockToken, &initialState) == NOTIFY_STATUS_OK) sLocked = (initialState != 0);
         AVLog([NSString stringWithFormat:@"automatic rules started interval=2000ms build=%@", kAVBuild]);
     });
 }
@@ -385,10 +693,12 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
     (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect();
-        else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect();
+        if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect(@"manual");
+        else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect(@"manual", YES);
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.scan"]) AVForceScanNow();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.refreshapps"]) AVRefreshAppList();
+        else if ([notification isEqualToString:@"com.15set.autovpncontrol.refreshvpns"]) AVRefreshVPNList();
+        else if ([notification isEqualToString:@"com.15set.autovpncontrol.dumplog"]) AVWriteLogTailToPrefs();
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.respring"]) AVRespring();
     });
 }
@@ -397,22 +707,39 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier;
     if (![bundle isEqualToString:@"com.apple.springboard"]) return;
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
-    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.connect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.disconnect"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.scan"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.respring"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-    CFNotificationCenterAddObserver(center, NULL, AVNotify, CFSTR("com.15set.autovpncontrol.refreshapps"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    NSArray *names = @[@"connect", @"disconnect", @"scan", @"respring", @"refreshapps", @"refreshvpns", @"dumplog"];
+    for (NSString *name in names) {
+        NSString *full = [@"com.15set.autovpncontrol." stringByAppendingString:name];
+        CFNotificationCenterAddObserver(center, NULL, AVNotify, (__bridge CFStringRef)full, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+    sLastEnabled = AVEnabled();
+    sLastSelected = [AVSelectedVPN() copy];
+    id remembered = AVPref(@"lastForegroundApp", @"");
+    sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
-    AVLog([NSString stringWithFormat:@"loaded springboard build=%@ enabled=%@", kAVBuild, AVEnabled() ? @"1" : @"0"]);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    AVLog([NSString stringWithFormat:@"loaded springboard build=%@ enabled=%d selected=%@", kAVBuild, sLastEnabled ? 1 : 0, sLastSelected]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            AVEnsureConnection();
+            AVUpdateStatusPref();
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            AVRefreshDerivedListsIfNeeded(YES);
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         @autoreleasepool {
             AVRefreshAppList();
         }
     });
     if (AVEnabled() && AVFlag(@"turnOnAfterRespring")) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            AVLog(@"auto respring connect");
-            AVConnect();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                AVLog(@"auto respring connect");
+                AVConnect(@"respring");
+            }
         });
     }
 }
