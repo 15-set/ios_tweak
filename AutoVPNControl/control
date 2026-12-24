@@ -1,9 +1,9 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.15+manualfollow1
+Version: 0.4.17+safe1
 Architecture: iphoneos-arm64e
 Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
- 0.4.15+manualfollow1: 跟随在系统设置里手动连接过的 VPN（含 VPN.isEnabled=0 的配置），断开后仍保留为最近连接，不被 enabled fallback 抹回 LightXtreme VPN/eVPN；插件内手动选择同步生效。
+ 0.4.17+safe1: 回退到真机验证稳定的 0.4.15+manualfollow1 实现，移除 0.4.16 在 SpringBoard 启动期过早调用 NEVPNManager 偏好加载导致安全模式的代码；保持跟随系统手动连接与手动选择同步。
 Maintainer: 15-set
 Author: Independent project
 Section: Tweaks
