@@ -6,7 +6,7 @@
     <key>CFBundleExecutable</key><string>AutoVPNControlPrefs</string>
     <key>CFBundleIdentifier</key><string>com.15set.autovpncontrolprefs</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.4</string>
+    <key>CFBundleShortVersionString</key><string>0.4.5</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>NSPrincipalClass</key><string>AVCListController</string>
     <key>CFBundleIcons</key>

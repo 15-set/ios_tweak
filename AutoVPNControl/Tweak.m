@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.4";
+static NSString * const kAVBuild = @"0.4.5";
 
 /* NEVPNStatus */
 enum {
@@ -144,7 +144,7 @@ static NSString *AVStatusLabel(long status) {
         case kAVStatusConnected: return @"已连接";
         case kAVStatusReasserting: return @"重连中";
         case kAVStatusDisconnecting: return @"正在断开";
-        default: return @"未知";
+        default: return @"未配置/无效";
     }
 }
 
@@ -199,7 +199,11 @@ static void AVHandleStatusChange(long status) {
 
 static id AVEnsureConnection(void) {
     NSString *name = AVSelectedVPN();
-    if (sConnection && sConnectionName && [sConnectionName isEqualToString:name]) return sConnection;
+    if (sConnection && sConnectionName && [sConnectionName isEqualToString:name]) {
+        long cachedStatus = AVConnectionStatus(sConnection);
+        if (cachedStatus != kAVStatusInvalid) return sConnection;
+        AVLog([NSString stringWithFormat:@"connection invalid; recreating name=%@", name]);
+    }
     if (sStatusObserver) {
         [[NSNotificationCenter defaultCenter] removeObserver:sStatusObserver];
         sStatusObserver = nil;
@@ -678,10 +682,21 @@ static void AVTick(void) {
 
     NSString *selected = AVSelectedVPN();
     if (![selected isEqualToString:sLastSelected ?: @""]) {
+        NSString *oldName = [sLastSelected copy];
+        id oldConnection = sConnection;
+        long oldStatus = AVConnectionStatus(oldConnection);
+        if (oldConnection && sConnectedByUs && AVStatusActive(oldStatus)) {
+            SEL stopSel = sel_registerName("stopVPNTunnel");
+            if ([oldConnection respondsToSelector:stopSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(oldConnection, stopSel);
+                AVLog([NSString stringWithFormat:@"selected-vpn switch stopped old-owned name=%@", oldName ?: @""]);
+            }
+        }
+        sConnectedByUs = NO;
         sLastSelected = [selected copy];
         sLastSignature = nil;
         sLastConnectTry = 0;
-        AVLog([NSString stringWithFormat:@"selected-vpn changed name=%@", selected]);
+        AVLog([NSString stringWithFormat:@"selected-vpn changed old=%@ new=%@", oldName ?: @"", selected]);
         AVEnsureConnection();
         AVUpdateStatusPref();
     }

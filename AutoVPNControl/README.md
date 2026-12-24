@@ -2,6 +2,10 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.5 changes
+
+- Fixed switching selected VPNs: stop the previously tweak-owned active tunnel, recreate Invalid connection objects, and retry the new selected profile.
+
 ## What 0.4.4 changes
 
 - “注销后恢复已连接的 VPN” only reconnects when the VPN was connected/connecting before SpringBoard respring. The last known connection state is persisted (`lastVPNWasConnected`) on every status transition and read at startup; if the VPN was not connected before respring it stays off.
