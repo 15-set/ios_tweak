@@ -379,10 +379,10 @@ static NSString *AVCachedSSID(void) {
 
 static BOOL AVWiFiDisabled(void) {
     id configured = AVPref(@"disabledWiFiNetworks", @"");
-    if (![configured isKindOfClass:[NSString class]] || !configured.length) return NO;
+    if (![configured isKindOfClass:[NSString class]] || ![(NSString *)configured length]) return NO;
     NSString *ssid = AVCachedSSID();
     if (!ssid.length) return NO;
-    return AVListContains(configured, ssid);
+    return AVListContains((NSString *)configured, ssid);
 }
 
 static NSString *AVOtherActiveVPNName(void) {
@@ -568,7 +568,7 @@ static void AVRefreshVPNList(void) {
         NSMutableArray *names = [NSMutableArray array];
         for (id config in configs) {
             id name = AVSend(config, @"name");
-            if (![name isKindOfClass:[NSString class]] || !name.length) continue;
+            if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
             if (![names containsObject:name]) [names addObject:name];
         }
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
