@@ -818,9 +818,25 @@ static void AVRespring(void) {
     kill(getpid(), SIGKILL);
 }
 
+static BOOL AVSystemVPNActive(void) {
+    Class cls = objc_getClass("SBTelephonyManager");
+    id manager = cls ? AVSend(cls, @"sharedTelephonyManager") : nil;
+    return AVBoolSend(manager, @"isUsingVPNConnection");
+}
+
+static void AVSystemVPNChanged(void) {
+    BOOL active = AVSystemVPNActive();
+    AVLog([NSString stringWithFormat:@"system-vpn changed active=%d selected=%@ recent=%@", active ? 1 : 0, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)"]);
+    if (active) AVUpdateStatusPref();
+}
+
 static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     (void)center; (void)observer; (void)object; (void)userInfo;
     NSString *notification = (__bridge NSString *)name;
+    if ([notification isEqualToString:@"SBVPNConnectionChangedNotification"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ AVSystemVPNChanged(); });
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([notification isEqualToString:@"com.15set.autovpncontrol.connect"]) AVConnect(@"manual", NO);
         else if ([notification isEqualToString:@"com.15set.autovpncontrol.disconnect"]) AVDisconnect(@"manual", YES);
@@ -836,7 +852,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     NSString *bundle = [NSBundle mainBundle].bundleIdentifier;
     if (![bundle isEqualToString:@"com.apple.springboard"]) return;
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
-    NSArray *names = @[@"connect", @"disconnect", @"scan", @"respring", @"refreshapps", @"refreshvpns", @"dumplog"];
+    NSArray *names = @[@"connect", @"disconnect", @"scan", @"respring", @"refreshapps", @"refreshvpns", @"dumplog", @"SBVPNConnectionChangedNotification"];
     for (NSString *name in names) {
         NSString *full = [@"com.15set.autovpncontrol." stringByAppendingString:name];
         CFNotificationCenterAddObserver(center, NULL, AVNotify, (__bridge CFStringRef)full, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
