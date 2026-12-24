@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.13+srcfix2";
+static NSString * const kAVBuild = @"0.4.14+connfix1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -47,7 +47,11 @@ static NSMutableDictionary *sConnectionCache = nil;
 static NSArray *sVPNNames = nil;
 static NSArray *sEnabledVPNNames = nil;
 static NSMutableDictionary *sFailedVPNs = nil;
+static NSMutableDictionary *sConfigIDsByName = nil;
+static NSMutableDictionary *sSessionRequestedAt = nil;
+static NSMutableDictionary *sAltSessionTried = nil;
 static BOOL sInFailoverRetry = NO;
+static BOOL sLoadedManagersLogged = NO;
 static NSTimeInterval sVPNNamesAt = 0;
 static NSTimeInterval sAppsAt = 0;
 static NSTimeInterval sLastConnectTry = 0;
@@ -269,14 +273,118 @@ static NSString *AVStatusLabel(long status) {
     }
 }
 
+/* connfix1: iOS 15.3.1 私有头文件实证
+ * NEVPNConnection: initHeadlessWithName: 只设置 configurationName，_session 未建立时
+ * status 恒为 Invalid(0)，直接 startVPNTunnelAndReturnError: 必报 NEVPNErrorConfigurationInvalid(1)。
+ * 必须先通过 createSessionWithConfigurationIdentifier:forceInfoFetch:completionHandler:
+ * 或 updateSessionInfoForce:withCompletionHandler: 建立到 nehd 的会话，status 才会变成 Disconnected(1)，
+ * 之后 startVPNTunnelAndReturnError: 才能从冷启动拉起隧道。 */
+
+static long AVLongProp(id obj, NSString *selName) {
+    SEL sel = sel_registerName(selName.UTF8String);
+    if (!obj || ![obj respondsToSelector:sel]) return -1;
+    return ((long long (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static BOOL AVBoolProp(id obj, NSString *selName) {
+    SEL sel = sel_registerName(selName.UTF8String);
+    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static void AVLogConnDiag(NSString *name, id connection, long errCode) {
+    id manager = AVSend(connection, @"manager");
+    AVLog([NSString stringWithFormat:@"vpn conn diag name=%@ err=%ld status=%ld initialized=%d installed=%d sessionType=%ld hasManager=%d",
+           name, errCode, AVConnectionStatus(connection),
+           AVBoolProp(connection, @"initialized") ? 1 : 0,
+           AVBoolProp(connection, @"installed") ? 1 : 0,
+           AVLongProp(connection, @"sessionType"),
+           manager ? 1 : 0]);
+}
+
+static void AVLogLoadedManagers(void) {
+    if (sLoadedManagersLogged) return;
+    sLoadedManagersLogged = YES;
+    Class managerClass = objc_getClass("NEVPNManager");
+    SEL sel = sel_registerName("loadedManagers");
+    if (!managerClass || ![managerClass respondsToSelector:sel]) {
+        AVLog(@"loaded-managers unavailable");
+        return;
+    }
+    id list = ((id (*)(id, SEL))objc_msgSend)(managerClass, sel);
+    if (![list isKindOfClass:[NSArray class]]) {
+        AVLog(@"loaded-managers count=0 (non-array)");
+        return;
+    }
+    NSMutableArray *items = [NSMutableArray array];
+    for (id mgr in (NSArray *)list) {
+        id cfg = AVSend(mgr, @"configuration");
+        NSString *cname = AVSend(cfg, @"name");
+        long status = AVConnectionStatus(AVSend(mgr, @"connection"));
+        [items addObject:[NSString stringWithFormat:@"%@:%ld",
+                          [cname isKindOfClass:[NSString class]] ? cname : @"(unnamed)", status]];
+    }
+    AVLog([NSString stringWithFormat:@"loaded-managers count=%lu detail=%@",
+           (unsigned long)[(NSArray *)list count], [items componentsJoinedByString:@", "]]);
+}
+
+/* 返回实际调用的方法名，便于日志定位；NO 表示没有可用会话初始化方法。 */
+static NSString *AVInitHeadlessSession(id connection, NSString *name, BOOL alternate) {
+    if (!connection || !name.length) return nil;
+    if (!sAltSessionTried) sAltSessionTried = [NSMutableDictionary dictionary];
+    if (alternate) {
+        if (sAltSessionTried[name]) return nil;
+        if (sAltSessionTried.count > 32) [sAltSessionTried removeAllObjects];
+        sAltSessionTried[name] = @YES;
+    }
+
+    __weak id weakConn = connection;
+    void (^sessionCB)(void) = ^{
+        id c = weakConn;
+        if (!c) return;
+        AVLog([NSString stringWithFormat:@"vpn session cb name=%@ state=%ld", name, AVConnectionStatus(c)]);
+    };
+
+    id ident = sConfigIDsByName[name];
+    SEL createSel = sel_registerName("createSessionWithConfigurationIdentifier:forceInfoFetch:completionHandler:");
+    SEL updateSel = sel_registerName("updateSessionInfoForce:withCompletionHandler:");
+    SEL reloadSel = sel_registerName("reload");
+    NSString *method = nil;
+
+    BOOL useCreate = ident && [connection respondsToSelector:createSel];
+    if (alternate) useCreate = !useCreate && ident && [connection respondsToSelector:createSel];
+
+    if (!alternate && useCreate) {
+        ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(connection, createSel, ident, YES, sessionCB);
+        method = @"createSessionWithConfigurationIdentifier";
+    } else if ((!alternate || !useCreate) && [connection respondsToSelector:updateSel]) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(connection, updateSel, YES, sessionCB);
+        method = @"updateSessionInfoForce";
+    } else if (!alternate && [connection respondsToSelector:reloadSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(connection, reloadSel);
+        method = @"reload";
+    }
+    if (method.length) {
+        if (!sSessionRequestedAt) sSessionRequestedAt = [NSMutableDictionary dictionary];
+        sSessionRequestedAt[name] = @([NSDate date].timeIntervalSince1970);
+        AVLog([NSString stringWithFormat:@"vpn session init %@ name=%@ ident=%d state=%ld",
+               method, name, ident ? 1 : 0, AVConnectionStatus(connection)]);
+    }
+    return method;
+}
+
 static id AVCreateConnection(NSString *name) {
     Class connectionClass = objc_getClass("NEVPNConnection");
     if (!connectionClass) return nil;
+    id headless = nil;
     SEL headlessSel = sel_registerName("initHeadlessWithName:");
     if ([connectionClass instancesRespondToSelector:headlessSel]) {
         id allocated = ((id (*)(id, SEL))objc_msgSend)(connectionClass, sel_registerName("alloc"));
-        id connection = ((id (*)(id, SEL, id))objc_msgSend)(allocated, headlessSel, name);
-        if (connection) return connection;
+        headless = ((id (*)(id, SEL, id))objc_msgSend)(allocated, headlessSel, name);
+        if (headless && AVConnectionStatus(headless) == kAVStatusInvalid) {
+            AVInitHeadlessSession(headless, name, NO);
+        }
+        if (headless) return headless;
     }
     SEL makeSel = sel_registerName("createConnectionForEnabledEnterpriseConfigurationWithName:");
     if (![connectionClass respondsToSelector:makeSel]) return nil;
@@ -377,6 +485,10 @@ static id AVEnsureConnection(void) {
     if (sConnection && sConnectionName && [sConnectionName isEqualToString:name]) {
         long cachedStatus = AVConnectionStatus(sConnection);
         if (cachedStatus != kAVStatusInvalid) return sConnection;
+        NSNumber *requestedAt = sSessionRequestedAt[name];
+        if (requestedAt && ([NSDate date].timeIntervalSince1970 - requestedAt.doubleValue) < 8.0) {
+            return sConnection;
+        }
         AVLog([NSString stringWithFormat:@"connection invalid; recreating name=%@", name]);
     }
     if (sStatusObserver) {
@@ -450,17 +562,30 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
         AVWritePref(@"lastSuccessfulVPN", name);
     } else {
         AVMarkVPNFailed(name, (long)error.code);
+        AVLogConnDiag(name, connection, (long)error.code);
     }
     AVFinish();
     BOOL didFailover = NO;
+    BOOL didSessionRetry = NO;
     if (!ok) {
         AVRefreshVPNList();
-        if (!sInFailoverRetry) didFailover = AVApplyEnabledVPNFallback(@"connect failed failover");
+        if (!sInFailoverRetry && (long)error.code == 1 &&
+            AVInitHeadlessSession(connection, name, YES).length) {
+            didSessionRetry = YES;
+        } else if (!sInFailoverRetry) {
+            didFailover = AVApplyEnabledVPNFallback(@"connect failed failover");
+        }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AVObserveStatus();
     });
-    if (didFailover) {
+    if (didSessionRetry) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            sInFailoverRetry = YES;
+            AVConnect(reason, YES);
+            sInFailoverRetry = NO;
+        });
+    } else if (didFailover) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             sInFailoverRetry = YES;
             AVConnect(reason, YES);
@@ -777,6 +902,11 @@ static void AVRefreshVPNList(void) {
         for (id config in configs) {
             id name = AVSend(config, @"name");
             if (![name isKindOfClass:[NSString class]] || ![(NSString *)name length]) continue;
+            id ident = AVSend(config, @"identifier");
+            if (ident) {
+                if (!sConfigIDsByName) sConfigIDsByName = [NSMutableDictionary dictionary];
+                sConfigIDsByName[name] = ident;
+            }
             id vpn = AVSend(config, @"VPN");
             if (!vpn && [config respondsToSelector:sel_registerName("VPN")]) {
                 if ([config respondsToSelector:sel_registerName("vpn")]) vpn = AVSend(config, @"vpn");
@@ -805,6 +935,16 @@ static void AVRefreshVPNList(void) {
         AVWritePref(@"availableVPNs", names);
         AVLog([NSString stringWithFormat:@"vpn-list count=%lu enabled=%@",
                (unsigned long)names.count, [details componentsJoinedByString:@", "]]);
+        static BOOL sConfigIDsLogged = NO;
+        if (!sConfigIDsLogged) {
+            sConfigIDsLogged = YES;
+            NSMutableArray *idItems = [NSMutableArray array];
+            for (NSString *k in sConfigIDsByName) {
+                [idItems addObject:[NSString stringWithFormat:@"%@=%@", k, sConfigIDsByName[k]]];
+            }
+            AVLog([NSString stringWithFormat:@"vpn config ids=%@", [idItems componentsJoinedByString:@", "]]);
+            AVLogLoadedManagers();
+        }
         AVApplyEnabledVPNFallback(@"vpn-list enabled");
     });
 }
