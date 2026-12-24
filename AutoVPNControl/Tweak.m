@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.17+safe1";
+static NSString * const kAVBuild = @"0.4.18+connsafe2";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -287,8 +287,10 @@ static NSString *AVStatusLabel(long status) {
  * NEVPNConnection: initHeadlessWithName: 只设置 configurationName，_session 未建立时
  * status 恒为 Invalid(0)，直接 startVPNTunnelAndReturnError: 必报 NEVPNErrorConfigurationInvalid(1)。
  * 必须先通过 createSessionWithConfigurationIdentifier:forceInfoFetch:completionHandler:
- * 或 updateSessionInfoForce:withCompletionHandler: 建立到 nehd 的会话，status 才会变成 Disconnected(1)，
- * 之后 startVPNTunnelAndReturnError: 才能从冷启动拉起隧道。 */
+ * 建立到 nehd 的会话，status 才会变成 Disconnected(1)，之后 startVPNTunnelAndReturnError:
+ * 才能从冷启动拉起隧道。注意 iOS 15.3.1 启动早期 ne_session 未就绪时绝不能调用
+ * updateSessionInfoForce:withCompletionHandler:，会在 ne_session_get_info_with_parameters
+ * 解引用 NULL+0x28 导致 SpringBoard SIGSEGV（SpringBoard-2026-12-24-211443.ips 实证）。 */
 
 static long AVLongProp(id obj, NSString *selName) {
     SEL sel = sel_registerName(selName.UTF8String);
@@ -355,24 +357,16 @@ static NSString *AVInitHeadlessSession(id connection, NSString *name, BOOL alter
         AVLog([NSString stringWithFormat:@"vpn session cb name=%@ state=%ld", name, AVConnectionStatus(c)]);
     };
 
+    /* connsafe2: 仅当已从 NEConfigurationManager 拿到真实 identifier 时，
+       才走真机已验证安全的 createSessionWithConfigurationIdentifier:；
+       彻底移除 updateSessionInfoForce: / reload 回落，杜绝启动早期空 ne_session 崩溃。 */
     id ident = sConfigIDsByName[name];
     SEL createSel = sel_registerName("createSessionWithConfigurationIdentifier:forceInfoFetch:completionHandler:");
-    SEL updateSel = sel_registerName("updateSessionInfoForce:withCompletionHandler:");
-    SEL reloadSel = sel_registerName("reload");
     NSString *method = nil;
 
-    BOOL useCreate = ident && [connection respondsToSelector:createSel];
-    if (alternate) useCreate = !useCreate && ident && [connection respondsToSelector:createSel];
-
-    if (!alternate && useCreate) {
+    if (ident && [connection respondsToSelector:createSel]) {
         ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(connection, createSel, ident, YES, sessionCB);
         method = @"createSessionWithConfigurationIdentifier";
-    } else if ((!alternate || !useCreate) && [connection respondsToSelector:updateSel]) {
-        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(connection, updateSel, YES, sessionCB);
-        method = @"updateSessionInfoForce";
-    } else if (!alternate && [connection respondsToSelector:reloadSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(connection, reloadSel);
-        method = @"reload";
     }
     if (method.length) {
         if (!sSessionRequestedAt) sSessionRequestedAt = [NSMutableDictionary dictionary];
