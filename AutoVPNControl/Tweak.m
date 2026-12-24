@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.21+observeonly1";
+static NSString * const kAVBuild = @"0.4.22+king1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -65,11 +65,17 @@ static BOOL sStartupStateDecided = NO;
 static long sLastObservedStatus = -1;
 static NSTimeInterval sLastManagerScanAt = 0;
 static NSTimeInterval sLastManagerScanLogAt = 0;
+static NSTimeInterval sTickInterval = 2.0;
+static NSTimeInterval sLastSSIDRefreshAt = 0;
 
 static void AVLog(NSString *line) {
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"HH:mm:ss";
-    NSString *stamped = [NSString stringWithFormat:@"[%@] %@", [fmt stringFromDate:[NSDate date]], line];
+    /* 0.4.22: 复用时间戳格式化器，避免每条日志创建 NSDateFormatter（全在主队列调用）。 */
+    static NSDateFormatter *sLogFormatter = nil;
+    if (!sLogFormatter) {
+        sLogFormatter = [[NSDateFormatter alloc] init];
+        sLogFormatter.dateFormat = @"HH:mm:ss";
+    }
+    NSString *stamped = [NSString stringWithFormat:@"[%@] %@", [sLogFormatter stringFromDate:[NSDate date]], line];
     if (!sLogTail) sLogTail = [NSMutableArray array];
     [sLogTail addObject:stamped];
     while (sLogTail.count > 150) [sLogTail removeObjectAtIndex:0];
@@ -126,10 +132,9 @@ static NSString *AVSelectedVPN(void) {
     return recent.length ? recent : kAVDefaultVPN;
 }
 
-/* srcfix1: 只写 lastConnectedVPN，受 autoMatchRecentVPN 开关门控，且值变化才落盘。 */
+/* 0.4.22: 自动匹配已无开关且始终开启；只写 lastConnectedVPN，值变化才落盘。 */
 static void AVWriteRecentVPN(NSString *name, NSString *reason) {
     if (![name isKindOfClass:[NSString class]] || !name.length) return;
-    if (!AVFlagDefault(@"autoMatchRecentVPN", YES)) return;
     NSString *recent = AVRecentConnectedVPN();
     if ([name isEqualToString:recent ?: @""]) return;
     AVWritePref(@"lastConnectedVPN", name);
@@ -481,7 +486,9 @@ static void AVScanActiveVPNManagers(void) {
     /* 0.4.21: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
        只在状态边沿（用户刚在系统/VPN App 里连上或断开）时改写真相源，静态旧连接绝不反复
        覆盖最近的操作；设置页已无手动选择，只有观察用途。 */
-    if ((now - sLastManagerScanAt) < 2.5) return;
+    /* 0.4.22: 锁屏或总开关关闭时放慢全量 status 扫描；连接边沿仍由 NEVPNStatusDidChangeNotification 即时捕获。 */
+    NSTimeInterval minScanGap = (sLastEnabled && !sLocked) ? 2.5 : 6.0;
+    if ((now - sLastManagerScanAt) < minScanGap) return;
     sLastManagerScanAt = now;
     if (!sVPNNames.count) return;
     if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
@@ -1058,6 +1065,19 @@ static void AVWriteLogTailToPrefs(void) {
     AVLog([NSString stringWithFormat:@"log-tail dumped lines=%lu", (unsigned long)tail.count]);
 }
 
+/* 0.4.22 省电：自适应主轮询——启用且解锁 2s，锁屏 10s，总开关关闭 6s。
+   系统 VPN 状态变化走 NEVPNStatusDidChangeNotification 事件驱动，降频不丢边沿。 */
+static void AVApplyTickSchedule(void) {
+    if (!sTimerKeepAlive) return;
+    NSTimeInterval target = sLastEnabled ? (sLocked ? 10.0 : 2.0) : 6.0;
+    if (target == sTickInterval) return;
+    sTickInterval = target;
+    dispatch_source_set_timer(sTimerKeepAlive,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(target * NSEC_PER_SEC)),
+                              (uint64_t)(target * NSEC_PER_SEC),
+                              200ull * NSEC_PER_MSEC);
+}
+
 static void AVLockStateChanged(int token) {
     uint64_t state = 0;
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
@@ -1077,6 +1097,7 @@ static void AVLockStateChanged(int token) {
         AVLog(@"lock state=unlocked");
         sLastSignature = nil;
     }
+    AVApplyTickSchedule();
 }
 
 static BOOL AVHasConfiguredRules(void) {
@@ -1110,6 +1131,7 @@ static void AVTick(void) {
         sLastSignature = nil;
         sLastConnectTry = 0;
         AVLog(enabled ? @"rule-switch enabled=1" : @"rule-switch enabled=0");
+        AVApplyTickSchedule();
     }
 
     NSString *selected = AVSelectedVPN();
@@ -1135,9 +1157,10 @@ static void AVTick(void) {
 
     if (sLocked) return;
 
-    static int sTickCount = 0;
-    sTickCount++;
-    if ((sTickCount % 30) == 0) AVCachedSSID();
+    if ((now - sLastSSIDRefreshAt) >= 90.0) {
+        sLastSSIDRefreshAt = now;
+        AVCachedSSID();
+    }
 
     AVRefreshDerivedListsIfNeeded(NO);
     if (!enabled) return;
@@ -1164,7 +1187,8 @@ static void AVStartAutomaticRules(void) {
         });
         uint64_t initialState = 0;
         if (notify_get_state(sLockToken, &initialState) == NOTIFY_STATUS_OK) sLocked = (initialState != 0);
-        AVLog([NSString stringWithFormat:@"automatic rules started interval=2000ms build=%@", kAVBuild]);
+        AVApplyTickSchedule();
+        AVLog([NSString stringWithFormat:@"automatic rules started interval=%.0fms build=%@", sTickInterval * 1000.0, kAVBuild]);
     });
 }
 
