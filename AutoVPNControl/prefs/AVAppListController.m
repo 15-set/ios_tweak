@@ -16,6 +16,11 @@ static NSString * const kAVSelDomain = @"com.15set.autovpncontrol";
 
 @implementation AVAppListController
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"com.15set.autovpncontrol.ui.refresh" object:nil];
+}
+
 - (void)viewDidLoad {
     [self loadApps];
     [super viewDidLoad];
