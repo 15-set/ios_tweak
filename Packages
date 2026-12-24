@@ -397,6 +397,23 @@ Description: Pin screenshots on the screen.
 Name: Snapper 3
 Author: Jonathan Winger-lang
 
+Package: com.king.killyourapps
+Architecture: iphoneos-arm64e
+Version: 2.0.0~beta25
+Maintainer: King
+Installed-Size: 204
+Depends: firmware (>= 15.0), ellekit, preferenceloader
+Filename: debs/com.king.killyourapps_2.0.0_beta25_iphoneos-arm64e.deb
+Size: 49152
+MD5sum: 75bde324630d3afec77377239381238f
+SHA1: 1209e7989c4b9778693ea56255c06f05b760c5aa
+SHA256: 07634512361ba0f1f497522aaa0a65e360d4225e027dfba6fa58011de1f1b3ea
+SHA512: bbb2036cacb2ca416e2c1070e2b2674a3a4a31d6045ba0db7e53c2806b93658b2753d29fbf44d83fc29dc731b9e9d28248baa2b99db3684b42e59d2211f2e6a5
+Section: Tweaks
+Description: SpringBoard background timeout controller for RootHide Dopamine iOS 15.
+Name: KillYourApps
+Author: King
+
 Package: com.layii.ccrnd
 Architecture: iphoneos-arm64e
 Version: 0.1.0
