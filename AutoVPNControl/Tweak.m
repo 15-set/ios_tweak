@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.14+connfix1";
+static NSString * const kAVBuild = @"0.4.15+manualfollow1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -36,6 +36,7 @@ static BOOL sLocked = NO;
 static BOOL sConnectedByUs = NO;
 static BOOL sLastEnabled = NO;
 static NSString *sLastSelected = nil;
+static NSString *sLastManualSelected = nil;
 static NSString *sLastSignature = nil;
 static NSString *sActiveNeedApp = nil;
 static int sActiveGoneTicks = 0;
@@ -202,6 +203,12 @@ static NSString *AVPickUsableEnabledVPN(void) {
         if (!AVIsVPNCooling(name)) [usable addObject:name];
     }
     if (!usable.count) return nil;
+    /* manualfollow1: 用户在插件设置页手动选过的配置优先于作者默认首选。 */
+    NSString *manual = AVPref(@"selectedVPN", @"");
+    if ([manual isKindOfClass:[NSString class]] && [sVPNNames containsObject:manual] &&
+        [usable containsObject:manual]) {
+        return manual;
+    }
     NSString *lastSuccess = AVPref(@"lastSuccessfulVPN", @"");
     if ([lastSuccess isKindOfClass:[NSString class]] && [usable containsObject:lastSuccess]) {
         return lastSuccess;
@@ -214,14 +221,17 @@ static NSString *AVPickUsableEnabledVPN(void) {
     return usable.firstObject;
 }
 
-/* srcfix1+srcfix2: NEVPNConnection initHeadlessWithName: 在 SpringBoard 恒返回 Invalid(0)，
+/* srcfix1+srcfix2+manualfollow1: NEVPNConnection initHeadlessWithName: 在 SpringBoard 恒返回 Invalid(0)，
    改由 NEConfiguration 的 VPN.isEnabled 作为可用集；命中失败冷却时自动切换候选。
+   manualfollow1: 只要 lastConnectedVPN 有效且不在冷却期，绝不覆盖——用户在系统设置里
+   手动连过又断开的 VPN（如 VPN Rocket，其 isEnabled=0）必须保留为「最近连接」，
+   否则每 8 秒的 fallback 会把它抹回 LightXtreme VPN / eVPN。
    返回 YES 表示 lastConnectedVPN 发生了变化。 */
 static BOOL AVApplyEnabledVPNFallback(NSString *reason) {
     NSArray *enabled = sEnabledVPNNames;
     if (!enabled.count) return NO;
     NSString *recent = AVRecentConnectedVPN();
-    if (recent.length && [enabled containsObject:recent] && !AVIsVPNCooling(recent)) return NO;
+    if (recent.length && !AVIsVPNCooling(recent)) return NO;
     NSString *chosen = AVPickUsableEnabledVPN();
     if (!chosen.length) return NO;
     NSString *before = AVRecentConnectedVPN();
@@ -435,7 +445,8 @@ static void AVHandleStatusChange(long status) {
 
 static void AVScanActiveVPNManagers(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if ((now - sLastManagerScanAt) < 8.0) return;
+    /* manualfollow1: 8s 内「开一下又关」的系统手动连接会被漏掉，缩短到 2.5s 只做轻量 status 读取。 */
+    if ((now - sLastManagerScanAt) < 2.5) return;
     sLastManagerScanAt = now;
     if (!sVPNNames.count) return;
     if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
@@ -455,9 +466,12 @@ static void AVScanActiveVPNManagers(void) {
     }
     if ((now - sLastManagerScanLogAt) > 60.0 || best.length) {
         sLastManagerScanLogAt = now;
-        AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu detail=%@", (unsigned long)sVPNNames.count, [details componentsJoinedByString:@", "]]);
+        AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu selected=%@ recent=%@ detail=%@",
+               (unsigned long)sVPNNames.count, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)",
+               [details componentsJoinedByString:@", "]]);
     }
     if (best.length) {
+        if (sFailedVPNs) [sFailedVPNs removeObjectForKey:best];
         AVWriteRecentVPN(best, @"headless NEVPNConnection status");
     } else {
         AVApplyEnabledVPNFallback(@"enabled config fallback");
@@ -1015,6 +1029,17 @@ static void AVTick(void) {
 
     AVObserveStatus();
 
+    /* manualfollow1: 用户在设置页手动选定某个 VPN 时同步为最近连接，清除其冷却，
+       使手动选择在「自动匹配最近连接」开启时也不会被旧 recent 覆盖。 */
+    NSString *manualPref = AVPref(@"selectedVPN", nil);
+    if ([manualPref isKindOfClass:[NSString class]] && manualPref.length &&
+        ![manualPref isEqualToString:sLastManualSelected ?: @""]) {
+        sLastManualSelected = [manualPref copy];
+        if (sFailedVPNs) [sFailedVPNs removeObjectForKey:manualPref];
+        AVWritePref(@"lastConnectedVPN", manualPref);
+        AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (manual preference)", manualPref]);
+    }
+
     AVScanActiveVPNManagers();
 
     BOOL enabled = AVEnabled();
@@ -1127,6 +1152,8 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     }
     sLastEnabled = AVEnabled();
     sLastSelected = [AVSelectedVPN() copy];
+    id initialManual = AVPref(@"selectedVPN", @"");
+    sLastManualSelected = [initialManual isKindOfClass:[NSString class]] ? [initialManual copy] : @"";
     sWasConnectedBeforeRespring = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
