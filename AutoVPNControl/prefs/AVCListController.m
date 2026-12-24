@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 
 static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
+static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui.refresh";
 
 @interface AVCListController : PSListController
 - (void)showMessage:(NSString *)message;
@@ -32,13 +33,31 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     return specifiers;
 }
 
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    [self reloadSpecifiers];
-    for (NSString *identifier in @[@"statusRow", @"ssidRow"]) {
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    /* 0.4.22: 二级菜单返回时父控制器的 viewWillAppear 不触发，改由子控制器消失通知刷新状态行。 */
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(avRefreshVisibleRows)
+                                                 name:kAVUIRefreshNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)avRefreshVisibleRows {
+    if (!self.isViewLoaded || !self.view.window) return;
+    for (NSString *identifier in @[@"statusRow", @"ssidRow", @"autoMatchRow"]) {
         PSSpecifier *spec = [self specifierForID:identifier];
         if (spec) [self reloadSpecifier:spec animated:NO];
     }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadSpecifiers];
+    [self avRefreshVisibleRows];
 }
 
 - (PSSpecifier *)specifierForID:(NSString *)identifier {
@@ -219,7 +238,7 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
                       @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
                       @"protectManual", @"avoidOtherVPN",
-                      @"autoMatchRecentVPN", @"lastConnectedVPN"];
+                      @"lastConnectedVPN"];
     for (NSString *key in keys)
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
