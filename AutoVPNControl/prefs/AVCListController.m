@@ -18,8 +18,6 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)respringNow;
 - (void)refreshAppList;
 - (id)readStatus:(PSSpecifier *)specifier;
-- (id)readPreferenceObject:(NSString *)key;
-- (NSString *)effectiveVPNName;
 - (id)readSSID:(PSSpecifier *)specifier;
 @end
 
@@ -34,34 +32,9 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
     return specifiers;
 }
 
-- (NSString *)effectiveVPNName {
-    id autoValue = [self readPreferenceObject:@"autoMatchRecentVPN"];
-    BOOL autoMatch = autoValue ? [autoValue boolValue] : YES;
-    if (autoMatch) {
-        NSString *recent = [self stringPreference:@"lastConnectedVPN"];
-        if (recent.length) return recent;
-    }
-    NSString *selected = [self stringPreference:@"selectedVPN"];
-    return selected.length ? selected : @"LightXtreme VPN";
-}
-
-- (id)readPreferenceObject:(NSString *)key {
-    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kAVPrefDomain);
-    if (!value) return nil;
-    id result = [(__bridge id)value copy];
-    CFRelease(value);
-    return result;
-}
-
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
-    PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
-    if (vpnSpec) {
-        NSString *selected = [self effectiveVPNName];
-        [vpnSpec setProperty:[NSString stringWithFormat:@"选择 VPN（当前：%@）", selected] forKey:@"label"];
-        [self reloadSpecifier:vpnSpec animated:NO];
-    }
     for (NSString *identifier in @[@"statusRow", @"ssidRow"]) {
         PSSpecifier *spec = [self specifierForID:identifier];
         if (spec) [self reloadSpecifier:spec animated:NO];
@@ -73,6 +46,61 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
         if ([[spec propertyForKey:@"id"] isEqual:identifier]) return spec;
     }
     return nil;
+}
+
+/* 0.4.21: 「当前 VPN 状态」改成两行完整显示——上行为标题，下行为正在连接的 VPN，
+   允许自动换行，避免 PSTitleValueCell 右侧 detailTextLabel 单行截断。 */
+- (BOOL)avIsStatusRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    return [[spec propertyForKey:@"id"] isEqualToString:@"statusRow"];
+}
+
+- (NSAttributedString *)avStatusAttributedText {
+    NSString *title = @"当前 VPN 状态";
+    NSString *body = [self readStatus:nil];
+    NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@\n%@", title, body]];
+    [attributed addAttributes:@{NSFontAttributeName: [UIFont boldSystemFontOfSize:16],
+                                NSForegroundColorAttributeName: [UIColor labelColor]}
+                        range:NSMakeRange(0, title.length)];
+    [attributed addAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:14],
+                                NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}
+                        range:NSMakeRange(title.length + 1, body.length)];
+    return attributed;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    if (![self avIsStatusRowAtIndexPath:indexPath]) return cell;
+    cell.textLabel.attributedText = [self avStatusAttributedText];
+    cell.textLabel.numberOfLines = 0;
+    cell.textLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    cell.detailTextLabel.text = nil;
+    cell.detailTextLabel.hidden = YES;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (![self avIsStatusRowAtIndexPath:indexPath]) {
+        return [super tableView:tableView heightForRowAtIndexPath:indexPath];
+    }
+    CGFloat width = MAX(CGRectGetWidth(tableView.bounds) - 40.0, 120.0);
+    CGRect rect = [[self avStatusAttributedText] boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
+                                                             options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                                             context:nil];
+    return ceil(rect.size.height) + 22.0;
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (![self avIsStatusRowAtIndexPath:indexPath]) return;
+    cell.textLabel.attributedText = [self avStatusAttributedText];
+    cell.textLabel.numberOfLines = 0;
+    cell.textLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    cell.detailTextLabel.text = nil;
+    cell.detailTextLabel.hidden = YES;
+    cell.textLabel.frame = CGRectMake(16.0, 8.0, MAX(CGRectGetWidth(tableView.bounds) - 32.0, 120.0),
+                                      MAX(CGRectGetHeight(cell.contentView.bounds) - 16.0, 44.0));
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -115,7 +143,10 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
         CFRelease(value);
         if ([result isKindOfClass:[NSString class]]) text = result;
     }
-    return text.length ? text : @"尚未获取（等待 SpringBoard 上报）";
+    if (text.length) return text;
+    NSString *recent = [self stringPreference:@"lastConnectedVPN"];
+    if (recent.length) return [NSString stringWithFormat:@"状态未知（最近匹配：%@）", recent];
+    return @"尚未获取（等待 SpringBoard 上报）";
 }
 
 - (id)readSSID:(PSSpecifier *)specifier {
@@ -193,11 +224,6 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
     [self reloadSpecifiers];
-    PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
-    if (vpnSpec) {
-        [vpnSpec setProperty:[NSString stringWithFormat:@"选择 VPN（当前：%@）", [self effectiveVPNName]] forKey:@"label"];
-        [self reloadSpecifier:vpnSpec animated:NO];
-    }
     [self showMessage:@"已还原全部设置（运行日志、已安装 App 列表和 VPN 列表保留）。"];
 }
 
