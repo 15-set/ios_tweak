@@ -52,7 +52,6 @@ static dispatch_source_t sTimerKeepAlive = nil;
 static BOOL sWasConnectedBeforeRespring = NO;
 static BOOL sStartupStateDecided = NO;
 static long sLastObservedStatus = -1;
-static int sActiveScanTick = 0;
 
 static void AVLog(NSString *line) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
