@@ -2,6 +2,10 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.3 changes
+
+- Fixed app-list search rebuilding: switching to `replaceContiguousSpecifiers:withSpecifiers:` and loading the app list before the controller builds specifiers, so the first app (e.g. “360 智慧生活”) is no longer rendered as a section header.
+
 ## What 0.4.2 changes
 
 - Added a search bar above both app lists (需要 VPN / 不需要 VPN): filters by app display name or bundle ID as you type, shows a result count, and keeps the last query per list.

@@ -17,6 +17,7 @@ static NSString * const kAVSelDomain = @"com.15set.autovpncontrol";
 @implementation AVAppListController
 
 - (void)viewDidLoad {
+    [self loadApps];
     [super viewDidLoad];
     self.title = [self.prefKey isEqualToString:@"needVPNApps"] ? @"需要 VPN 的 App" : @"不需要 VPN 的 App";
 
@@ -34,8 +35,6 @@ static NSString * const kAVSelDomain = @"com.15set.autovpncontrol";
     self.searchBar = bar;
     table.tableHeaderView = bar;
 
-    [self loadApps];
-    if ([self valueForKey:@"_specifiers"]) [self rebuildSpecifiers];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -140,7 +139,12 @@ static NSString * const kAVSelDomain = @"com.15set.autovpncontrol";
 
 - (void)rebuildSpecifiers {
     NSArray *built = [self buildSpecifiers];
-    [self setValue:built forKey:@"_specifiers"];
+    NSArray *old = [[self valueForKey:@"_specifiers"] copy];
+    if (old.count) {
+        [self replaceContiguousSpecifiers:old withSpecifiers:built];
+    } else {
+        [self setValue:[built mutableCopy] forKey:@"_specifiers"];
+    }
     [self.table reloadData];
 }
 
