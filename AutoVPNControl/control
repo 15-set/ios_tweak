@@ -1,9 +1,9 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.18+connsafe2
+Version: 0.4.19+manager2
 Architecture: iphoneos-arm64e
 Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
- 0.4.18+connsafe2: 拆除 iOS 15.3.1 启动早期 updateSessionInfoForce: 空 ne_session 导致的 SpringBoard SIGSEGV 安全模式；仅在拿到真实 configuration identifier 后使用 createSessionWithConfigurationIdentifier: 建立会话。继承 0.4.17+safe1 全部稳定逻辑。
+ 0.4.19+manager2: 只读系统 +[NEVPNManager loadedManagers] 字典，优先复用与 iOS 设置页同源的 manager.connection 启动隧道；不在启动期加载偏好、不对系统连接调私有会话初始化，彻底规避安全模式；保留 0.4.18 全部稳定逻辑与手动选择优先。
 Maintainer: 15-set
 Author: Independent project
 Section: Tweaks
