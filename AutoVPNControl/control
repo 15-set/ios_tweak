@@ -1,9 +1,9 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.20+singletruth1
+Version: 0.4.21+observeonly1
 Architecture: iphoneos-arm64e
-Description: Independent experimental controller for explicitly selected configured VPNs. Manual control, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
- 0.4.20+singletruth1: 单一真相源 lastConnectedVPN，按时间序「最后操作胜出」：在系统/VPN App 手动连上或断开、或在插件设置页选择另一个 VPN，都会更新同一条记录，下次打开上网 App 自动连最后一次指定的 VPN。扫描改为状态边沿触发，静态旧连接不再覆盖手动选择；继承 0.4.19 全部稳定与安全逻辑。
+Description: Independent experimental controller that auto-matches the most recently used VPN. Two-line status row, read-only configured VPN list, foreground/app-switch/home/lock/swipe-away rules, background playback hold, manual-connection protection, Wi-Fi exceptions, log viewer; no license bypass.
+ 0.4.21+observeonly1: 移除设置页手动选择，只保留「自动匹配最近连接的 VPN」：系统/VPN App 连接或断开的边沿按时间序更新唯一真相源 lastConnectedVPN；设置页「当前 VPN 状态」改为两行完整显示（标题 + 正在连接的 VPN，可换行不截断），「选择 VPN」改为「本机已配置 VPN」只读观察列表，点击不产生选择或连接行为；继承 0.4.20 全部稳定与安全逻辑。
 Maintainer: 15-set
 Author: Independent project
 Section: Tweaks
