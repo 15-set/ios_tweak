@@ -126,8 +126,8 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 - (void)openVPNList {
     Class cls = NSClassFromString(@"AVVPNListController");
     if (cls) {
-        UIViewController *controller = [[cls alloc] initWithStyle:UITableViewStyleGrouped];
-        [self pushController:controller];
+        UITableViewController *controller = [(UITableViewController *)[cls alloc] initWithStyle:UITableViewStyleGrouped];
+        [self pushController:(id)controller];
     } else {
         [self showMessage:@"VPN 列表控制器未加载"];
     }
@@ -135,8 +135,12 @@ static NSString * const kAVPrefDomain = @"com.15set.autovpncontrol";
 
 - (void)openLog {
     Class cls = NSClassFromString(@"AVLogViewController");
-    if (cls) [self pushController:[[cls alloc] init]];
-    else [self showMessage:@"日志控制器未加载"];
+    if (cls) {
+        id controller = [[cls alloc] init];
+        [self pushController:controller];
+    } else {
+        [self showMessage:@"日志控制器未加载"];
+    }
 }
 
 - (void)refreshAppList {
