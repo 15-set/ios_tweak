@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.3";
+static NSString * const kAVBuild = @"0.4.4";
 
 /* NEVPNStatus */
 enum {
@@ -49,6 +49,8 @@ static NSTimeInterval sLastConnectTry = 0;
 static NSString *sLastSSID = nil;
 static NSTimeInterval sSSIDAt = 0;
 static dispatch_source_t sTimerKeepAlive = nil;
+static BOOL sWasConnectedBeforeRespring = NO;
+static BOOL sStartupStateDecided = NO;
 
 static void AVLog(NSString *line) {
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
@@ -174,9 +176,20 @@ static void AVUpdateStatusPref(void) {
     }
 }
 
+static void AVRecordConnectionState(long status) {
+    if (!sStartupStateDecided) return;
+    BOOL connected = AVStatusActive(status);
+    BOOL stored = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
+    if (connected != stored) {
+        AVWritePref(@"lastVPNWasConnected", @(connected));
+        AVLog([NSString stringWithFormat:@"record lastVPNWasConnected=%d", connected ? 1 : 0]);
+    }
+}
+
 static void AVHandleStatusChange(long status) {
     AVLog([NSString stringWithFormat:@"status-change state=%ld(%@) our=%d name=%@",
            status, AVStatusLabel(status), sConnectedByUs ? 1 : 0, AVSelectedVPN()]);
+    AVRecordConnectionState(status);
     if (status == kAVStatusDisconnected && sConnectedByUs) {
         AVLog(@"connection ended unexpectedly or failed; clearing ownership");
         sConnectedByUs = NO;
@@ -252,6 +265,7 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     if (ok) sConnectedByUs = YES;
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
+    AVRecordConnectionState(AVConnectionStatus(connection));
     AVFinish();
     if (!ok) AVRefreshVPNList();
     __weak id weakConn = connection;
@@ -299,6 +313,7 @@ static void AVDisconnect(NSString *reason, BOOL force) {
     ((void (*)(id, SEL))objc_msgSend)(connection, stopSel);
     sConnectedByUs = NO;
     AVLog([NSString stringWithFormat:@"disconnect name=%@ result=sent reason=%@", AVSelectedVPN(), reason]);
+    AVRecordConnectionState(AVConnectionStatus(connection));
     AVFinish();
     __weak id weakConn = connection;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -736,6 +751,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     }
     sLastEnabled = AVEnabled();
     sLastSelected = [AVSelectedVPN() copy];
+    sWasConnectedBeforeRespring = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
@@ -756,12 +772,25 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
             AVRefreshAppList();
         }
     });
-    if (AVEnabled() && AVFlag(@"turnOnAfterRespring")) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            @autoreleasepool {
-                AVLog(@"auto respring connect");
-                AVConnect(@"respring", YES);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            sStartupStateDecided = YES;
+            id connection = AVEnsureConnection();
+            long status = AVConnectionStatus(connection);
+            BOOL active = AVStatusActive(status);
+            if (active) {
+                AVRecordConnectionState(status);
+                AVLog([NSString stringWithFormat:@"respring-restore skipped already-active state=%@", AVStatusLabel(status)]);
+                return;
             }
-        });
-    }
+            if (!AVEnabled() || !AVFlag(@"turnOnAfterRespring") || !sWasConnectedBeforeRespring) {
+                AVRecordConnectionState(status);
+                AVLog([NSString stringWithFormat:@"respring-restore skipped enabled=%d switch=%d wasConnected=%d",
+                       AVEnabled() ? 1 : 0, AVFlag(@"turnOnAfterRespring") ? 1 : 0, sWasConnectedBeforeRespring ? 1 : 0]);
+                return;
+            }
+            AVLog(@"auto respring connect (vpn was connected before respring)");
+            AVConnect(@"respring", YES);
+        }
+    });
 }

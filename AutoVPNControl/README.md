@@ -2,6 +2,10 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.4 changes
+
+- “注销后恢复已连接的 VPN” only reconnects when the VPN was connected/connecting before SpringBoard respring. The last known connection state is persisted (`lastVPNWasConnected`) on every status transition and read at startup; if the VPN was not connected before respring it stays off.
+
 ## What 0.4.3 changes
 
 - Fixed app-list search rebuilding: switching to `replaceContiguousSpecifiers:withSpecifiers:` and loading the app list before the controller builds specifiers, so the first app (e.g. “360 智慧生活”) is no longer rendered as a section header.
