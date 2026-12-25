@@ -10,6 +10,9 @@
 #import <sys/types.h>
 #import <sys/sysctl.h>
 #import <notify.h>
+#import <time.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 
 static NSString *const PrefPath=@"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
 static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
@@ -38,6 +41,10 @@ static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergen
 static int emergencyMB=150;              // free+purgeable MB <= this -> emergency
 static BOOL emergencyAllApps=NO;         // emergency ignores whitelist (opt-in; default off)
 static int lockToken=0;                  // com.apple.springboard.lockstate
+static BOOL nightGuard=NO;               // night charging guard
+static int nightStart=23, nightEnd=7;    // hours (0-23), window may cross midnight
+static double nightTimeoutMin=1;         // timeout for all eligible apps at night
+static BOOL sNightActive=NO;             // computed each poll
 static NSMutableDictionary *bgSince;     // bid -> when first seen in background (boot seconds)
 static long long kyaPageSize=16384;
 
@@ -76,6 +83,7 @@ static KYAMemState ReadMemState(void) {
 // 真机日志显示 level% 滞后：free 只剩 44MB 时 level 仍报 38%；所以门控用 freeMB。
 // vm_pressure_level 在内存充足时也会长期停在 1(warning)，故只把 >=2 当压力。
 static BOOL MemPressure(const KYAMemState *m) {
+    if (sNightActive) return YES;   // 夜间充电保护：不看内存，到期就清
     if (!memoryGate) return YES;
     if (m->vmLevel>=2) return YES;
     if (m->freeMB<=memGateMB) return YES;
@@ -86,6 +94,40 @@ static BOOL IsLocked(void) {
     uint64_t state=0;
     if (notify_get_state(lockToken,&state)!=NOTIFY_STATUS_OK) return NO;
     return state!=0;
+}
+static BOOL WhiteMode(void) {
+    // 默认白名单（只清理勾选的 App，名单为空=什么都不清理）
+    id w=prefs[@"WhitelistMode"];
+    if (w==nil) return YES;
+    return [w respondsToSelector:@selector(boolValue)] ? [w boolValue] : YES;
+}
+static BOOL IsCharging(void) {
+    BOOL charging=NO;
+    CFTypeRef info=IOPSCopyPowerSourcesInfo();
+    if (!info) return NO;
+    CFArrayRef list=IOPSCopyPowerSourcesList(info);
+    if (list) {
+        CFIndex n=CFArrayGetCount(list);
+        for (CFIndex i=0;i<n && !charging;i++) {
+            CFTypeRef ps=CFArrayGetValueAtIndex(list,i);
+            CFDictionaryRef desc=IOPSGetPowerSourceDescription(info,ps);
+            if (!desc) continue;
+            CFStringRef st=(CFStringRef)CFDictionaryGetValue(desc,kIOPSPowerSourceStateKey);
+            if (st && CFEqual(st,kIOPSACPowerValue)) charging=YES;
+        }
+        CFRelease(list);
+    }
+    CFRelease(info);
+    return charging;
+}
+static BOOL InNightWindow(void) {
+    if (nightStart==nightEnd) return NO;
+    time_t now=time(NULL);
+    struct tm tmv;
+    if (!localtime_r(&now,&tmv)) return NO;
+    int h=tmv.tm_hour;
+    if (nightStart<nightEnd) return h>=nightStart && h<nightEnd;
+    return h>=nightStart || h<nightEnd;
 }
 static void BumpRecent(NSString *front) {
     if (![front isKindOfClass:NSString.class] || !front.length || [front isEqualToString:kFrontHome]) return;
@@ -202,7 +244,7 @@ static BOOL Protected(NSString *bid) {
 }
 static BOOL Allowed(NSString *bid) {
     if (!enabled || Protected(bid)) return NO;
-    BOOL white=[prefs[@"WhitelistMode"] respondsToSelector:@selector(boolValue)] && [prefs[@"WhitelistMode"] boolValue];
+    BOOL white=WhiteMode();
     NSString *listKey=white?@"WhitelistApps":@"BlacklistApps";
     id list=prefs[listKey]; BOOL selected=[list isKindOfClass:NSArray.class] && [list containsObject:bid];
     return white?selected:!selected;
@@ -215,11 +257,12 @@ static BOOL EmergencyAllowed(NSString *bid) {
     // 黑名单里的 App 视为“永远不清理”的全局保护名单：任何模式、紧急清理都不动它
     id bl=prefs[@"BlacklistApps"];
     if ([bl isKindOfClass:NSArray.class] && [bl containsObject:bid]) return NO;
-    BOOL white=[prefs[@"WhitelistMode"] respondsToSelector:@selector(boolValue)] && [prefs[@"WhitelistMode"] boolValue];
+    BOOL white=WhiteMode();
     if (white && emergencyAllApps) return YES;
     return Allowed(bid);
 }
 static double KYADuration(NSString *bid) {
+    if (sNightActive) return nightTimeoutMin*60;   // 夜间充电保护：所有 App 用夜间超时
     id map=prefs[@"Timeouts"], v=[map isKindOfClass:NSDictionary.class]?map[bid]:nil;
     double n=[v respondsToSelector:@selector(doubleValue)]?[v doubleValue]:5;
     if (!isfinite(n) || n<1) n=1;
@@ -259,6 +302,20 @@ static void ReadPrefs(void) {
     if (emergencyMB>1500) emergencyMB=1500;
     v=prefs[@"EmergencyAllApps"];
     emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+    v=prefs[@"NightChargeGuard"];
+    nightGuard=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+    v=prefs[@"NightStartHour"];
+    nightStart=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 23;
+    if (nightStart<0) nightStart=0;
+    if (nightStart>23) nightStart=23;
+    v=prefs[@"NightEndHour"];
+    nightEnd=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 7;
+    if (nightEnd<0) nightEnd=0;
+    if (nightEnd>23) nightEnd=23;
+    v=prefs[@"NightTimeoutMin"];
+    nightTimeoutMin=[v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 1;
+    if (!isfinite(nightTimeoutMin) || nightTimeoutMin<1) nightTimeoutMin=1;
+    if (nightTimeoutMin>120) nightTimeoutMin=120;
 
     memkeeperSet=nil; memkeeperEnabled=NO; memkeeperAllApps=NO;
     if (respectMemKeeper) {
@@ -276,15 +333,15 @@ static void ReadPrefs(void) {
 static void LogPrefsDiag(void) {
     @try {
         BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:PrefPath];
-        id wl=prefs[@"WhitelistMode"];
         id bl=prefs[@"BlacklistApps"], wh=prefs[@"WhitelistApps"], to=prefs[@"Timeouts"];
         NSUInteger blc=[bl isKindOfClass:NSArray.class]?[bl count]:0;
         NSUInteger whc=[wh isKindOfClass:NSArray.class]?[wh count]:0;
         NSUInteger toc=[to isKindOfClass:NSDictionary.class]?[to count]:0;
         KYALog(@"[KYATimeout] prefs file=%d enabled=%d mode=%@ black=%lu white=%lu timeouts=%lu",
-               (int)exists, (int)enabled,
-               ([wl respondsToSelector:@selector(boolValue)] && [wl boolValue])?@"white":@"black",
+               (int)exists, (int)enabled, WhiteMode()?@"white":@"black",
                (unsigned long)blc,(unsigned long)whc,(unsigned long)toc);
+        KYALog(@"[KYATimeout] nightGuard=%d window=%02d-%02d timeout=%.0fmin emergencyAllApps=%d",
+               (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)emergencyAllApps);
         KYALog(@"[KYATimeout] memkeeper respect=%d enabled=%d allApps=%d apps=%lu",
                (int)respectMemKeeper,(int)memkeeperEnabled,(int)memkeeperAllApps,
                (unsigned long)(memkeeperSet?memkeeperSet.count:0));
@@ -437,13 +494,13 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         // 最近使用的 N 个 App：不清理，且重新计时（再次冷却后仍受内存门控）
         if (keepSet && [keepSet containsObject:bid]) {
             [activeSince removeObjectForKey:bid];
-            [bgSince removeObjectForKey:bid];
+            if (!emerCand) [bgSince removeObjectForKey:bid];
             continue;
         }
         // 正在后台播放音频的 App：不清理
         if (nowPlaying && [nowPlaying isEqualToString:bid]) {
             [activeSince removeObjectForKey:bid];
-            [bgSince removeObjectForKey:bid];
+            if (!emerCand) [bgSince removeObjectForKey:bid];
             continue;
         }
 
@@ -502,11 +559,11 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     }
 
     if (diag) {
-        KYALog(@"[KYATimeout] poll n=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d gateMB=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@",
+        KYALog(@"[KYATimeout] poll n=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d gateMB=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@ night=%d emeAll=%d",
                (unsigned long)apps.count,(unsigned long)allowedCount,
                (unsigned long)runningCount,(unsigned long)bgCount,front,
                mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGateMB,keepRecent,nowPlaying?:@"-",
-               (int)emergency,emergencyBid?:@"-");
+               (int)emergency,emergencyBid?:@"-",(int)sNightActive,(int)emergencyAllApps);
     }
 }
 
@@ -515,10 +572,19 @@ static void Poll(void) {
         if (!enabled) { [deadlines removeAllObjects]; return; }
         pollTick++;
         BOOL locked=IsLocked();
-        // 有压力 5 秒；锁屏 60 秒；空闲 30 秒。
+        // 夜间充电保护：在时间窗口内且正在充电 -> 不看内存门控，按夜间超时清理
+        BOOL prevNight=sNightActive;
+        sNightActive=nightGuard && InNightWindow() && IsCharging();
+        if (sNightActive!=prevNight) {
+            [activeSince removeAllObjects];
+            [deferLog removeAllObjects];
+            KYALog(@"[KYATimeout] night-charge guard %@ (window=%02d-%02d timeout=%.0fmin locked=%d)",
+                   sNightActive?@"ON":@"OFF", nightStart, nightEnd, nightTimeoutMin, (int)locked);
+        }
+        // 夜间保护 15 秒；有压力 5 秒；锁屏 60 秒；空闲 30 秒。
         KYAMemState state=ReadMemState();
         BOOL pressured=MemPressure(&state);
-        int interval=locked?60:(pressured?5:30);
+        int interval=sNightActive?15:(locked?60:(pressured?5:30));
         if (pollTimer) {
             uint64_t ns=(uint64_t)interval*NSEC_PER_SEC;
             dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW,(int64_t)ns), ns, (uint64_t)NSEC_PER_SEC);
@@ -528,7 +594,7 @@ static void Poll(void) {
         else if (++diagTick>=10) { diagTick=0; diag=YES; }
 
         CheckTerminations();
-        if (locked) return;   // 锁屏时跳过 App 枚举，减少唤醒与 SpringBoard 工作量
+        if (locked && !sNightActive) return;   // 锁屏且非夜间保护时跳过枚举，省电
 
         // 只枚举正在运行的进程（通常个位数），避免每轮扫描 263 个已安装 App。
         NSArray *processes=FBProcesses();
@@ -545,6 +611,7 @@ static void Poll(void) {
             return;
         }
         NSString *front=FrontState();
+        if (!front && locked) front=kFrontHome;   // 锁屏且识别不到前台时，按回到桌面处理
         BumpRecent(front);
         AppsPoll(deadlines,apps,processes,front,diag);
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] poll exception"); } }

@@ -8,7 +8,7 @@ TWEAK_NAME = KillYourApps
 KillYourApps_FILES = Tweak.xm
 KillYourApps_CFLAGS = -fobjc-arc -Wall -Wextra -I$(THEOS)/vendor/include
 KillYourApps_LDFLAGS = -Wl,-fixup_chains
-KillYourApps_FRAMEWORKS = Foundation
+KillYourApps_FRAMEWORKS = Foundation IOKit
 
 BUNDLE_NAME = KingKillYourAppsPref
 KingKillYourAppsPref_FILES = Preferences/KYAListController.m

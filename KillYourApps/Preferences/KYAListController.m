@@ -161,11 +161,11 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式与应用规则"];
-    [g2 setProperty:@"黑名单（关闭，默认）：勾选 = 全局保护名单，任何模式都不会清理它；其余 App 到期后清理。\n"
-                    @"白名单（打开）：只清理勾选的 App，未勾选的不清理；黑名单里的 App 仍永不清理。\n"
+    [g2 setProperty:@"白名单（打开，默认）：只清理勾选的 App，未勾选的不清理；名单为空 = 什么都不清理。\n"
+                    @"黑名单（关闭）：勾选 = 全局保护名单，任何模式都不会清理它；其余 App 到期后清理。\n"
                     @"每个 App 的后台超时默认 5 分钟，可自行设置 1～10080 分钟。" forKey:@"footerText"];
     [a addObject:g2];
-    [a addObject:sw(@"白名单模式（关闭=黑名单）", @"WhitelistMode", @NO)];
+    [a addObject:sw(@"白名单模式（关闭=黑名单）", @"WhitelistMode", @YES)];
     PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则（App 与超时）"
                                                        target:self
                                                           set:nil
@@ -183,7 +183,7 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"250")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
-    [a addObject:sw(@"尊重 MemKeeper 保活名单", @"RespectMemKeeper", @YES)];
+    [a addObject:sw(@"尊重保后台名单", @"RespectMemKeeper", @YES)];
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
     [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
@@ -194,12 +194,22 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"150")];
     [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @NO)];
 
+    PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
+    [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
+                    @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。" forKey:@"footerText"];
+    [a addObject:gNight];
+    [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
+    [a addObject:ed(@"开始时间（0–23 点）", @"NightStartHour", @"23")];
+    [a addObject:ed(@"结束时间（0–23 点）", @"NightEndHour", @"7")];
+    [a addObject:ed(@"夜间后台超时（分钟）", @"NightTimeoutMin", @"1")];
+
     PSSpecifier *g5 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g5 setProperty:@"1. 打开总开关，按需选择白名单或黑名单。\n"
                     @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
                     @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
                     @"4. 白名单为空且“紧急时忽略白名单”关闭时，什么都不清理；打开后者极端压力仍会清未保护 App。\n"
-                    @"5. 最近使用、播放音频、黑名单与 MemKeeper 保护的 App 会豁免；系统关键进程不会被清理。" forKey:@"footerText"];
+                    @"5. 最近使用、播放音频、黑名单与“保后台名单”（MemKeeper 里勾选的 App）会豁免；系统关键进程不会被清理。\n"
+                    @"6. 默认是白名单模式：不勾任何 App 就不会清理定时后台；紧急兜底也遵守名单（“紧急时忽略白名单”默认关）。" forKey:@"footerText"];
     [a addObject:g5];
 
     _specifiers = [a copy];
@@ -213,7 +223,7 @@ static NSArray *KYAInstalledApps(void) {
         return p[@"Enabled"] ? @([p[@"Enabled"] boolValue]) : @YES;
     }
     if ([key isEqualToString:@"WhitelistMode"]) {
-        return @([p[@"WhitelistMode"] boolValue]);
+        return p[@"WhitelistMode"] ? @([p[@"WhitelistMode"] boolValue]) : @YES;
     }
     return p[key] ?: [s propertyForKey:@"default"];
 }
@@ -272,7 +282,7 @@ static NSArray *KYAInstalledApps(void) {
     if (!self.kyaApps) self.kyaApps = KYAInstalledApps();
 
     NSDictionary *prefs = KYAReadPrefs();
-    BOOL whiteMode = [prefs[@"WhitelistMode"] boolValue];
+    BOOL whiteMode = prefs[@"WhitelistMode"] ? [prefs[@"WhitelistMode"] boolValue] : YES;
     NSArray *list = [self kyaFilteredApps];
 
     NSMutableArray *a = [NSMutableArray array];
@@ -354,7 +364,7 @@ static NSArray *KYAInstalledApps(void) {
     NSDictionary *p = KYAReadPrefs();
     NSString *key = [s propertyForKey:@"key"];
     if ([key hasPrefix:@"selected."]) {
-        NSString *listKey = [p[@"WhitelistMode"] boolValue] ? @"WhitelistApps" : @"BlacklistApps";
+        NSString *listKey = (p[@"WhitelistMode"] ? [p[@"WhitelistMode"] boolValue] : YES) ? @"WhitelistApps" : @"BlacklistApps";
         NSArray *arr = [p[listKey] isKindOfClass:NSArray.class] ? p[listKey] : @[];
         return @([arr containsObject:[key substringFromIndex:9]]);
     }
@@ -370,7 +380,7 @@ static NSArray *KYAInstalledApps(void) {
     NSString *key = [s propertyForKey:@"key"];
 
     if ([key hasPrefix:@"selected."]) {
-        NSString *listKey = [p[@"WhitelistMode"] boolValue] ? @"WhitelistApps" : @"BlacklistApps";
+        NSString *listKey = (p[@"WhitelistMode"] ? [p[@"WhitelistMode"] boolValue] : YES) ? @"WhitelistApps" : @"BlacklistApps";
         NSMutableSet *set = [NSMutableSet setWithArray:([p[listKey] isKindOfClass:NSArray.class] ? p[listKey] : @[])];
         NSString *bid = [key substringFromIndex:9];
         if ([value boolValue]) [set addObject:bid]; else [set removeObject:bid];
