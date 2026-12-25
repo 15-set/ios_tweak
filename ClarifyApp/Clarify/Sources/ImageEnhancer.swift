@@ -60,13 +60,24 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - 顶左原点 BGRA 缓冲
+
+private struct RawBGRA {
+    let data: Data
+    let width: Int
+    let height: Int
+    let rowBytes: Int
+}
+
 // MARK: - 离线 Core ML 超分引擎
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
 /// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
-/// 1.0.3：纯 Core Image 管线 + 首次运行时四色块方向自校准
-/// （实测模型输出相对输入是否上下/左右翻转，自动纠正），
-/// 不依赖任何对 CVPixelBuffer / CGContext 坐标约定的假设。
+/// 1.0.4 修复 1.0.3 全黑：
+///  1) 输入块由顶左原点 BGRA 直接构造（不走 CIContext→CVPixelBuffer 渲染，杜绝空缓冲）；
+///  2) 模型输出强制补 alpha=255（CoreML 图像输出 alpha 可能为 0，透明合成即全黑）；
+///  3) 方向自校准真正把四色测试图写进输入缓冲，且翻转矩阵顺序修正（1.0.3 的
+///     scale.translatedBy 会把图像整体移出画布，只要触发翻转就必然全黑）。
 /// 不请求网络、不添加任何水印或标识。
 final class ImageEnhancer {
     static let shared = ImageEnhancer()
@@ -125,26 +136,14 @@ final class ImageEnhancer {
                 let downscale = min(1.0, Double(self.maxOutputSide) / (Double(max(srcW, srcH)) * Double(self.scale)))
                 let workW = max(1, Int(round(Double(srcW) * downscale)))
                 let workH = max(1, Int(round(Double(srcH) * downscale)))
+                guard let scaledCG = self.scaled(source, width: workW, height: workH),
+                      let src = self.rawBGRA(from: scaledCG) else {
+                    throw EnhanceError.invalidImage
+                }
                 let outW = workW * self.scale
                 let outH = workH * self.scale
                 let expected = self.tileSize * self.scale
                 let pad = self.overlap * self.scale
-
-                // Core Image 统一坐标系：extent 原点在左下，y 向上
-                let baseCI = CIImage(cgImage: source)
-                let factor = CGFloat(workW) / CGFloat(srcW)
-                let scaleFilter = CIFilter(name: "CILanczosScaleTransform")
-                scaleFilter?.setValue(baseCI, forKey: kCIInputImageKey)
-                scaleFilter?.setValue(factor, forKey: kCIInputScaleKey)
-                scaleFilter?.setValue(1.0, forKey: kCIInputAspectRatioKey)
-                let workCI = (scaleFilter?.outputImage ?? baseCI)
-                    .cropped(to: CGRect(x: 0, y: 0, width: workW, height: workH))
-
-                // 边缘无限延展，供分块上下文补齐越界区域
-                let clamp = CIFilter(name: "CIAffineClamp")
-                clamp?.setValue(workCI, forKey: kCIInputImageKey)
-                clamp?.setValue(CGAffineTransform.identity, forKey: kCIInputTransformKey)
-                let infiniteCI = clamp?.outputImage ?? workCI
 
                 let stride = self.tileSize - 2 * self.overlap
                 let xs = self.tileStarts(total: workW, stride: stride)
@@ -162,11 +161,8 @@ final class ImageEnhancer {
                     var rowComposite: CIImage?
 
                     for x in xs {
-                        guard let inputPB = self.inputPixelBuffer(
-                            from: infiniteCI,
-                            tileLeft: x - self.overlap,
-                            tileTop: y - self.overlap,
-                            workHeight: workH
+                        guard let inputPB = self.makeTileBuffer(
+                            from: src, x: x - self.overlap, y: y - self.overlap
                         ) else { throw EnhanceError.invalidImage }
 
                         let outPB: CVPixelBuffer
@@ -179,15 +175,14 @@ final class ImageEnhancer {
                               CVPixelBufferGetHeight(outPB) == expected else {
                             throw EnhanceError.inferenceFailed("模型输出尺寸异常")
                         }
+                        guard var outCI = self.opaqueTileCI(from: outPB, size: expected) else {
+                            throw EnhanceError.inferenceFailed("无法读取模型输出")
+                        }
+                        outCI = self.align(outCI, size: expected, cal: cal)
 
                         let validW = min(stride, workW - x)
                         let copyW = validW * self.scale
                         let copyH = validH * self.scale
-                        // 按自校准结果纠正模型输出方向，之后统一按正立图像裁切
-                        var outCI = CIImage(cvPixelBuffer: outPB)
-                            .cropped(to: CGRect(x: 0, y: 0, width: expected, height: expected))
-                        outCI = self.align(outCI, size: expected, cal: cal)
-
                         // 输入块顶部/左侧各多取 overlap，故有效区从 (pad, pad) 开始；
                         // 换算到 CI 左下原点：y = 总高 - pad - 有效高
                         let cropBottom = expected - pad - copyH
@@ -247,22 +242,25 @@ final class ImageEnhancer {
     private func calibrate(model: MLModel) throws -> (flipX: Bool, flipY: Bool) {
         if let cached = calibration { return cached }
         let result: (flipX: Bool, flipY: Bool)
-        if let testCI = quadrantTestImage(),
-           let inputPB = makePixelBuffer(),
+        if let inputPB = quadrantTestPixelBuffer(),
            let outPB = try? predict(model: model, inputPB: inputPB),
            CVPixelBufferGetWidth(outPB) == tileSize * scale,
-           CVPixelBufferGetHeight(outPB) == tileSize * scale {
+           CVPixelBufferGetHeight(outPB) == tileSize * scale,
+           let outCI = opaqueTileCI(from: outPB, size: tileSize * scale) {
             let size = CGFloat(tileSize * scale)
             let half = size / 2
-            let outCI = CIImage(cvPixelBuffer: outPB)
-                .cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
             let tl = averageRed(outCI, CGRect(x: 0, y: half, width: half, height: half)) ?? 0
             let tr = averageRed(outCI, CGRect(x: half, y: half, width: half, height: half)) ?? 0
             let bl = averageRed(outCI, CGRect(x: 0, y: 0, width: half, height: half)) ?? 0
-            // 红色只存在于输入左上角；它出现在右侧或下侧说明对应轴被翻转
-            let flipX = (tr - tl) > 0.15
-            let flipY = (bl - tl) > 0.15
-            result = (flipX, flipY)
+            let br = averageRed(outCI, CGRect(x: half, y: 0, width: half, height: half)) ?? 0
+            // 红色只存在于输入左上角；完全找不到红色说明校准无效，按不翻转处理
+            if max(tl, tr, bl, br) < 0.08 {
+                result = (false, false)
+            } else {
+                let flipX = (tr - tl) > 0.15 || (br - bl) > 0.15
+                let flipY = (bl - tl) > 0.15 || (br - tr) > 0.15
+                result = (flipX, flipY)
+            }
         } else {
             result = (false, false)
         }
@@ -270,23 +268,34 @@ final class ImageEnhancer {
         return result
     }
 
-    private func quadrantTestImage() -> CIImage? {
-        func solid(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ rect: CGRect) -> CIImage? {
-            let gen = CIFilter(name: "CIConstantColorGenerator")
-            gen?.setValue(CIColor(red: r, green: g, blue: b, alpha: 1), forKey: kCIInputColorKey)
-            return gen?.outputImage?.cropped(to: rect)
+    /// 顶左原点直接填充四色块（alpha=255），不依赖任何坐标换算。
+    private func quadrantTestPixelBuffer() -> CVPixelBuffer? {
+        guard let pb = makePixelBuffer() else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+        let half = tileSize / 2
+        for y in 0..<tileSize {
+            let row = base.advanced(by: y * rowBytes)
+            for x in 0..<tileSize {
+                var b: UInt8
+                var g: UInt8
+                var r: UInt8
+                switch (x < half, y < half) {
+                case (true, true):    (b, g, r) = (0, 0, 255)    // 左上 红
+                case (false, true):   (b, g, r) = (0, 255, 0)    // 右上 绿
+                case (true, false):   (b, g, r) = (255, 0, 0)    // 左下 蓝
+                default:              (b, g, r) = (0, 255, 255)  // 右下 黄
+                }
+                let o = x * 4
+                row.advanced(by: o + 0).storeBytes(of: b, as: UInt8.self)
+                row.advanced(by: o + 1).storeBytes(of: g, as: UInt8.self)
+                row.advanced(by: o + 2).storeBytes(of: r, as: UInt8.self)
+                row.advanced(by: o + 3).storeBytes(of: 255, as: UInt8.self)
+            }
         }
-        let h = CGFloat(tileSize) / 2
-        let tl = solid(1, 0, 0, CGRect(x: 0, y: h, width: h, height: h))   // 左上 红
-        let tr = solid(0, 1, 0, CGRect(x: h, y: h, width: h, height: h))   // 右上 绿
-        let bl = solid(0, 0, 1, CGRect(x: 0, y: 0, width: h, height: h))   // 左下 蓝
-        let br = solid(1, 1, 0, CGRect(x: h, y: 0, width: h, height: h))   // 右下 黄
-        var acc: CIImage?
-        for part in [tl, tr, bl, br] {
-            guard let p = part else { return nil }
-            acc = composite(p, over: acc)
-        }
-        return acc
+        return pb
     }
 
     private func averageRed(_ ci: CIImage, _ rect: CGRect) -> CGFloat? {
@@ -304,11 +313,12 @@ final class ImageEnhancer {
     private func align(_ ci: CIImage, size: Int, cal: (flipX: Bool, flipY: Bool)) -> CIImage {
         var out = ci
         let s = CGFloat(size)
+        // 必须「先平移后缩放」：T * S，否则 scale 把平移量一起取负，图像整体移出画布
         if cal.flipX {
-            out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: s, y: 0))
+            out = out.transformed(by: CGAffineTransform(translationX: s, y: 0).scaledBy(x: -1, y: 1))
         }
         if cal.flipY {
-            out = out.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: s))
+            out = out.transformed(by: CGAffineTransform(translationX: 0, y: s).scaledBy(x: 1, y: -1))
         }
         return out.cropped(to: CGRect(x: 0, y: 0, width: s, height: s))
     }
@@ -330,8 +340,7 @@ final class ImageEnhancer {
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-            kCVPixelBufferIOSurfacePropertiesKey: [:]
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true
         ]
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault, tileSize, tileSize, kCVPixelFormatType_32BGRA,
@@ -339,6 +348,45 @@ final class ImageEnhancer {
         )
         guard status == kCVReturnSuccess else { return nil }
         return buffer
+    }
+
+    /// 把 CoreML 输出的 32BGRA 缓冲转成不透明 CIImage（强制 alpha=255）。
+    /// 对非 BGRA 格式退回 CIImage(cvPixelBuffer:) 并铺在不透明黑底上。
+    private func opaqueTileCI(from pb: CVPixelBuffer, size: Int) -> CIImage? {
+        if CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA {
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+            let srcRow = CVPixelBufferGetBytesPerRow(pb)
+            let dstRow = size * 4
+            var data = Data(count: size * dstRow)
+            data.withUnsafeMutableBytes { dstRaw in
+                guard let dstBase = dstRaw.baseAddress else { return }
+                for y in 0..<size {
+                    let s = base.advanced(by: y * srcRow)
+                    let d = dstBase.advanced(by: y * dstRow)
+                    for x in 0..<size {
+                        let o = x * 4
+                        d[o + 0] = s[o + 0]
+                        d[o + 1] = s[o + 1]
+                        d[o + 2] = s[o + 2]
+                        d[o + 3] = 255
+                    }
+                }
+            }
+            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+            guard let cg = CGImage(
+                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: dstRow, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ) else { return nil }
+            return CIImage(cgImage: cg)
+        }
+        let raw = CIImage(cvPixelBuffer: pb).cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
+        let bg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
+            .cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
+        return self.composite(raw, over: bg)
     }
 
     private func composite(_ top: CIImage, over bottom: CIImage?) -> CIImage {
@@ -349,28 +397,58 @@ final class ImageEnhancer {
         return filter?.outputImage ?? top
     }
 
-    /// 用 CIContext 把 128×128 上下文块直接渲染进 CVPixelBuffer，
-    /// 由系统保证色彩/行距/方向，不做任何手工内存拷贝。
-    private func inputPixelBuffer(
-        from infiniteCI: CIImage,
-        tileLeft: Int,
-        tileTop: Int,
-        workHeight: Int
-    ) -> CVPixelBuffer? {
+    /// Core Image 等比缩放；CGImage → CIImage → CGImage 往返保证方向一致。
+    private func scaled(_ cg: CGImage, width: Int, height: Int) -> CGImage? {
+        let ci = CIImage(cgImage: cg)
+        let factor = CGFloat(width) / CGFloat(cg.width)
+        let filter = CIFilter(name: "CILanczosScaleTransform")
+        filter?.setValue(ci, forKey: kCIInputImageKey)
+        filter?.setValue(factor, forKey: kCIInputScaleKey)
+        filter?.setValue(1.0, forKey: kCIInputAspectRatioKey)
+        let out = filter?.outputImage ?? ci
+        return ciContext.createCGImage(out, from: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// 从朝上的 CGImage 提取顶左原点 BGRA 原始字节。
+    private func rawBGRA(from cg: CGImage) -> RawBGRA? {
+        let w = cg.width
+        let h = cg.height
+        let rowBytes = w * 4
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: rowBytes, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ), let buf = ctx.data else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return RawBGRA(data: Data(bytes: buf, count: h * rowBytes),
+                       width: w, height: h, rowBytes: rowBytes)
+    }
+
+    /// 从工作图取 128×128 顶左原点输入块，越界以边缘像素延展。
+    private func makeTileBuffer(from src: RawBGRA, x: Int, y: Int) -> CVPixelBuffer? {
         guard let pb = makePixelBuffer() else { return nil }
-        let bounds = CGRect(
-            x: tileLeft,
-            y: workHeight - (tileTop + tileSize),
-            width: tileSize,
-            height: tileSize
-        )
-        self.ciContext.render(
-            infiniteCI.cropped(to: bounds),
-            to: pb,
-            bounds: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
-        return pb
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let dstBase = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let dstRow = CVPixelBufferGetBytesPerRow(pb)
+
+        return src.data.withUnsafeBytes { srcBuf -> CVPixelBuffer? in
+            guard let srcBase = srcBuf.baseAddress else { return nil }
+            for ty in 0..<tileSize {
+                let sy = min(max(y + ty, 0), src.height - 1)
+                let sRow = sy * src.rowBytes
+                let dRow = ty * dstRow
+                for tx in 0..<tileSize {
+                    let sx = min(max(x + tx, 0), src.width - 1)
+                    let so = sRow + sx * 4
+                    let d = dRow + tx * 4
+                    dstBase.advanced(by: d + 0).copyMemory(from: srcBase.advanced(by: so + 0), byteCount: 4)
+                }
+            }
+            return pb
+        }
     }
 
     private func normalizeOrientation(_ image: UIImage) -> UIImage {
