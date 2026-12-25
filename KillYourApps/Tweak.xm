@@ -29,12 +29,9 @@ static unsigned long diagTick=0;
 // ---- memory-aware cleanup (beta26) ----
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
 static NSMutableDictionary *deferLog;    // bid -> last "deferred" log time
-static NSSet *memkeeperSet;              // MemKeeper protectApps
-static BOOL memkeeperEnabled=NO, memkeeperAllApps=NO;
 static BOOL memoryGate=YES;              // only kill when memory has pressure
 static int memGateMB=250;                // kill when free+purgeable MB <= this
 static BOOL skipNowPlaying=YES;
-static BOOL respectMemKeeper=YES;
 static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
 static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
@@ -45,6 +42,7 @@ static BOOL nightGuard=NO;               // night charging guard
 static int nightStart=23, nightEnd=7;    // hours (0-23), window may cross midnight
 static double nightTimeoutMin=1;         // timeout for all eligible apps at night
 static BOOL sNightActive=NO;             // computed each poll
+static BOOL nightCleanProtected=NO;      // night-only opt-in for ProtectedApps
 static NSMutableDictionary *bgSince;     // bid -> when first seen in background (boot seconds)
 static long long kyaPageSize=16384;
 
@@ -231,19 +229,24 @@ static BOOL ProcessAlive(long long pid) {
     return errno==EPERM;
 }
 
+static BOOL IsProtectedListApp(NSString *bid) {
+    id protectedApps=prefs[@"ProtectedApps"];
+    return [protectedApps isKindOfClass:NSArray.class] && [protectedApps containsObject:bid];
+}
+
 static BOOL Protected(NSString *bid) {
     if (![bid isKindOfClass:NSString.class] || !bid.length) return YES;
     if ([bid hasPrefix:@"com.apple."] || [bid hasPrefix:@"system"] ||
         [bid hasPrefix:@"com.opa334."] || [bid hasPrefix:@"com.roothide."] ||
         [bid isEqualToString:@"com.king.killyourapps"] ||
         [bid isEqualToString:@"com.15set.memkeeper"]) return YES;
-    // MemKeeper 里勾了“后台保活”的 App 一律不清理（避免两个插件互相打架）
-    if (respectMemKeeper && memkeeperEnabled &&
-        (memkeeperAllApps || (memkeeperSet && [memkeeperSet containsObject:bid]))) return YES;
+    if (IsProtectedListApp(bid) && !(sNightActive && nightCleanProtected)) return YES;
     return NO;
 }
 static BOOL Allowed(NSString *bid) {
-    if (!enabled || Protected(bid)) return NO;
+    if (!enabled) return NO;
+    if (sNightActive && nightCleanProtected && IsProtectedListApp(bid)) return YES;
+    if (Protected(bid)) return NO;
     BOOL white=WhiteMode();
     NSString *listKey=white?@"WhitelistApps":@"BlacklistApps";
     id list=prefs[listKey]; BOOL selected=[list isKindOfClass:NSArray.class] && [list containsObject:bid];
@@ -284,8 +287,6 @@ static void ReadPrefs(void) {
     if (memGateMB>2000) memGateMB=2000;
     v=prefs[@"SkipNowPlaying"];
     skipNowPlaying=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
-    v=prefs[@"RespectMemKeeper"];
-    respectMemKeeper=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"KeepRecentCount"];
     keepRecent=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 2;
     if (keepRecent<0) keepRecent=0;
@@ -316,18 +317,10 @@ static void ReadPrefs(void) {
     nightTimeoutMin=[v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 1;
     if (!isfinite(nightTimeoutMin) || nightTimeoutMin<1) nightTimeoutMin=1;
     if (nightTimeoutMin>120) nightTimeoutMin=120;
+    v=prefs[@"NightCleanProtected"];
+    nightCleanProtected=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 
-    memkeeperSet=nil; memkeeperEnabled=NO; memkeeperAllApps=NO;
-    if (respectMemKeeper) {
-        id mev=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("enabled"), CFSTR("com.15set.memkeeper"));
-        memkeeperEnabled=[mev respondsToSelector:@selector(boolValue)] && [mev boolValue];
-        if (memkeeperEnabled) {
-            id all=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("allApps"), CFSTR("com.15set.memkeeper"));
-            memkeeperAllApps=[all respondsToSelector:@selector(boolValue)] && [all boolValue];
-            id arr=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("protectApps"), CFSTR("com.15set.memkeeper"));
-            if ([arr isKindOfClass:NSArray.class]) memkeeperSet=[NSSet setWithArray:arr];
-        }
-    }
+
 }
 
 static void LogPrefsDiag(void) {
@@ -342,9 +335,8 @@ static void LogPrefsDiag(void) {
                (unsigned long)blc,(unsigned long)whc,(unsigned long)toc);
         KYALog(@"[KYATimeout] nightGuard=%d window=%02d-%02d timeout=%.0fmin emergencyAllApps=%d",
                (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)emergencyAllApps);
-        KYALog(@"[KYATimeout] memkeeper respect=%d enabled=%d allApps=%d apps=%lu",
-               (int)respectMemKeeper,(int)memkeeperEnabled,(int)memkeeperAllApps,
-               (unsigned long)(memkeeperSet?memkeeperSet.count:0));
+        id protectedApps=prefs[@"ProtectedApps"];
+        KYALog(@"[KYATimeout] protectedApps=%lu",(unsigned long)([protectedApps isKindOfClass:NSArray.class]?protectedApps.count:0));
         if (toc) {
             NSMutableString *s=[NSMutableString string];
             [to enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){
@@ -628,12 +620,13 @@ static void StartPoll(void) {
 
 static NSString *RuleSignature(void) {
     id w=prefs[@"WhitelistMode"];
-    id wl=prefs[@"WhitelistApps"], bl=prefs[@"BlacklistApps"], to=prefs[@"Timeouts"];
-    return [NSString stringWithFormat:@"%@|%@|%@|%@",
+    id wl=prefs[@"WhitelistApps"], bl=prefs[@"BlacklistApps"], to=prefs[@"Timeouts"], pa=prefs[@"ProtectedApps"];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@",
             w ? [w description] : @"-",
             wl ? [wl description] : @"-",
             bl ? [bl description] : @"-",
-            to ? [to description] : @"-"];
+            to ? [to description] : @"-",
+            pa ? [pa description] : @"-"];
 }
 
 static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef info) {

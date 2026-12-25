@@ -209,7 +209,14 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"250")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
-    [a addObject:sw(@"尊重保后台名单", @"RespectMemKeeper", @YES)];
+    PSSpecifier *protectedLink = [PSSpecifier preferenceSpecifierNamed:@"保后台豁免名单"
+                                                                  target:self
+                                                                     set:nil
+                                                                     get:nil
+                                                                  detail:NSClassFromString(@"KYAProtectedAppsController")
+                                                                    cell:PSLinkCell
+                                                                    edit:nil];
+    [a addObject:protectedLink];
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
     [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
@@ -223,9 +230,11 @@ static NSArray *KYAInstalledApps(void) {
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
     [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
                     @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。\n"
+                    @"默认不清理“保后台豁免名单”；打开“夜间也清理保后台豁免 App”后，夜间保护名单也会参与夜间清理。\n"
                     @"时间/超时等蓝色数字可直接点按修改。" forKey:@"footerText"];
     [a addObject:gNight];
     [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
+    [a addObject:sw(@"夜间也清理保后台豁免 App", @"NightCleanProtected", @NO)];
     [a addObject:ed(@"开始时间（0–23 点）", @"NightStartHour", @"23")];
     [a addObject:ed(@"结束时间（0–23 点）", @"NightEndHour", @"7")];
     [a addObject:ed(@"夜间后台超时（分钟）", @"NightTimeoutMin", @"1")];
@@ -439,3 +448,93 @@ static NSArray *KYAInstalledApps(void) {
 
 
 
+
+
+#pragma mark - standalone protected-app list
+
+@interface KYAProtectedAppsController : PSListController <UISearchBarDelegate>
+@property(nonatomic,strong) UISearchBar *protectedSearchBar;
+@property(nonatomic,copy) NSArray *protectedApps;
+@property(nonatomic,copy) NSString *protectedQuery;
+@end
+
+@implementation KYAProtectedAppsController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"保后台豁免名单";
+    self.protectedSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
+    self.protectedSearchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    self.protectedSearchBar.placeholder = @"搜索要保后台的 App";
+    self.protectedSearchBar.searchBarStyle = UISearchBarStyleMinimal;
+    self.protectedSearchBar.delegate = self;
+    [self.table setTableHeaderView:self.protectedSearchBar];
+    self.protectedApps = KYAInstalledApps();
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView; (void)indexPath;
+    KYAStyleEditableCell(cell);
+}
+
+- (NSArray *)filteredProtectedApps {
+    NSString *q=[self.protectedQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!q.length) return self.protectedApps;
+    NSPredicate *pred=[NSPredicate predicateWithBlock:^BOOL(NSDictionary *app, NSDictionary *bindings) {
+        return [app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location!=NSNotFound ||
+               [app[@"id"] rangeOfString:q options:NSCaseInsensitiveSearch].location!=NSNotFound;
+    }];
+    return [self.protectedApps filteredArrayUsingPredicate:pred];
+}
+
+- (NSArray *)specifiers {
+    if (_specifiers) return _specifiers;
+    if (!self.protectedApps) self.protectedApps=KYAInstalledApps();
+    NSArray *list=[self filteredProtectedApps];
+    NSMutableArray *a=[NSMutableArray array];
+    PSSpecifier *head=[PSSpecifier groupSpecifierWithName:[NSString stringWithFormat:@"保后台豁免（已选 %@ 个）", @([self selectedProtectedApps].count)]];
+    [head setProperty:@"勾选的 App 在定期清理、内存压力清理、极端紧急清理、夜间充电保护中全部豁免。蓝色数字是可编辑项。" forKey:@"footerText"];
+    [a addObject:head];
+    for (NSDictionary *app in list) {
+        NSString *bid=app[@"id"], *name=app[@"name"];
+        if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
+        PSSpecifier *row=[PSSpecifier preferenceSpecifierNamed:name ?: bid target:self
+                                                            set:@selector(setProtectedValue:specifier:)
+                                                            get:@selector(readProtectedValue:)
+                                                         detail:nil cell:PSSwitchCell edit:nil];
+        [row setProperty:bid forKey:@"protectedBundleID"];
+        [a addObject:row];
+    }
+    _specifiers=[a copy];
+    return _specifiers;
+}
+
+- (NSArray *)selectedProtectedApps {
+    NSDictionary *p=KYAReadPrefs();
+    return [p[@"ProtectedApps"] isKindOfClass:NSArray.class] ? p[@"ProtectedApps"] : @[];
+}
+
+- (id)readProtectedValue:(PSSpecifier *)s {
+    return @([[self selectedProtectedApps] containsObject:[s propertyForKey:@"protectedBundleID"]]);
+}
+
+- (void)setProtectedValue:(id)value specifier:(PSSpecifier *)s {
+    NSMutableDictionary *p=[KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableSet *set=[NSMutableSet setWithArray:[p[@"ProtectedApps"] isKindOfClass:NSArray.class] ? p[@"ProtectedApps"] : @[]];
+    NSString *bid=[s propertyForKey:@"protectedBundleID"];
+    if ([value boolValue]) [set addObject:bid]; else [set removeObject:bid];
+    p[@"ProtectedApps"]=set.allObjects;
+    [p writeToFile:kKYAPlist atomically:YES];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.king.killyourapps/ReloadPrefs"), NULL, NULL, YES);
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
+    (void)searchBar;
+    self.protectedQuery=text ?: @"";
+    _specifiers=nil;
+    [self reloadSpecifiers];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
+
+@end
