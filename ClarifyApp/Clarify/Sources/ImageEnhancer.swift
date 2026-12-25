@@ -63,7 +63,9 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 // MARK: - 离线 Core ML 超分引擎
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
-/// 固定 128×128 输入、4× 输出，采用带上下文的无缝分块拼接，
+/// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
+/// 所有像素搬运统一使用「顶左原点、BGRA、逐行紧排」字节缓冲，
+/// 不混用 Quartz 底左坐标与 CGImage 顶左坐标，杜绝分块上下翻转/错位。
 /// 不请求网络、不添加任何水印或标识。
 final class ImageEnhancer {
     static let shared = ImageEnhancer()
@@ -75,6 +77,14 @@ final class ImageEnhancer {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let queue = DispatchQueue(label: "com.king.clarify.enhancer", qos: .userInitiated)
     private var model: MLModel?
+
+    /// 顶左原点、BGRA（内存序 B,G,R,A）、rowBytes = width * 4
+    private struct RawImage {
+        let data: Data
+        let width: Int
+        let height: Int
+        let rowBytes: Int
+    }
 
     private init() {}
 
@@ -109,7 +119,7 @@ final class ImageEnhancer {
         queue.async {
             do {
                 try self.prepare()
-                guard let model = self.model else { throw EnhanceError.modelMissing }
+                guard self.model != nil else { throw EnhanceError.modelMissing }
                 let normalized = self.normalizeOrientation(image)
                 guard let source = normalized.cgImage else { throw EnhanceError.invalidImage }
 
@@ -123,68 +133,82 @@ final class ImageEnhancer {
                 let outW = workW * self.scale
                 let outH = workH * self.scale
 
-                guard let workCG = self.resized(source, width: workW, height: workH),
-                      let outCtx = CGContext(
-                          data: nil,
-                          width: outW,
-                          height: outH,
-                          bitsPerComponent: 8,
-                          bytesPerRow: 0,
-                          space: CGColorSpaceCreateDeviceRGB(),
-                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-                      ) else { throw EnhanceError.invalidImage }
+                guard let workCG = self.scaled(source, width: workW, height: workH),
+                      let workRaw = self.rawBGRA(from: workCG) else {
+                    throw EnhanceError.invalidImage
+                }
 
+                var outData = Data(count: outW * outH * 4)
                 let stride = self.tileSize - 2 * self.overlap
                 let xs = self.tileStarts(total: workW, stride: stride)
                 let ys = self.tileStarts(total: workH, stride: stride)
                 let total = xs.count * ys.count
                 var done = 0
+                let pad = self.overlap * self.scale
 
-                for y in ys {
-                    for x in xs {
-                        guard let inputPB = self.makeTileBuffer(from: workCG, x: x - self.overlap, y: y - self.overlap) else {
-                            throw EnhanceError.invalidImage
-                        }
-                        let prediction: MLFeatureProvider
-                        do {
-                            let input = try MLDictionaryFeatureProvider(dictionary: [
-                                "inputImage": MLFeatureValue(pixelBuffer: inputPB)
-                            ])
-                            prediction = try model.prediction(from: input)
-                        } catch {
-                            throw EnhanceError.inferenceFailed(error.localizedDescription)
-                        }
-                        guard let outPB = prediction.featureValue(for: "outputImage")?.imageBufferValue else {
-                            throw EnhanceError.inferenceFailed("模型未返回图像结果")
-                        }
-                        let ci = CIImage(cvPixelBuffer: outPB)
-                        guard let tileCG = self.ciContext.createCGImage(ci, from: ci.extent) else {
-                            throw EnhanceError.inferenceFailed("无法读取分块结果")
-                        }
-                        let validW = min(stride, workW - x)
-                        let validH = min(stride, workH - y)
-                        let pad = self.overlap * self.scale
-                        let cropRect = CGRect(
-                            x: pad, y: pad,
-                            width: validW * self.scale, height: validH * self.scale
-                        )
-                        guard let cropped = tileCG.cropping(to: cropRect) else {
-                            throw EnhanceError.inferenceFailed("分块边界无效")
-                        }
-                        outCtx.draw(cropped, in: CGRect(
-                            x: x * self.scale, y: y * self.scale,
-                            width: validW * self.scale, height: validH * self.scale
-                        ))
+                try outData.withUnsafeMutableBytes { outBuf in
+                    guard let dstBase = outBuf.baseAddress else { throw EnhanceError.invalidImage }
+                    for y in ys {
+                        for x in xs {
+                            guard let inputPB = self.makeTileBuffer(
+                                from: workRaw, x: x - self.overlap, y: y - self.overlap
+                            ) else { throw EnhanceError.invalidImage }
 
-                        done += 1
-                        let ratio = 0.08 + 0.84 * Double(done) / Double(max(1, total))
-                        DispatchQueue.main.async {
-                            progress(ratio, "AI 分块增强中 · \(done)/\(total)")
+                            let prediction: MLFeatureProvider
+                            do {
+                                let input = try MLDictionaryFeatureProvider(dictionary: [
+                                    "inputImage": MLFeatureValue(pixelBuffer: inputPB)
+                                ])
+                                prediction = try self.model!.prediction(from: input)
+                            } catch {
+                                throw EnhanceError.inferenceFailed(error.localizedDescription)
+                            }
+                            guard let outPB = prediction.featureValue(for: "outputImage")?.imageBufferValue else {
+                                throw EnhanceError.inferenceFailed("模型未返回图像结果")
+                            }
+                            let expected = self.tileSize * self.scale
+                            guard CVPixelBufferGetWidth(outPB) == expected,
+                                  CVPixelBufferGetHeight(outPB) == expected else {
+                                throw EnhanceError.inferenceFailed("模型输出尺寸异常")
+                            }
+                            let ci = CIImage(cvPixelBuffer: outPB)
+                            guard let tileCG = self.ciContext.createCGImage(ci, from: ci.extent),
+                                  let tileRaw = self.rawBGRA(from: tileCG) else {
+                                throw EnhanceError.inferenceFailed("无法读取分块结果")
+                            }
+
+                            let validW = min(stride, workW - x)
+                            let validH = min(stride, workH - y)
+                            let copyW = validW * self.scale
+                            let copyH = validH * self.scale
+                            guard pad + copyW <= tileRaw.width && pad + copyH <= tileRaw.height else {
+                                throw EnhanceError.inferenceFailed("分块边界无效")
+                            }
+
+                            // 顶左坐标系逐行拷贝：从 tile 的 (pad,pad) 到输出画布的 (x*scale, y*scale)
+                            try tileRaw.data.withUnsafeBytes { srcBuf in
+                                guard let srcBase = srcBuf.baseAddress else { throw EnhanceError.invalidImage }
+                                for r in 0..<copyH {
+                                    let sr = (pad + r) * tileRaw.rowBytes + pad * 4
+                                    let dr = ((y * self.scale + r) * outW + x * self.scale) * 4
+                                    dstBase.advanced(by: dr).copyMemory(
+                                        from: srcBase.advanced(by: sr), byteCount: copyW * 4
+                                    )
+                                }
+                            }
+
+                            done += 1
+                            let ratio = 0.08 + 0.84 * Double(done) / Double(max(1, total))
+                            DispatchQueue.main.async {
+                                progress(ratio, "AI 分块增强中 · \(done)/\(total)")
+                            }
                         }
                     }
                 }
 
-                guard let stitched = outCtx.makeImage() else { throw EnhanceError.invalidImage }
+                guard let stitched = self.cgImage(from: outData, width: outW, height: outH) else {
+                    throw EnhanceError.invalidImage
+                }
                 let result = self.postProcess(stitched, level: level)
                 DispatchQueue.main.async {
                     progress(1.0, "完成 · 无水印输出")
@@ -207,6 +231,53 @@ final class ImageEnhancer {
         return out
     }
 
+    // MARK: - 统一顶左坐标系的像素工具
+
+    /// Core Image 等比缩放；CGImage → CIImage → CGImage 往返保证方向一致。
+    private func scaled(_ cg: CGImage, width: Int, height: Int) -> CGImage? {
+        let ci = CIImage(cgImage: cg)
+        let factor = CGFloat(width) / CGFloat(cg.width)
+        let filter = CIFilter(name: "CILanczosScaleTransform")
+        filter?.setValue(ci, forKey: kCIInputImageKey)
+        filter?.setValue(factor, forKey: kCIInputScaleKey)
+        filter?.setValue(1.0, forKey: kCIInputAspectRatioKey)
+        let out = filter?.outputImage ?? ci
+        return ciContext.createCGImage(out, from: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// 从任意朝上的 CGImage 提取顶左原点 BGRA 原始字节。
+    /// Quartz 位图上下文默认底左原点，绘制 CGImage 时需先翻转 CTM，
+    /// 这样得到的数据第 0 行正好对应图像顶行。
+    private func rawBGRA(from cg: CGImage) -> RawImage? {
+        let w = cg.width
+        let h = cg.height
+        let rowBytes = w * 4
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: rowBytes, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ), let buf = ctx.data else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return RawImage(data: Data(bytes: buf, count: h * rowBytes),
+                        width: w, height: h, rowBytes: rowBytes)
+    }
+
+    /// 从顶左原点 BGRA 数据直接构造朝上的 CGImage（不经任何 CGContext 绘制）。
+    private func cgImage(from data: Data, width: Int, height: Int) -> CGImage? {
+        let rowBytes = width * 4
+        guard data.count == height * rowBytes,
+              let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
+    }
+
     // MARK: 分块几何
 
     private func tileStarts(total: Int, stride: Int) -> [Int] {
@@ -219,19 +290,8 @@ final class ImageEnhancer {
         return result
     }
 
-    private func resized(_ cg: CGImage, width: Int, height: Int) -> CGImage? {
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = CGInterpolationQuality.high
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return ctx.makeImage()
-    }
-
-    /// 从工作图中取固定 tileSize 的方块；越界区域以边缘像素延展，避免边界黑边。
-    private func makeTileBuffer(from cg: CGImage, x: Int, y: Int) -> CVPixelBuffer? {
+    /// 从工作图中取固定 tileSize 的方块（顶左坐标），越界以边缘像素延展。
+    private func makeTileBuffer(from src: RawImage, x: Int, y: Int) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
@@ -244,36 +304,24 @@ final class ImageEnhancer {
         guard status == kCVReturnSuccess, let pb = buffer else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        guard let ctx = CGContext(
-            data: CVPixelBufferGetBaseAddress(pb),
-            width: tileSize, height: tileSize,
-            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
+        guard let dstBase = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let dstRow = CVPixelBufferGetBytesPerRow(pb)
 
-        let sx0 = max(0, x), sy0 = max(0, y)
-        let sx1 = min(cg.width, x + tileSize), sy1 = min(cg.height, y + tileSize)
-        if sx1 > sx0 && sy1 > sy0,
-           let part = cg.cropping(to: CGRect(x: sx0, y: sy0, width: sx1 - sx0, height: sy1 - sy0)) {
-            ctx.draw(part, in: CGRect(x: sx0 - x, y: sy0 - y, width: sx1 - sx0, height: sy1 - sy0))
+        return src.data.withUnsafeBytes { srcBuf -> CVPixelBuffer? in
+            guard let srcBase = srcBuf.baseAddress else { return nil }
+            for ty in 0..<tileSize {
+                let sy = min(max(y + ty, 0), src.height - 1)
+                let sRow = sy * src.rowBytes
+                let dRow = ty * dstRow
+                for tx in 0..<tileSize {
+                    let sx = min(max(x + tx, 0), src.width - 1)
+                    let so = sRow + sx * 4
+                    let d = dRow + tx * 4
+                    dstBase.advanced(by: d + 0).copyMemory(from: srcBase.advanced(by: so + 0), byteCount: 4)
+                }
+            }
+            return pb
         }
-        // 边缘延展（左右上下与四角）
-        if x < 0, let edge = cg.cropping(to: CGRect(x: 0, y: sy0, width: 1, height: max(1, sy1 - sy0))) {
-            ctx.draw(edge, in: CGRect(x: 0, y: sy0 - y, width: -x, height: max(1, sy1 - sy0)))
-        }
-        if x + tileSize > cg.width,
-           let edge = cg.cropping(to: CGRect(x: cg.width - 1, y: sy0, width: 1, height: max(1, sy1 - sy0))) {
-            ctx.draw(edge, in: CGRect(x: cg.width - x, y: sy0 - y, width: x + tileSize - cg.width, height: max(1, sy1 - sy0)))
-        }
-        if y < 0, let edge = cg.cropping(to: CGRect(x: sx0, y: 0, width: max(1, sx1 - sx0), height: 1)) {
-            ctx.draw(edge, in: CGRect(x: sx0 - x, y: 0, width: max(1, sx1 - sx0), height: -y))
-        }
-        if y + tileSize > cg.height,
-           let edge = cg.cropping(to: CGRect(x: sx0, y: cg.height - 1, width: max(1, sx1 - sx0), height: 1)) {
-            ctx.draw(edge, in: CGRect(x: sx0 - x, y: cg.height - y, width: max(1, sx1 - sx0), height: y + tileSize - cg.height))
-        }
-        return pb
     }
 
     /// 轻度锐化/对比度整理；不绘制任何文字或水印。
