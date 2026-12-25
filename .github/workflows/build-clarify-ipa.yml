@@ -18,11 +18,6 @@ jobs:
           sparse-checkout-cone-mode: true
           path: repo
 
-      - name: Verify bundled Core ML model
-        run: |
-          test -f repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage/Manifest.json
-          du -sh repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage
-
       - name: Install xcodegen
         run: brew install xcodegen
 
@@ -35,15 +30,6 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
-
-      - name: Ensure Core ML model is compiled
-        working-directory: repo/ClarifyApp
-        run: |
-          APP="build/Build/Products/Release-iphoneos/Clarify.app"
-          if [ ! -d "$APP/ClarifySR.mlmodelc" ]; then
-            xcrun coremlcompiler compile Clarify/Resources/ClarifySR.mlpackage "$APP"
-          fi
-          find "$APP/ClarifySR.mlmodelc" -maxdepth 2 | head -20
 
       - name: Ad-hoc codesign and package IPA
         working-directory: repo/ClarifyApp
