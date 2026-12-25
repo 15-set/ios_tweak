@@ -366,7 +366,7 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     // 极端压力：不等超时，直接从最久未用的合格 App 开始清，避免内存被吃干
     BOOL emergency = emergencyClean &&
         ((mem.vmLevel>=emergencyVmLevel) || (mem.levelPct>=0 && mem.levelPct<=emergencyPct));
-    NSString *emergencyBid=nil, *emergencyWhy=nil;
+    NSString *emergencyBid=nil;
     long long emergencyPid=0;
     double emergencySince=0;
     if (!bgSince) bgSince=[NSMutableDictionary new];
