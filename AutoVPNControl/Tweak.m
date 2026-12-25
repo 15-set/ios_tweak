@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.23+king2";
+static NSString * const kAVBuild = @"0.4.24+king3";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -61,6 +61,7 @@ static NSString *sLastSSID = nil;
 static NSTimeInterval sSSIDAt = 0;
 static dispatch_source_t sTimerKeepAlive = nil;
 static BOOL sWasConnectedBeforeRespring = NO;
+static NSString *sPriorOwnedVPN = nil;
 static BOOL sStartupStateDecided = NO;
 static long sLastObservedStatus = -1;
 static NSTimeInterval sLastManagerScanAt = 0;
@@ -466,6 +467,9 @@ static void AVUpdateStatusPref(void) {
 static void AVRecordConnectionState(long status) {
     if (!sStartupStateDecided) return;
     BOOL connected = AVStatusActive(status);
+    // Empty or legacy ownership is protected, never inferred from a restore request.
+    NSString *owner = (connected && sConnectedByUs) ? (sConnectionName ?: @"") : @"";
+    if (![owner isEqual:AVPref(@"lastOwnedVPN", @"")]) AVWritePref(@"lastOwnedVPN", owner);
     BOOL stored = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
     if (connected != stored) {
         AVWritePref(@"lastVPNWasConnected", @(connected));
@@ -636,7 +640,10 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     }
     NSError *error = nil;
     BOOL ok = ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(connection, startSel, &error);
-    if (ok) sConnectedByUs = YES;
+    if (ok) {
+        sConnectedByUs = ![reason isEqualToString:@"respring"] || [name isEqualToString:sPriorOwnedVPN];
+        AVLog([NSString stringWithFormat:@"connect ownership our=%d reason=%@", sConnectedByUs, reason]);
+    }
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
     if (ok) {
@@ -857,6 +864,7 @@ static void AVAutoEvaluateForeground(void) {
     }
     NSString *signature = foregrounds.count ? [foregrounds componentsJoinedByString:@"|"] : @"(home)";
     BOOL changed = ![signature isEqualToString:sLastSignature ?: @"<init>"];
+    BOOL returnedFromApp = !foregrounds.count && sLastSignature.length && ![sLastSignature isEqualToString:@"(home)"];
     if (changed) sLastSignature = [signature copy];
 
     if (AVWiFiDisabled()) {
@@ -915,7 +923,8 @@ static void AVAutoEvaluateForeground(void) {
             return;
         }
         if (AVFlag(@"turnOffOnHome")) {
-            if (changed) {
+            if (changed && !returnedFromApp) AVLog(@"home skipped no-app-transition");
+            if (returnedFromApp) {
                 AVLog(@"auto home disconnect");
                 AVDisconnect(@"home", NO);
                 sActiveNeedApp = nil;
@@ -1292,6 +1301,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     sLastEnabled = AVEnabled();
     sLastSelected = [AVSelectedVPN() copy];
     sWasConnectedBeforeRespring = [AVPref(@"lastVPNWasConnected", @NO) boolValue];
+    if (sWasConnectedBeforeRespring) sPriorOwnedVPN = [AVPref(@"lastOwnedVPN", @"") copy];
     id remembered = AVPref(@"lastForegroundApp", @"");
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
@@ -1342,6 +1352,7 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
             long status = AVConnectionStatus(connection);
             BOOL active = AVStatusActive(status);
             if (active) {
+                if (sConnectionName.length && [sConnectionName isEqualToString:sPriorOwnedVPN]) sConnectedByUs = YES;
                 AVRecordConnectionState(status);
                 AVLog([NSString stringWithFormat:@"respring-restore skipped already-active state=%@", AVStatusLabel(status)]);
                 return;

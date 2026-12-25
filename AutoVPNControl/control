@@ -1,6 +1,6 @@
 Package: com.15set.autovpncontrol
 Name: AutoVPN Control
-Version: 0.4.23+king2
+Version: 0.4.24+king3
 Architecture: iphoneos-arm64e
 Description: 自动匹配最近连接过的 VPN：按需为指定 App 自动连接或断开，支持 Wi-Fi 例外与手动连接保护。
 Maintainer: King

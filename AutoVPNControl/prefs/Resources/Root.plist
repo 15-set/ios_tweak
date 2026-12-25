@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.23：只保留「自动匹配最近连接的 VPN」且始终开启——在系统中用 VPN App 或设置连接/断开后，打开需要 VPN 的 App 时会自动匹配最近操作过的 VPN。「本机已配置 VPN」仅供查看，不参与选择。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.24：只保留「自动匹配最近连接的 VPN」且始终开启——在系统中用 VPN App 或设置连接/断开后，打开需要 VPN 的 App 时会自动匹配最近操作过的 VPN。「本机已配置 VPN」仅供查看，不参与选择。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>本机已配置 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
