@@ -8,6 +8,7 @@
 #import <signal.h>
 #import <errno.h>
 #import <sys/types.h>
+#import <sys/sysctl.h>
 
 static NSString *const PrefPath=@"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
 static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
@@ -21,10 +22,72 @@ static NSDictionary *prefs;
 static unsigned long pollTick=0;
 static unsigned long diagTick=0;
 
+// ---- memory-aware cleanup (beta26) ----
+static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
+static NSMutableDictionary *deferLog;    // bid -> last "deferred" log time
+static NSSet *memkeeperSet;              // MemKeeper protectApps
+static BOOL memkeeperEnabled=NO, memkeeperAllApps=NO;
+static BOOL memoryGate=YES;              // only kill when memory has pressure
+static int memGatePct=12;                // kill when kern.memorystatus_level <= this %
+static BOOL skipNowPlaying=YES;
+static BOOL respectMemKeeper=YES;
+static int keepRecent=2;                 // keep the N most recently used apps
+static long long kyaPageSize=16384;
+
 static double bootTime(void) {
     static mach_timebase_info_data_t t;
     if (!t.denom) mach_timebase_info(&t);
     return (double)mach_continuous_time()*t.numer/t.denom/1e9;
+}
+
+// ---- XNU memory status (iOS 15: xnu-8020) ----
+// kern.memorystatus_level            = available pages * 100 / total pages (0..100)
+// kern.memorystatus_vm_pressure_level = vm_pressure_level_t (0 normal, 1 warning, 2 urgent, 3 critical)
+static int SysctlInt(const char *name, int fallback) {
+    int v=0; size_t sz=sizeof(v);
+    if (sysctlbyname(name,&v,&sz,NULL,0)!=0) return fallback;
+    return v;
+}
+static long long SysctlLL(const char *name) {
+    long long v=0; size_t sz=sizeof(v);
+    if (sysctlbyname(name,&v,&sz,NULL,0)!=0) return -1;
+    return v;
+}
+typedef struct { int levelPct; int vmLevel; long long freeMB; } KYAMemState;
+static KYAMemState ReadMemState(void) {
+    KYAMemState m;
+    m.levelPct=SysctlInt("kern.memorystatus_level",-1);
+    m.vmLevel=SysctlInt("kern.memorystatus_vm_pressure_level",0);
+    long long fp=SysctlLL("vm.page_free_count");
+    long long pp=SysctlLL("vm.page_purgeable_count");
+    if (fp<0) fp=0;
+    if (pp<0) pp=0;
+    m.freeMB=(fp+pp)*kyaPageSize/1048576;
+    return m;
+}
+// 内存是否有压力：vm pressure != normal，或可用页百分比 <= 阈值
+static BOOL MemPressure(const KYAMemState *m) {
+    if (!memoryGate) return YES;
+    if (m->vmLevel!=0) return YES;
+    if (m->levelPct>=0 && m->levelPct<=memGatePct) return YES;
+    return NO;
+}
+static void BumpRecent(NSString *front) {
+    if (![front isKindOfClass:NSString.class] || !front.length || [front isEqualToString:kFrontHome]) return;
+    if (!recentOrder) recentOrder=[NSMutableArray array];
+    [recentOrder removeObject:front];
+    [recentOrder insertObject:front atIndex:0];
+    while (recentOrder.count>16) [recentOrder removeLastObject];
+}
+static NSSet *RecentKeepSet(void) {
+    if (keepRecent<=0) return nil;
+    if (!recentOrder.count) return nil;
+    NSMutableSet *s=[NSMutableSet set];
+    for (NSString *bid in recentOrder) {
+        if ((int)s.count>=keepRecent) break;
+        [s addObject:bid];
+    }
+    return s.count ? s : nil;
 }
 
 static void KYALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1,2);
@@ -91,6 +154,20 @@ static long long IntVal(id o,NSString *s,BOOL *valid) {
     return 0;
 }
 
+static NSString *NowPlayingBundle(void) {
+    @try {
+        id mc=Obj(NSClassFromString(@"SBMediaController"),@"sharedInstance");
+        if (!mc) return nil;
+        BOOL v=NO;
+        BOOL playing=Bool(mc,@"isPlaying",&v);
+        if (!v || !playing) return nil;
+        id app=Obj(mc,@"nowPlayingApplication");
+        id bid=Obj(app,@"bundleIdentifier");
+        if ([bid isKindOfClass:NSString.class] && [bid length]) return bid;
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 static BOOL ProcessAlive(long long pid) {
     if (pid<=0) return NO;
     if (kill((pid_t)pid,0)==0) return YES;
@@ -98,10 +175,15 @@ static BOOL ProcessAlive(long long pid) {
 }
 
 static BOOL Protected(NSString *bid) {
-    return ![bid isKindOfClass:NSString.class] || !bid.length ||
-        [bid hasPrefix:@"com.apple."] || [bid hasPrefix:@"system"] ||
+    if (![bid isKindOfClass:NSString.class] || !bid.length) return YES;
+    if ([bid hasPrefix:@"com.apple."] || [bid hasPrefix:@"system"] ||
         [bid hasPrefix:@"com.opa334."] || [bid hasPrefix:@"com.roothide."] ||
-        [bid isEqualToString:@"com.king.killyourapps"];
+        [bid isEqualToString:@"com.king.killyourapps"] ||
+        [bid isEqualToString:@"com.15set.memkeeper"]) return YES;
+    // MemKeeper 里勾了“后台保活”的 App 一律不清理（避免两个插件互相打架）
+    if (respectMemKeeper && memkeeperEnabled &&
+        (memkeeperAllApps || (memkeeperSet && [memkeeperSet containsObject:bid]))) return YES;
+    return NO;
 }
 static BOOL Allowed(NSString *bid) {
     if (!enabled || Protected(bid)) return NO;
@@ -122,6 +204,34 @@ static void ReadPrefs(void) {
     prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
     id ev=prefs[@"Enabled"];
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
+
+    id v;
+    v=prefs[@"MemoryGate"];
+    memoryGate=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    v=prefs[@"MemoryGatePercent"];
+    memGatePct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 12;
+    if (memGatePct<1) memGatePct=1;
+    if (memGatePct>50) memGatePct=50;
+    v=prefs[@"SkipNowPlaying"];
+    skipNowPlaying=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    v=prefs[@"RespectMemKeeper"];
+    respectMemKeeper=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    v=prefs[@"KeepRecentCount"];
+    keepRecent=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 2;
+    if (keepRecent<0) keepRecent=0;
+    if (keepRecent>5) keepRecent=5;
+
+    memkeeperSet=nil; memkeeperEnabled=NO; memkeeperAllApps=NO;
+    if (respectMemKeeper) {
+        id mev=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("enabled"), CFSTR("com.15set.memkeeper"));
+        memkeeperEnabled=[mev respondsToSelector:@selector(boolValue)] && [mev boolValue];
+        if (memkeeperEnabled) {
+            id all=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("allApps"), CFSTR("com.15set.memkeeper"));
+            memkeeperAllApps=[all respondsToSelector:@selector(boolValue)] && [all boolValue];
+            id arr=(__bridge_transfer id)CFPreferencesCopyAppValue(CFSTR("protectApps"), CFSTR("com.15set.memkeeper"));
+            if ([arr isKindOfClass:NSArray.class]) memkeeperSet=[NSSet setWithArray:arr];
+        }
+    }
 }
 
 static void LogPrefsDiag(void) {
@@ -234,6 +344,11 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         if (diag) KYALog(@"[KYATimeout] front unknown, skip round");
         return;
     }
+    KYAMemState mem=ReadMemState();
+    BOOL pressure=MemPressure(&mem);
+    NSSet *keepSet=RecentKeepSet();
+    NSString *nowPlaying=skipNowPlaying ? NowPlayingBundle() : nil;
+    BOOL killedThisPoll=NO;
     NSUInteger allowedCount=0, runningCount=0, bgCount=0, logged=0;
     NSMutableSet *seen = [NSMutableSet setWithCapacity:apps.count];
     for (id app in apps) {
@@ -267,14 +382,39 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         if (!bg) { [activeSince removeObjectForKey:bid]; continue; }
         bgCount++;
 
+        // 最近使用的 N 个 App：不清理，且重新计时（再次冷却后仍受内存门控）
+        if (keepSet && [keepSet containsObject:bid]) {
+            [activeSince removeObjectForKey:bid];
+            continue;
+        }
+        // 正在后台播放音频的 App：不清理
+        if (nowPlaying && [nowPlaying isEqualToString:bid]) {
+            [activeSince removeObjectForKey:bid];
+            continue;
+        }
+
         if (!activeSince[bid]) {
             activeSince[bid]=@(bootTime()+KYADuration(bid));
             KYALog(@"[KYATimeout] deadline set %@ pid=%lld in %.0fs",bid,pid,KYADuration(bid));
         } else {
             double exp=[activeSince[bid] doubleValue];
             if (bootTime() >= exp) {
+                if (!pressure) {
+                    // 内存宽裕：到期也不杀，保留到期时间；一旦有压力立刻清理
+                    double last=[deferLog[bid] doubleValue];
+                    if (bootTime()-last>=60) {
+                        if (!deferLog) deferLog=[NSMutableDictionary new];
+                        deferLog[bid]=@(bootTime());
+                        KYALog(@"[KYATimeout] deferred %@ (no pressure: level=%d%% vm=%d free=%lldMB gate=%d pct=%d)",
+                               bid,mem.levelPct,mem.vmLevel,mem.freeMB,(int)memoryGate,memGatePct);
+                    }
+                    continue;
+                }
+                if (killedThisPoll && memoryGate) continue;  // 压力感知模式：每轮最多清 1 个
                 Terminate(bid,pid);
                 [activeSince removeObjectForKey:bid];
+                [deferLog removeObjectForKey:bid];
+                killedThisPoll=YES;
             }
         }
     }
@@ -282,9 +422,10 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         if (![seen containsObject:tracked]) [activeSince removeObjectForKey:tracked];
     }
     if (diag) {
-        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@",
+        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d pct=%d keepRecent=%d nowPlaying=%@",
                (unsigned long)apps.count,(unsigned long)allowedCount,
-               (unsigned long)runningCount,(unsigned long)bgCount,front);
+               (unsigned long)runningCount,(unsigned long)bgCount,front,
+               mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGatePct,keepRecent,nowPlaying?:@"-");
     }
 }
 
@@ -309,6 +450,7 @@ static void Poll(void) {
         if (diag) KYALog(@"[KYATimeout] FBProcessManager=%d processes=%lu",
                          (int)(NSClassFromString(@"FBProcessManager")!=Nil),(unsigned long)processes.count);
         NSString *front=FrontState();
+        BumpRecent(front);
         AppsPoll(deadlines,apps,processes,front,diag);
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] poll exception"); } }
 }
@@ -329,6 +471,7 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
         // Any preference change can invalidate existing deadlines. Reset them
         // so switching white/black mode cannot carry stale timers across.
         [deadlines removeAllObjects];
+        [deferLog removeAllObjects];
         if (!enabled) {
             [lastTerm removeAllObjects];
             // Do not keep waking SpringBoard every 15 seconds while disabled.
@@ -352,6 +495,10 @@ __attribute__((constructor)) static void Load(void) {
         if (v.majorVersion!=15) return;
         deadlines=[NSMutableDictionary new];
         lastTerm=[NSMutableDictionary new];
+        deferLog=[NSMutableDictionary new];
+        recentOrder=[NSMutableArray array];
+        long long ps=SysctlLL("hw.pagesize");
+        if (ps>0) kyaPageSize=ps;
         ReadPrefs();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);

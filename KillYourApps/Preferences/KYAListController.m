@@ -150,12 +150,38 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:g2];
     [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
 
+    PSSpecifier *gm = [PSSpecifier groupSpecifierWithName:@"内存感知清理（beta26 新增）"];
+    [gm setProperty:@"开启后，App 超过后台超时时间也不会立刻被杀，只有系统内存有压力时才清理；内存宽裕时保留在后台。\n判定：kern.memorystatus_vm_pressure_level ≠ 0，或 kern.memorystatus_level（可用内存百分比）≤ 阈值。\n关闭“仅在内存紧张时清理”则恢复旧版：到时间就杀。" forKey:@"footerText"];
+    [a addObject:gm];
+    [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
+
+    PSSpecifier *(^ed)(NSString *, NSString *, NSString *) = ^PSSpecifier *(NSString *name, NSString *key, NSString *def) {
+        PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
+                                                        target:self
+                                                           set:@selector(setPreferenceValue:specifier:)
+                                                           get:@selector(readPreferenceValue:)
+                                                        detail:nil
+                                                          cell:PSEditTextCell
+                                                          edit:nil];
+        [s setProperty:kKYADomain forKey:@"defaults"];
+        [s setProperty:key forKey:@"key"];
+        [s setProperty:def forKey:@"default"];
+        [s setProperty:def forKey:@"placeholder"];
+        [s setProperty:@(UIKeyboardTypeNumberPad) forKey:@"keyboardType"];
+        return s;
+    };
+    [a addObject:ed(@"内存压力阈值（可用 %，默认 12）", @"MemoryGatePercent", @"12")];
+    [a addObject:ed(@"保留最近使用 App 数（默认 2，0=关闭）", @"KeepRecentCount", @"2")];
+    [a addObject:sw(@"正在播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
+    [a addObject:sw(@"尊重 MemKeeper 后台保活名单", @"RespectMemKeeper", @YES)];
+
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
                     @"2. 进入下方「应用规则」，可搜索并勾选应用。\n"
                     @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
                     @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
                     @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
+                    @"6. 内存感知（beta26）：默认只在内存有压力时才清理，且每轮最多清 1 个；最近使用的 App、正在播放音频的 App、MemKeeper 里勾选保护的 App 都不会被清理。\n"
                     @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
        forKey:@"footerText"];
     [a addObject:g3];
