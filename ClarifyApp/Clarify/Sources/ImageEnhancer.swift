@@ -191,7 +191,7 @@ final class ImageEnhancer {
                         // 输入块顶部/左侧各多取 overlap，故有效区从 (pad, pad) 开始；
                         // 换算到 CI 左下原点：y = 总高 - pad - 有效高
                         let cropBottom = expected - pad - copyH
-                        let validCI = outCI.cropping(to: CGRect(
+                        let validCI = outCI.cropped(to: CGRect(
                             x: pad, y: cropBottom, width: copyW, height: copyH
                         ))
                         // 放到行画布的 (x*scale, 行顶部) —— 行内所有块顶部对齐
@@ -208,7 +208,7 @@ final class ImageEnhancer {
                     }
 
                     guard let rowCI = rowComposite?.cropped(to: CGRect(x: 0, y: 0, width: outW, height: rowH)),
-                          let rowCG = ciContext.createCGImage(rowCI, from: rowCI.extent) else {
+                          let rowCG = self.ciContext.createCGImage(rowCI, from: rowCI.extent) else {
                         throw EnhanceError.inferenceFailed("无法合成增强行")
                     }
                     rowImages.append(rowCG)
@@ -226,7 +226,7 @@ final class ImageEnhancer {
                 }
 
                 guard let finalCI = fullComposite?.cropped(to: CGRect(x: 0, y: 0, width: outW, height: outH)),
-                      let stitched = ciContext.createCGImage(finalCI, from: finalCI.extent) else {
+                      let stitched = self.ciContext.createCGImage(finalCI, from: finalCI.extent) else {
                     throw EnhanceError.invalidImage
                 }
                 let result = self.postProcess(stitched, level: level)
@@ -274,7 +274,7 @@ final class ImageEnhancer {
         func solid(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ rect: CGRect) -> CIImage? {
             let gen = CIFilter(name: "CIConstantColorGenerator")
             gen?.setValue(CIColor(red: r, green: g, blue: b, alpha: 1), forKey: kCIInputColorKey)
-            return gen?.outputImage?.cropping(to: rect)
+            return gen?.outputImage?.cropped(to: rect)
         }
         let h = CGFloat(tileSize) / 2
         let tl = solid(1, 0, 0, CGRect(x: 0, y: h, width: h, height: h))   // 左上 红
@@ -295,7 +295,7 @@ final class ImageEnhancer {
         filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
         guard let out = filter.outputImage else { return nil }
         var px = [UInt8](repeating: 0, count: 4)
-        ciContext.render(out, toBitmap: &px, rowBytes: 4,
+        self.ciContext.render(out, toBitmap: &px, rowBytes: 4,
                          bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
                          format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
         return CGFloat(px[0]) / 255.0
@@ -364,8 +364,8 @@ final class ImageEnhancer {
             width: tileSize,
             height: tileSize
         )
-        ciContext.render(
-            infiniteCI.cropping(to: bounds),
+        self.ciContext.render(
+            infiniteCI.cropped(to: bounds),
             to: pb,
             bounds: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
             colorSpace: CGColorSpaceCreateDeviceRGB()
@@ -400,7 +400,7 @@ final class ImageEnhancer {
         filter?.setValue(input, forKey: kCIInputImageKey)
         filter?.setValue(level.sharpness, forKey: kCIInputSharpnessKey)
         let out = filter?.outputImage ?? input
-        if let result = ciContext.createCGImage(out, from: input.extent) {
+        if let result = self.ciContext.createCGImage(out, from: input.extent) {
             return UIImage(cgImage: result, scale: 1.0, orientation: .up)
         }
         return UIImage(cgImage: cg, scale: 1.0, orientation: .up)
