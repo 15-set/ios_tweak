@@ -1,0 +1,39 @@
+name: Convert ClarifySR model
+
+on:
+  workflow_dispatch:
+
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Get Real-ESRGAN Core ML converter
+        run: |
+          git clone --depth 1 https://github.com/nohackjustnoobb/Real-ESRGAN-CoreML.git converter
+          cd converter
+          uv sync
+
+      - name: Convert RealESRGAN_x4plus (tile 256, iOS15)
+        run: |
+          cd converter
+          uv run python -m realesrgan \
+            --model RealESRGAN_x4plus \
+            --tile-size 256 \
+            --deployment-target iOS15 \
+            --output "$RUNNER_TEMP/ClarifySR.mlpackage"
+          du -sh "$RUNNER_TEMP/ClarifySR.mlpackage"
+          find "$RUNNER_TEMP/ClarifySR.mlpackage" -type f -exec ls -lh {} \;
+
+      - name: Upload mlpackage
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClarifySR-mlpackage
+          path: ${{ runner.temp }}/ClarifySR.mlpackage
+          if-no-files-found: error
