@@ -32,6 +32,10 @@ static int memGatePct=12;                // kill when kern.memorystatus_level <=
 static BOOL skipNowPlaying=YES;
 static BOOL respectMemKeeper=YES;
 static int keepRecent=2;                 // keep the N most recently used apps
+static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
+static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
+static int emergencyPct=4;               // memorystatus_level <= this % -> emergency
+static NSMutableDictionary *bgSince;     // bid -> when first seen in background (boot seconds)
 static long long kyaPageSize=16384;
 
 static double bootTime(void) {
@@ -220,6 +224,16 @@ static void ReadPrefs(void) {
     keepRecent=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 2;
     if (keepRecent<0) keepRecent=0;
     if (keepRecent>5) keepRecent=5;
+    v=prefs[@"EmergencyClean"];
+    emergencyClean=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    v=prefs[@"EmergencyVmLevel"];
+    emergencyVmLevel=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 2;
+    if (emergencyVmLevel<1) emergencyVmLevel=1;
+    if (emergencyVmLevel>3) emergencyVmLevel=3;
+    v=prefs[@"EmergencyPercent"];
+    emergencyPct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 4;
+    if (emergencyPct<1) emergencyPct=1;
+    if (emergencyPct>15) emergencyPct=15;
 
     memkeeperSet=nil; memkeeperEnabled=NO; memkeeperAllApps=NO;
     if (respectMemKeeper) {
@@ -349,6 +363,13 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     NSSet *keepSet=RecentKeepSet();
     NSString *nowPlaying=skipNowPlaying ? NowPlayingBundle() : nil;
     BOOL killedThisPoll=NO;
+    // 极端压力：不等超时，直接从最久未用的合格 App 开始清，避免内存被吃干
+    BOOL emergency = emergencyClean &&
+        ((mem.vmLevel>=emergencyVmLevel) || (mem.levelPct>=0 && mem.levelPct<=emergencyPct));
+    NSString *emergencyBid=nil, *emergencyWhy=nil;
+    long long emergencyPid=0;
+    double emergencySince=0;
+    if (!bgSince) bgSince=[NSMutableDictionary new];
     NSUInteger allowedCount=0, runningCount=0, bgCount=0, logged=0;
     NSMutableSet *seen = [NSMutableSet setWithCapacity:apps.count];
     for (id app in apps) {
@@ -357,6 +378,7 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         [seen addObject:bid];
         if (!Allowed(bid)) {
             [activeSince removeObjectForKey:bid];
+            [bgSince removeObjectForKey:bid];
             continue;
         }
         allowedCount++;
@@ -368,7 +390,7 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
             pid=ProcessPIDForBundle(bid,processes);
             alive=pid>0;
         }
-        if (!alive) { [activeSince removeObjectForKey:bid]; continue; }
+        if (!alive) { [activeSince removeObjectForKey:bid]; [bgSince removeObjectForKey:bid]; continue; }
         runningCount++;
 
         BOOL bg = !(front!=nil && ![front isEqualToString:kFrontHome] && [bid isEqualToString:front]);
@@ -379,18 +401,30 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
                    bid,pid,(int)bg,front);
         }
 
-        if (!bg) { [activeSince removeObjectForKey:bid]; continue; }
+        if (!bg) { [activeSince removeObjectForKey:bid]; [bgSince removeObjectForKey:bid]; continue; }
         bgCount++;
 
         // 最近使用的 N 个 App：不清理，且重新计时（再次冷却后仍受内存门控）
         if (keepSet && [keepSet containsObject:bid]) {
             [activeSince removeObjectForKey:bid];
+            [bgSince removeObjectForKey:bid];
             continue;
         }
         // 正在后台播放音频的 App：不清理
         if (nowPlaying && [nowPlaying isEqualToString:bid]) {
             [activeSince removeObjectForKey:bid];
+            [bgSince removeObjectForKey:bid];
             continue;
+        }
+
+        if (!bgSince[bid]) bgSince[bid]=@(bootTime());
+
+        // 紧急清理候选：后台最久、且不受任何豁免保护的 App
+        if (emergency) {
+            double since=[bgSince[bid] doubleValue];
+            if (!emergencyBid || since<emergencySince) {
+                emergencyBid=bid; emergencyPid=pid; emergencySince=since;
+            }
         }
 
         if (!activeSince[bid]) {
@@ -421,11 +455,27 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     for (NSString *tracked in [activeSince allKeys]) {
         if (![seen containsObject:tracked]) [activeSince removeObjectForKey:tracked];
     }
+    for (NSString *tracked in [bgSince allKeys]) {
+        if (![seen containsObject:tracked]) [bgSince removeObjectForKey:tracked];
+    }
+
+    // 极端压力：还没到超时时间也要清一个——从最久未用、未被保护的开始
+    if (emergency && !killedThisPoll && emergencyBid) {
+        KYALog(@"[KYATimeout] emergency clean %@ pid=%lld bg=%.0fs (level=%d%% vm=%d free=%lldMB)",
+               emergencyBid,emergencyPid,bootTime()-emergencySince,mem.levelPct,mem.vmLevel,mem.freeMB);
+        Terminate(emergencyBid,emergencyPid);
+        [activeSince removeObjectForKey:emergencyBid];
+        [bgSince removeObjectForKey:emergencyBid];
+        [deferLog removeObjectForKey:emergencyBid];
+        killedThisPoll=YES;
+    }
+
     if (diag) {
-        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d pct=%d keepRecent=%d nowPlaying=%@",
+        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d pct=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@",
                (unsigned long)apps.count,(unsigned long)allowedCount,
                (unsigned long)runningCount,(unsigned long)bgCount,front,
-               mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGatePct,keepRecent,nowPlaying?:@"-");
+               mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGatePct,keepRecent,nowPlaying?:@"-",
+               (int)emergency,emergencyBid?:@"-");
     }
 }
 
@@ -472,6 +522,7 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
         // so switching white/black mode cannot carry stale timers across.
         [deadlines removeAllObjects];
         [deferLog removeAllObjects];
+        [bgSince removeAllObjects];
         if (!enabled) {
             [lastTerm removeAllObjects];
             // Do not keep waking SpringBoard every 15 seconds while disabled.
@@ -496,6 +547,7 @@ __attribute__((constructor)) static void Load(void) {
         deadlines=[NSMutableDictionary new];
         lastTerm=[NSMutableDictionary new];
         deferLog=[NSMutableDictionary new];
+        bgSince=[NSMutableDictionary new];
         recentOrder=[NSMutableArray array];
         long long ps=SysctlLL("hw.pagesize");
         if (ps>0) kyaPageSize=ps;

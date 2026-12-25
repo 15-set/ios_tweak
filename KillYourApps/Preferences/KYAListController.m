@@ -174,6 +174,9 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"保留最近使用 App 数（默认 2，0=关闭）", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"正在播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
     [a addObject:sw(@"尊重 MemKeeper 后台保活名单", @"RespectMemKeeper", @YES)];
+    [a addObject:sw(@"极端内存压力时紧急清理最久未用 App", @"EmergencyClean", @YES)];
+    [a addObject:ed(@"紧急阈值：vm pressure ≥（默认 2）", @"EmergencyVmLevel", @"2")];
+    [a addObject:ed(@"紧急阈值：可用内存 ≤ %（默认 4）", @"EmergencyPercent", @"4")];
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
@@ -181,7 +184,8 @@ static NSArray *KYAInstalledApps(void) {
                     @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
                     @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
                     @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
-                    @"6. 内存感知（beta26）：默认只在内存有压力时才清理，且每轮最多清 1 个；最近使用的 App、正在播放音频的 App、MemKeeper 里勾选保护的 App 都不会被清理。\n"
+                    @"6. 内存感知（beta26/27）：默认只在内存有压力时才清理，且每轮最多清 1 个；最近使用的 App、正在播放音频的 App、MemKeeper 里勾选保护的 App 都不会被清理。\n"
+                    @"7. 紧急清理（beta27）：当 vm_pressure_level ≥ 2 或可用内存 ≤ 4% 时，不等超时，直接清理后台最久、未被保护的 App（仍避开最近使用和播放中的 App），避免内存被吃干引发卡死/重启。\n"
                     @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
        forKey:@"footerText"];
     [a addObject:g3];
