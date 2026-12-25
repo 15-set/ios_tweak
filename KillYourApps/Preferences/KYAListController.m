@@ -209,7 +209,7 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"150")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
-    PSSpecifier *protectedLink = [PSSpecifier preferenceSpecifierNamed:@"保后台豁免名单"
+    PSSpecifier *protectedLink = [PSSpecifier preferenceSpecifierNamed:@"保后台名单"
                                                                   target:self
                                                                      set:nil
                                                                      get:nil
@@ -230,11 +230,11 @@ static NSArray *KYAInstalledApps(void) {
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
     [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
                     @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。\n"
-                    @"默认不清理“保后台豁免名单”；打开“夜间也清理保后台豁免 App”后，夜间保护名单也会参与夜间清理。\n"
+                    @"默认不清理“保后台豁免名单”；打开“夜间也清理保后台名单”后，夜间保护名单也会参与夜间清理。\n"
                     @"时间/超时等蓝色数字可直接点按修改。" forKey:@"footerText"];
     [a addObject:gNight];
     [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
-    [a addObject:sw(@"夜间也清理保后台豁免 App", @"NightCleanProtected", @NO)];
+    [a addObject:sw(@"夜间也清理保后台名单", @"NightCleanProtected", @NO)];
     [a addObject:ed(@"开始时间（0–23 点）", @"NightStartHour", @"23")];
     [a addObject:ed(@"结束时间（0–23 点）", @"NightEndHour", @"7")];
     [a addObject:ed(@"夜间后台超时（分钟）", @"NightTimeoutMin", @"1")];
@@ -462,7 +462,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"保后台豁免名单";
+    self.title = @"保后台名单";
     self.protectedSearchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
     self.protectedSearchBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     self.protectedSearchBar.placeholder = @"搜索要保后台的 App";
@@ -492,7 +492,7 @@ static NSArray *KYAInstalledApps(void) {
     if (!self.protectedApps) self.protectedApps=KYAInstalledApps();
     NSArray *list=[self filteredProtectedApps];
     NSMutableArray *a=[NSMutableArray array];
-    PSSpecifier *head=[PSSpecifier groupSpecifierWithName:[NSString stringWithFormat:@"保后台豁免（已选 %@ 个）", @([self selectedProtectedApps].count)]];
+    PSSpecifier *head=[PSSpecifier groupSpecifierWithName:[NSString stringWithFormat:@"保后台名单（已选 %@ 个）", @([self selectedProtectedApps].count)]];
     [head setProperty:@"勾选的 App 在定期清理、内存压力清理、极端紧急清理、夜间充电保护中全部豁免。蓝色数字是可编辑项。" forKey:@"footerText"];
     [a addObject:head];
     for (NSDictionary *app in list) {
