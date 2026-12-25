@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           export THEOS_PACKAGE_SCHEME=roothide
+          chmod 755 layout/DEBIAN/postinst layout/DEBIAN/prerm
           make clean
           make package FINALPACKAGE=1
           DEB=$(find packages -type f -name '*.deb' -print -quit)
