@@ -40,11 +40,28 @@ enum EnhanceLevel: String, CaseIterable, Identifiable {
         case .strong: return "强化纹理与边缘细节"
         }
     }
+    /// AI 结果占比：保留原图真实纹理，避免 GAN 油画/塑料感
+    var aiWeight: CGFloat {
+        switch self {
+        case .natural: return 0.35
+        case .standard: return 0.52
+        case .strong: return 0.68
+        }
+    }
+    /// 轻度锐化强度（不叠加过度伪影）
     var sharpness: Float {
         switch self {
-        case .natural: return 0.22
-        case .standard: return 0.52
-        case .strong: return 0.88
+        case .natural: return 0.10
+        case .standard: return 0.22
+        case .strong: return 0.36
+        }
+    }
+    /// 细节增强（小半径，恢复发丝/材质观感）
+    var unsharpIntensity: Float {
+        switch self {
+        case .natural: return 0.20
+        case .standard: return 0.38
+        case .strong: return 0.55
         }
     }
 }
@@ -100,6 +117,7 @@ private enum TileOrientation: Int, CaseIterable {
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
 /// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
+/// 1.0.7：真实感混合（原图 Lanczos 底 + 受控 AI 权重 + 小半径细节增强），去油画感；输出上限提到 5120。
 /// 1.0.6：在 1.0.5 纯字节拼接基础上修正整幅上下镜像（真机实证）。
 /// 1.0.5：整条分块/拼接链路改为纯顶左原点 BGRA 字节操作，
 /// 不再使用 CIImage.transformed/cropped/CISourceOverCompositing 做任何坐标换算；
@@ -111,7 +129,7 @@ final class ImageEnhancer {
     private let tileSize = 128
     private let overlap = 16
     private let scale = 4
-    private let maxOutputSide = 4096
+    private let maxOutputSide = 5120
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let queue = DispatchQueue(label: "com.king.clarify.enhancer", qos: .userInitiated)
     private var model: MLModel?
@@ -238,7 +256,7 @@ final class ImageEnhancer {
                 guard let stitched = self.cgImage(from: outData, width: outW, height: outH) else {
                     throw EnhanceError.invalidImage
                 }
-                let result = self.postProcess(stitched, level: level)
+                let result = self.postProcess(stitched, original: scaledCG, level: level)
                 DispatchQueue.main.async {
                     progress(1.0, "完成 · 无水印输出")
                     completion(.success(result))
@@ -478,16 +496,53 @@ final class ImageEnhancer {
         return result
     }
 
-    /// 轻度锐化/对比度整理；不绘制任何文字或水印。
-    private func postProcess(_ cg: CGImage, level: EnhanceLevel) -> UIImage {
-        let input = CIImage(cgImage: cg)
-        let filter = CIFilter(name: "CISharpenLuminance")
-        filter?.setValue(input, forKey: kCIInputImageKey)
-        filter?.setValue(level.sharpness, forKey: kCIInputSharpnessKey)
-        let out = filter?.outputImage ?? input
-        if let result = self.ciContext.createCGImage(out, from: input.extent) {
+    /// 真实感混合：以 Lanczos 放大的原图为底，按档位混入 AI 超分结果，
+    /// 再做小半径细节增强，保留原始皮肤/发丝/材质纹理，杜绝 GAN 油画感。
+    /// 不绘制任何文字或水印。
+    private func postProcess(_ aiCG: CGImage, original baseCG: CGImage, level: EnhanceLevel) -> UIImage {
+        let ai = CIImage(cgImage: aiCG)
+        let factor = CGFloat(ai.extent.width) / CGFloat(max(1, baseCG.width))
+        let scale = CIFilter(name: "CILanczosScaleTransform")
+        scale?.setValue(CIImage(cgImage: baseCG), forKey: kCIInputImageKey)
+        scale?.setValue(factor, forKey: kCIInputScaleKey)
+        scale?.setValue(1.0, forKey: kCIInputAspectRatioKey)
+        let base = (scale?.outputImage ?? CIImage(cgImage: baseCG))
+            .cropped(to: ai.extent)
+
+        let w = level.aiWeight
+        let aiPart = self.weighted(ai, w)
+        let basePart = self.weighted(base, 1.0 - w)
+        let blend = CIFilter(name: "CIAdditionCompositing")
+        blend?.setValue(aiPart, forKey: kCIInputImageKey)
+        blend?.setValue(basePart, forKey: kCIInputBackgroundImageKey)
+        var out = blend?.outputImage ?? ai
+
+        let sharp = CIFilter(name: "CISharpenLuminance")
+        sharp?.setValue(out, forKey: kCIInputImageKey)
+        sharp?.setValue(level.sharpness, forKey: kCIInputSharpnessKey)
+        if let s = sharp?.outputImage { out = s }
+
+        let unsharp = CIFilter(name: "CIUnsharpMask")
+        unsharp?.setValue(out, forKey: kCIInputImageKey)
+        unsharp?.setValue(0.9, forKey: kCIInputRadiusKey)
+        unsharp?.setValue(level.unsharpIntensity, forKey: kCIInputIntensityKey)
+        if let u = unsharp?.outputImage { out = u }
+
+        if let result = self.ciContext.createCGImage(out, from: ai.extent) {
             return UIImage(cgImage: result, scale: 1.0, orientation: .up)
         }
-        return UIImage(cgImage: cg, scale: 1.0, orientation: .up)
+        return UIImage(cgImage: aiCG, scale: 1.0, orientation: .up)
+    }
+
+    /// 线性权重缩放（预乘 alpha 下保持 alpha=1，便于 CIAdditionCompositing 相加）。
+    private func weighted(_ ci: CIImage, _ w: CGFloat) -> CIImage {
+        let m = CIFilter(name: "CIColorMatrix")
+        m?.setValue(ci, forKey: kCIInputImageKey)
+        m?.setValue(CIVector(x: w, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        m?.setValue(CIVector(x: 0, y: w, z: 0, w: 0), forKey: "inputGVector")
+        m?.setValue(CIVector(x: 0, y: 0, z: w, w: 0), forKey: "inputBVector")
+        m?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputAVector")
+        m?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputBiasVector")
+        return m?.outputImage ?? ci
     }
 }
