@@ -1,0 +1,94 @@
+name: Build Clarify IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [clarify-ipa-v1]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout ClarifyApp sources
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ClarifyApp
+          sparse-checkout-cone-mode: true
+          path: repo
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Cache model conversion dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            converter/.cache
+            ~/.cache/uv
+          key: clarify-uv-v1-${{ runner.os }}
+          restore-keys: clarify-uv-${{ runner.os }}-
+
+      - name: Get Real-ESRGAN Core ML converter
+        run: |
+          git clone --depth 1 https://github.com/nohackjustnoobb/Real-ESRGAN-CoreML.git converter
+          cd converter
+          uv sync
+
+      - name: Convert Real-ESRGAN general x4v3 to Core ML (iOS 15)
+        run: |
+          cd converter
+          uv run python -m realesrgan \
+            --model realesr-general-x4v3 \
+            --tile-size 128 \
+            --deployment-target iOS15 \
+            --output "$RUNNER_TEMP/ClarifySR.mlpackage"
+          ls -lh "$RUNNER_TEMP/ClarifySR.mlpackage"
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Assemble and build IPA
+        working-directory: repo/ClarifyApp
+        run: |
+          cp -R "$RUNNER_TEMP/ClarifySR.mlpackage" Clarify/Resources/ClarifySR.mlpackage
+          xcodegen generate
+          xcodebuild -project Clarify.xcodeproj -scheme Clarify \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Compile Core ML model if Xcode skipped it
+        working-directory: repo/ClarifyApp
+        run: |
+          APP="build/Build/Products/Release-iphoneos/Clarify.app"
+          if [ ! -d "$APP/ClarifySR.mlmodelc" ]; then
+            xcrun coremlcompiler compile Clarify/Resources/ClarifySR.mlpackage "$APP"
+          fi
+          test -f "$APP/ClarifySR.mlmodelc/model.coremldata.bin" || test -d "$APP/ClarifySR.mlmodelc"
+
+      - name: Ad-hoc codesign and package IPA
+        working-directory: repo/ClarifyApp
+        run: |
+          APP="build/Build/Products/Release-iphoneos/Clarify.app"
+          codesign --force --deep --sign - --entitlements Clarify/Clarify.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          mkdir -p Payload out
+          rm -rf Payload/Clarify.app
+          cp -R "$APP" Payload/Clarify.app
+          zip -qry out/Clarify-1.0.0-adhoc.ipa Payload
+          shasum -a 256 out/Clarify-1.0.0-adhoc.ipa
+          ls -lh out/Clarify-1.0.0-adhoc.ipa
+          plutil -p Payload/Clarify.app/Info.plist
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clarify-IPA
+          path: repo/ClarifyApp/out/Clarify-1.0.0-adhoc.ipa
+          if-no-files-found: error
