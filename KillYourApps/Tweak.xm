@@ -37,6 +37,7 @@ static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergen
 static int emergencyPct=4;               // memorystatus_level <= this % -> emergency
 static NSMutableDictionary *bgSince;     // bid -> when first seen in background (boot seconds)
 static long long kyaPageSize=16384;
+static long long kyaTotalPages=0;
 
 static double bootTime(void) {
     static mach_timebase_info_data_t t;
@@ -57,11 +58,14 @@ static long long SysctlLL(const char *name) {
     if (sysctlbyname(name,&v,&sz,NULL,0)!=0) return -1;
     return v;
 }
-typedef struct { int levelPct; int vmLevel; long long freeMB; } KYAMemState;
+typedef struct { int levelPct; int vmLevel; int pressurePct; long long freeMB; } KYAMemState;
 static KYAMemState ReadMemState(void) {
     KYAMemState m;
     m.levelPct=SysctlInt("kern.memorystatus_level",-1);
     m.vmLevel=SysctlInt("kern.memorystatus_vm_pressure_level",0);
+    // 内核自己的 pressure 阈值（页数）换算成可用内存百分比，便于对照
+    long long ppg=SysctlLL("kern.memorystatus_available_pages_pressure");
+    m.pressurePct=(ppg>0 && kyaTotalPages>0) ? (int)(ppg*100/kyaTotalPages) : -1;
     long long fp=SysctlLL("vm.page_free_count");
     long long pp=SysctlLL("vm.page_purgeable_count");
     if (fp<0) fp=0;
@@ -69,10 +73,12 @@ static KYAMemState ReadMemState(void) {
     m.freeMB=(fp+pp)*kyaPageSize/1048576;
     return m;
 }
-// 内存是否有压力：vm pressure != normal，或可用页百分比 <= 阈值
+// 内存是否有压力：系统压力等级 >= urgent(2)，或可用内存百分比 <= 阈值。
+// 真机日志实测：kern.memorystatus_vm_pressure_level 在内存充足时也会长期停在 1(warning)，
+// 所以不能拿 != 0 当压力，必须用 >= 2。
 static BOOL MemPressure(const KYAMemState *m) {
     if (!memoryGate) return YES;
-    if (m->vmLevel!=0) return YES;
+    if (m->vmLevel>=2) return YES;
     if (m->levelPct>=0 && m->levelPct<=memGatePct) return YES;
     return NO;
 }
@@ -196,9 +202,10 @@ static BOOL Allowed(NSString *bid) {
     id list=prefs[listKey]; BOOL selected=[list isKindOfClass:NSArray.class] && [list containsObject:bid];
     return white?selected:!selected;
 }
+// 默认后台超时：5 分钟（用户仍可在每个 App 下自行改成 1 分钟 ~ 10080 分钟）
 static double KYADuration(NSString *bid) {
     id map=prefs[@"Timeouts"], v=[map isKindOfClass:NSDictionary.class]?map[bid]:nil;
-    double n=[v respondsToSelector:@selector(doubleValue)]?[v doubleValue]:1;
+    double n=[v respondsToSelector:@selector(doubleValue)]?[v doubleValue]:5;
     if (!isfinite(n) || n<1) n=1;
     return MIN(n,10080)*60;
 }
@@ -213,7 +220,7 @@ static void ReadPrefs(void) {
     v=prefs[@"MemoryGate"];
     memoryGate=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"MemoryGatePercent"];
-    memGatePct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 12;
+    memGatePct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 15;
     if (memGatePct<1) memGatePct=1;
     if (memGatePct>50) memGatePct=50;
     v=prefs[@"SkipNowPlaying"];
@@ -231,7 +238,7 @@ static void ReadPrefs(void) {
     if (emergencyVmLevel<1) emergencyVmLevel=1;
     if (emergencyVmLevel>3) emergencyVmLevel=3;
     v=prefs[@"EmergencyPercent"];
-    emergencyPct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 4;
+    emergencyPct=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 8;
     if (emergencyPct<1) emergencyPct=1;
     if (emergencyPct>15) emergencyPct=15;
 
@@ -439,8 +446,8 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
                     if (bootTime()-last>=60) {
                         if (!deferLog) deferLog=[NSMutableDictionary new];
                         deferLog[bid]=@(bootTime());
-                        KYALog(@"[KYATimeout] deferred %@ (no pressure: level=%d%% vm=%d free=%lldMB gate=%d pct=%d)",
-                               bid,mem.levelPct,mem.vmLevel,mem.freeMB,(int)memoryGate,memGatePct);
+                        KYALog(@"[KYATimeout] deferred %@ (no pressure: level=%d%% vm=%d free=%lldMB gate=%d pct=%d pressPct=%d)",
+                               bid,mem.levelPct,mem.vmLevel,mem.freeMB,(int)memoryGate,memGatePct,mem.pressurePct);
                     }
                     continue;
                 }
@@ -471,10 +478,10 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     }
 
     if (diag) {
-        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d pct=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@",
+        KYALog(@"[KYATimeout] poll apps=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressPct=%d pressure=%d gate=%d pct=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@",
                (unsigned long)apps.count,(unsigned long)allowedCount,
                (unsigned long)runningCount,(unsigned long)bgCount,front,
-               mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGatePct,keepRecent,nowPlaying?:@"-",
+               mem.levelPct,mem.vmLevel,mem.freeMB,mem.pressurePct,(int)pressure,(int)memoryGate,memGatePct,keepRecent,nowPlaying?:@"-",
                (int)emergency,emergencyBid?:@"-");
     }
 }
@@ -561,6 +568,8 @@ __attribute__((constructor)) static void Load(void) {
         recentOrder=[NSMutableArray array];
         long long ps=SysctlLL("hw.pagesize");
         if (ps>0) kyaPageSize=ps;
+        long long memsz=SysctlLL("hw.memsize");
+        if (memsz>0 && kyaPageSize>0) kyaTotalPages=memsz/kyaPageSize;
         ReadPrefs();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);

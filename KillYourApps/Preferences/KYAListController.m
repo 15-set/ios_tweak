@@ -139,22 +139,6 @@ static NSArray *KYAInstalledApps(void) {
         [s setProperty:@"com.king.killyourapps/ReloadPrefs" forKey:@"PostNotification"];
         return s;
     };
-
-    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
-    [g1 setProperty:@"关闭总开关后，所有后台计时与清理行为全部停止。" forKey:@"footerText"];
-    [a addObject:g1];
-    [a addObject:sw(@"总开关", @"Enabled", @YES)];
-
-    PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式"];
-    [g2 setProperty:@"白名单模式：只有勾选的应用会被清理。\n黑名单模式：勾选的应用不会被清理，其余应用都会在超时后被清理。" forKey:@"footerText"];
-    [a addObject:g2];
-    [a addObject:sw(@"白名单模式（关闭则为黑名单模式）", @"WhitelistMode", @NO)];
-
-    PSSpecifier *gm = [PSSpecifier groupSpecifierWithName:@"内存感知清理（beta26 新增）"];
-    [gm setProperty:@"开启后，App 超过后台超时时间也不会立刻被杀，只有系统内存有压力时才清理；内存宽裕时保留在后台。\n判定：kern.memorystatus_vm_pressure_level ≠ 0，或 kern.memorystatus_level（可用内存百分比）≤ 阈值。\n关闭“仅在内存紧张时清理”则恢复旧版：到时间就杀。" forKey:@"footerText"];
-    [a addObject:gm];
-    [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
-
     PSSpecifier *(^ed)(NSString *, NSString *, NSString *) = ^PSSpecifier *(NSString *name, NSString *key, NSString *def) {
         PSSpecifier *s = [PSSpecifier preferenceSpecifierNamed:name
                                                         target:self
@@ -170,27 +154,19 @@ static NSArray *KYAInstalledApps(void) {
         [s setProperty:@(UIKeyboardTypeNumberPad) forKey:@"keyboardType"];
         return s;
     };
-    [a addObject:ed(@"内存压力阈值（可用 %，默认 12）", @"MemoryGatePercent", @"12")];
-    [a addObject:ed(@"保留最近使用 App 数（默认 2，0=关闭）", @"KeepRecentCount", @"2")];
-    [a addObject:sw(@"正在播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
-    [a addObject:sw(@"尊重 MemKeeper 后台保活名单", @"RespectMemKeeper", @YES)];
-    [a addObject:sw(@"极端内存压力时紧急清理最久未用 App", @"EmergencyClean", @YES)];
-    [a addObject:ed(@"紧急阈值：vm pressure ≥（默认 2）", @"EmergencyVmLevel", @"2")];
-    [a addObject:ed(@"紧急阈值：可用内存 ≤ %（默认 4）", @"EmergencyPercent", @"4")];
 
-    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
-    [g3 setProperty:@"1. 打开总开关，并按需选择白名单或黑名单模式。\n"
-                    @"2. 进入下方「应用规则」，可搜索并勾选应用。\n"
-                    @"3. 在每个应用下方填写后台超时时间，单位为分钟，最小 1 分钟，默认 1 分钟。\n"
-                    @"4. 应用切到后台开始计时，达到设定时间后自动清理；切回前台会立即清零重新计时。\n"
-                    @"5. 修改设置后无需重启，切换应用模式后请重新进入应用一次使其生效。\n"
-                    @"6. 内存感知（beta26/27）：默认只在内存有压力时才清理，且每轮最多清 1 个；最近使用的 App、正在播放音频的 App、MemKeeper 里勾选保护的 App 都不会被清理。\n"
-                    @"7. 紧急清理（beta27）：当 vm_pressure_level ≥ 2 或可用内存 ≤ 4% 时，不等超时，直接清理后台最久、未被保护的 App（仍避开最近使用和播放中的 App），避免内存被吃干引发卡死/重启。\n"
-                    @"提示：系统关键进程与 SpringBoard 本身不会被清理。"
-       forKey:@"footerText"];
-    [a addObject:g3];
+    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
+    [g1 setProperty:@"关闭后，所有后台计时与清理行为停止。" forKey:@"footerText"];
+    [a addObject:g1];
+    [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
-    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则"
+    PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式与应用规则"];
+    [g2 setProperty:@"白名单：只有勾选的 App 会被清理。\n"
+                    @"黑名单：勾选的不会被清理，其余 App 超时后被清理。\n"
+                    @"每个 App 的后台超时默认 5 分钟，可自行设置 1～10080 分钟。" forKey:@"footerText"];
+    [a addObject:g2];
+    [a addObject:sw(@"白名单模式（关闭=黑名单）", @"WhitelistMode", @NO)];
+    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"应用规则（App 与超时）"
                                                        target:self
                                                           set:nil
                                                           get:nil
@@ -198,6 +174,34 @@ static NSArray *KYAInstalledApps(void) {
                                                          cell:PSLinkCell
                                                          edit:nil];
     [a addObject:link];
+
+    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存感知清理"];
+    [g3 setProperty:@"开启后，App 到期也要等内存有压力才清理；内存宽裕就留在后台。\n"
+                    @"判定：可用内存 % ≤ 阈值（默认 15%，与内核 pressure 阈值同量级），或系统压力等级 ≥ urgent(2)。\n"
+                    @"关闭 = 旧版：到时间就杀。\n"
+                    @"有压力时每 5 秒检查一次，平时 15 秒。" forKey:@"footerText"];
+    [a addObject:g3];
+    [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
+    [a addObject:ed(@"压力阈值（可用内存 %）", @"MemoryGatePercent", @"15")];
+    [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
+    [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
+    [a addObject:sw(@"尊重 MemKeeper 保活名单", @"RespectMemKeeper", @YES)];
+
+    PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
+    [g4 setProperty:@"压力等级 ≥ 设定值，或可用内存 % ≤ 设定值时，不等超时，直接清理“后台最久且未被保护”的 App（仍避开最近使用与播放中的），避免内存耗尽卡死/重启。\n"
+                    @"默认：等级 ≥ 2、可用 ≤ 8%（内核 critical 在 4% 左右，所以要早于它动手）。" forKey:@"footerText"];
+    [a addObject:g4];
+    [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
+    [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
+    [a addObject:ed(@"触发：可用内存 ≤ %", @"EmergencyPercent", @"8")];
+
+    PSSpecifier *g5 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
+    [g5 setProperty:@"1. 打开总开关，按需选择白名单或黑名单。\n"
+                    @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
+                    @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
+                    @"4. 最近使用的 App、播放音频的 App、MemKeeper 保护的 App 不会被清理。\n"
+                    @"5. 系统关键进程与 SpringBoard 本身不会被清理。" forKey:@"footerText"];
+    [a addObject:g5];
 
     _specifiers = [a copy];
     return _specifiers;
@@ -318,9 +322,9 @@ static NSArray *KYAInstalledApps(void) {
                                                              edit:nil];
         [time setProperty:kKYADomain forKey:@"defaults"];
         [time setProperty:[@"timeout." stringByAppendingString:bid] forKey:@"key"];
-        [time setProperty:@"1" forKey:@"default"];
+        [time setProperty:@"5" forKey:@"default"];
         [time setProperty:@(UIKeyboardTypeNumberPad) forKey:@"keyboardType"];
-        [time setProperty:@"1" forKey:@"placeholder"];
+        [time setProperty:@"5" forKey:@"placeholder"];
         [time setProperty:bid forKey:@"KYAAppID"];
         [a addObject:time];
     }
@@ -357,7 +361,7 @@ static NSArray *KYAInstalledApps(void) {
     }
     if ([key hasPrefix:@"timeout."]) {
         id v = [p[@"Timeouts"] isKindOfClass:NSDictionary.class] ? p[@"Timeouts"][[key substringFromIndex:8]] : nil;
-        return v ?: @"1";
+        return v ?: @"5";
     }
     return p[key] ?: [s propertyForKey:@"default"];
 }
@@ -374,7 +378,7 @@ static NSArray *KYAInstalledApps(void) {
         p[listKey] = set.allObjects;
     } else if ([key hasPrefix:@"timeout."]) {
         NSMutableDictionary *d = [p[@"Timeouts"] isKindOfClass:NSDictionary.class] ? [p[@"Timeouts"] mutableCopy] : [NSMutableDictionary dictionary];
-        double n = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 1;
+        double n = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 5;
         if (!isfinite(n) || n < 1) n = 1;
         if (n > 10080) n = 10080;
         d[[key substringFromIndex:8]] = @((NSInteger)n);
