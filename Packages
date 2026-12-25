@@ -173,6 +173,23 @@ Description: 手机亮屏 - 自包含插件，内置计时引擎，无需再装�
 Name: 手机亮屏
 Author: Ntonia, King
 
+Package: com.15set.autovpncontrol
+Architecture: iphoneos-arm64e
+Version: 0.4.24+king3
+Maintainer: King
+Installed-Size: 508
+Depends: mobilesubstrate, preferenceloader
+Filename: debs/AutoVPNControl-0.4.24-king3_iphoneos-arm64e.deb
+Size: 67386
+MD5sum: 4057385a2995dc7ec05513603e747001
+SHA1: 632befde4982527dd30750b4c9c570c6d7cb22ff
+SHA256: fccc09d2c1ec990ea3b5c1d686dc36238a8ff4fd947d3c1aeceece4491704bb5
+SHA512: 26c44ede2a06b14da81859fbd076ec45319c87ca04ffd01d9b647973b4d2182ec6ebfd2b5f4150bdfd7a0a5ac682a98b00434b814718999c749f5fe95a1bcc0f
+Section: Tweaks
+Description: 自动匹配最近连接过的 VPN：按需为指定 App 自动连接或断开，支持 Wi-Fi 例外与手动连接保护。
+Name: AutoVPN Control
+Author: King
+
 Package: com.huayuarc.cputhermal
 Architecture: iphoneos-arm64
 Version: 1.6.2-286
