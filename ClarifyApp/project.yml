@@ -1,0 +1,58 @@
+name: Clarify
+options:
+  bundleIdPrefix: com.king
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SDKROOT: iphoneos
+    CLANG_ENABLE_MODULES: YES
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    ENABLE_NS_ASSERTIONS: NO
+    VALIDATE_PRODUCT: YES
+
+targets:
+  Clarify:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Clarify
+        excludes:
+          - "Clarify/Info.plist"
+          - "Clarify/Clarify.entitlements"
+    info:
+      path: Clarify/Info.plist
+      properties:
+        CFBundleDisplayName: 澄像
+        CFBundleName: Clarify
+        CFBundleIdentifier: com.king.clarify
+        CFBundleShortVersionString: 1.0.0
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryUsageDescription: "用于读取你选择的照片进行本机 AI 画质增强。"
+        NSPhotoLibraryAddUsageDescription: "用于将增强后的无水印照片保存到系统相册。"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    entitlements:
+      path: Clarify/Clarify.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: Clarify
+        PRODUCT_BUNDLE_IDENTIFIER: com.king.clarify
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_ENTITLEMENTS: Clarify/Clarify.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
