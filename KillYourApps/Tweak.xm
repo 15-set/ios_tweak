@@ -559,7 +559,11 @@ static void StartPoll(void) {
 static NSString *RuleSignature(void) {
     id w=prefs[@"WhitelistMode"];
     id wl=prefs[@"WhitelistApps"], bl=prefs[@"BlacklistApps"], to=prefs[@"Timeouts"];
-    return [NSString stringWithFormat:@"%@|%@|%@|%@",w?:"-",wl?:"-",bl?:"-",to?:"-"];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@",
+            w ? [w description] : @"-",
+            wl ? [wl description] : @"-",
+            bl ? [bl description] : @"-",
+            to ? [to description] : @"-"];
 }
 
 static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef info) {
