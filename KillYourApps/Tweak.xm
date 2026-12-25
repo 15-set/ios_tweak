@@ -576,7 +576,7 @@ static void Poll(void) {
         BOOL prevNight=sNightActive;
         sNightActive=nightGuard && InNightWindow() && IsCharging();
         if (sNightActive!=prevNight) {
-            [activeSince removeAllObjects];
+            [deadlines removeAllObjects];
             [deferLog removeAllObjects];
             KYALog(@"[KYATimeout] night-charge guard %@ (window=%02d-%02d timeout=%.0fmin locked=%d)",
                    sNightActive?@"ON":@"OFF", nightStart, nightEnd, nightTimeoutMin, (int)locked);
