@@ -22,7 +22,6 @@ static NSString *const PrefPath=@"/var/mobile/Library/Preferences/com.king.killy
 static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
 static NSString *const kFrontHome=@"@home";
 
-static NSMutableDictionary *deadlines;   // bid -> expiry (seconds since boot, double)
 static NSMutableDictionary *lastTerm;    // bid -> pid (NSNumber) awaiting confirmation
 static dispatch_source_t pollTimer;
 static BOOL enabled=NO;
@@ -32,15 +31,12 @@ static unsigned long diagTick=0;
 
 // ---- memory-aware cleanup (beta26) ----
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
-static NSMutableDictionary *deferLog;    // bid -> last "deferred" log time
-static BOOL memoryGate=YES;              // only kill when memory has pressure
-static int memGateMB=150;                // kill when free+purgeable MB <= this
+static int memGateMB=150;                // clean when free+purgeable MB <= this
 static BOOL skipNowPlaying=YES;
 static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
 static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
 static int emergencyMB=80;               // free+purgeable MB <= this -> emergency
-static BOOL emergencyAllApps=YES;        // emergency ignores whitelist (default on)
 static int lockToken=0;                  // com.apple.springboard.lockstate
 static BOOL nightGuard=NO;               // night charging guard
 static int nightStart=23, nightEnd=7;    // hours (0-23), window may cross midnight
@@ -85,8 +81,7 @@ static KYAMemState ReadMemState(void) {
 // 真机日志显示 level% 滞后：free 只剩 44MB 时 level 仍报 38%；所以门控用 freeMB。
 // vm_pressure_level 在内存充足时也会长期停在 1(warning)，故只把 >=2 当压力。
 static BOOL MemPressure(const KYAMemState *m) {
-    if (sNightActive) return YES;   // 夜间充电保护：不看内存，到期就清
-    if (!memoryGate) return YES;
+    if (sNightActive) return YES;   // 夜间充电保护：不看内存阈值
     if (m->vmLevel>=2) return YES;
     if (m->freeMB<=memGateMB) return YES;
     return NO;
@@ -96,12 +91,6 @@ static BOOL IsLocked(void) {
     uint64_t state=0;
     if (notify_get_state(lockToken,&state)!=NOTIFY_STATUS_OK) return NO;
     return state!=0;
-}
-static BOOL WhiteMode(void) {
-    // 默认白名单（只清理勾选的 App，名单为空=什么都不清理）
-    id w=prefs[@"WhitelistMode"];
-    if (w==nil) return YES;
-    return [w respondsToSelector:@selector(boolValue)] ? [w boolValue] : YES;
 }
 static BOOL IsCharging(void) {
     BOOL charging=NO;
@@ -247,35 +236,6 @@ static BOOL Protected(NSString *bid) {
     if (IsProtectedListApp(bid) && !(sNightActive && nightCleanProtected)) return YES;
     return NO;
 }
-static BOOL Allowed(NSString *bid) {
-    if (!enabled) return NO;
-    if (sNightActive && nightCleanProtected && IsProtectedListApp(bid)) return YES;
-    if (Protected(bid)) return NO;
-    BOOL white=WhiteMode();
-    NSString *listKey=white?@"WhitelistApps":@"BlacklistApps";
-    id list=prefs[listKey]; BOOL selected=[list isKindOfClass:NSArray.class] && [list containsObject:bid];
-    return white?selected:!selected;
-}
-// 默认后台超时：5 分钟（用户仍可在每个 App 下自行改成 1 分钟 ~ 10080 分钟）
-// 紧急清理候选：黑名单中勾选的 App 永不紧急清；白名单模式默认紧急时忽略白名单，
-// 这样白名单为空（不做定期清理）时，仍然保留内存压力兜底。
-static BOOL EmergencyAllowed(NSString *bid) {
-    if (!enabled || Protected(bid)) return NO;
-    // 黑名单里的 App 视为“永远不清理”的全局保护名单：任何模式、紧急清理都不动它
-    id bl=prefs[@"BlacklistApps"];
-    if ([bl isKindOfClass:NSArray.class] && [bl containsObject:bid]) return NO;
-    BOOL white=WhiteMode();
-    if (white && emergencyAllApps) return YES;
-    return Allowed(bid);
-}
-static double KYADuration(NSString *bid) {
-    if (sNightActive) return nightTimeoutMin*60;   // 夜间充电保护：所有 App 用夜间超时
-    id map=prefs[@"Timeouts"], v=[map isKindOfClass:NSDictionary.class]?map[bid]:nil;
-    double n=[v respondsToSelector:@selector(doubleValue)]?[v doubleValue]:5;
-    if (!isfinite(n) || n<1) n=1;
-    return MIN(n,10080)*60;
-}
-
 static void ReadPrefs(void) {
     NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:PrefPath];
     prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
@@ -283,8 +243,6 @@ static void ReadPrefs(void) {
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
 
     id v;
-    v=prefs[@"MemoryGate"];
-    memoryGate=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"MemoryGateMB"];
     memGateMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 150;
     if (memGateMB<30) memGateMB=30;
@@ -305,8 +263,6 @@ static void ReadPrefs(void) {
     emergencyMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 80;
     if (emergencyMB<20) emergencyMB=20;
     if (emergencyMB>1500) emergencyMB=1500;
-    v=prefs[@"EmergencyAllApps"];
-    emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"NightChargeGuard"];
     nightGuard=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
     v=prefs[@"NightStartHour"];
@@ -330,26 +286,14 @@ static void ReadPrefs(void) {
 static void LogPrefsDiag(void) {
     @try {
         BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:PrefPath];
-        id bl=prefs[@"BlacklistApps"], wh=prefs[@"WhitelistApps"], to=prefs[@"Timeouts"];
-        NSUInteger blc=[bl isKindOfClass:NSArray.class]?[bl count]:0;
-        NSUInteger whc=[wh isKindOfClass:NSArray.class]?[wh count]:0;
-        NSUInteger toc=[to isKindOfClass:NSDictionary.class]?[to count]:0;
-        KYALog(@"[KYATimeout] prefs file=%d enabled=%d mode=%@ black=%lu white=%lu timeouts=%lu",
-               (int)exists, (int)enabled, WhiteMode()?@"white":@"black",
-               (unsigned long)blc,(unsigned long)whc,(unsigned long)toc);
-        KYALog(@"[KYATimeout] nightGuard=%d window=%02d-%02d timeout=%.0fmin emergencyAllApps=%d",
-               (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)emergencyAllApps);
         id protectedApps=prefs[@"ProtectedApps"];
         unsigned long protectedCount=[protectedApps isKindOfClass:NSArray.class]?[(NSArray *)protectedApps count]:0;
-        KYALog(@"[KYATimeout] protectedApps=%lu",protectedCount);
-        if (toc) {
-            NSMutableString *s=[NSMutableString string];
-            [to enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){
-                if (s.length>300) { *stop=YES; return; }
-                [s appendFormat:@"%@=%@ ",k,v];
-            }];
-            KYALog(@"[KYATimeout] timeouts %@",s);
-        }
+        NSString *plist=[protectedApps isKindOfClass:NSArray.class] ? [(NSArray *)protectedApps componentsJoinedByString:@","] : @"";
+        KYALog(@"[KYATimeout] prefs file=%d enabled=%d protectedApps=%lu list=%@",
+               (int)exists,(int)enabled,protectedCount,plist.length?plist:@"(none)");
+        KYALog(@"[KYATimeout] gateMB=%d emergencyMB=%d emerVm=%d keepRecent=%d skipPlaying=%d nightGuard=%d window=%02d-%02d nightTimeout=%.0fmin nightCleanProtected=%d",
+               memGateMB, emergencyMB, emergencyVmLevel, keepRecent, (int)skipNowPlaying,
+               (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)nightCleanProtected);
     } @catch (__unused NSException *e) {}
 }
 
@@ -435,7 +379,7 @@ static long long ProcessPIDForBundle(NSString *bid, NSArray *procs) {
     return 0;
 }
 
-static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *processes, NSString *front, BOOL diag) {
+static void AppsPoll(NSArray *apps, NSArray *processes, NSString *front, BOOL diag) {
     if (!front) {
         if (diag) KYALog(@"[KYATimeout] front unknown, skip round");
         return;
@@ -444,136 +388,86 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
     BOOL pressure=MemPressure(&mem);
     NSSet *keepSet=RecentKeepSet();
     NSString *nowPlaying=skipNowPlaying ? NowPlayingBundle() : nil;
-    BOOL killedThisPoll=NO;
-    // 极端压力：不等超时，直接从最久未用的合格 App 开始清，避免内存被吃干
-    BOOL emergency = emergencyClean &&
+    // 紧急状态：可以无视“保留最近使用”限制（保后台名单、播放中仍豁免）
+    BOOL emergency=emergencyClean &&
         ((mem.vmLevel>=emergencyVmLevel) || (mem.freeMB<=emergencyMB));
-    NSString *emergencyBid=nil;
-    long long emergencyPid=0;
-    double emergencySince=0;
+    NSString *candBid=nil;
+    long long candPid=0;
+    double candSince=0;
     if (!bgSince) bgSince=[NSMutableDictionary new];
-    NSUInteger allowedCount=0, runningCount=0, bgCount=0, logged=0;
-    NSMutableSet *seen = [NSMutableSet setWithCapacity:apps.count];
+    NSUInteger eligibleCount=0, runningCount=0, bgCount=0, logged=0;
+    NSMutableSet *seen=[NSMutableSet setWithCapacity:apps.count];
     for (id app in apps) {
         NSString *bid=Obj(app,@"bundleIdentifier");
         if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
         [seen addObject:bid];
-        BOOL allowed=Allowed(bid);
-        BOOL emerCand=emergencyClean && EmergencyAllowed(bid);
-        if (!allowed && !emerCand) {
-            [activeSince removeObjectForKey:bid];
-            [bgSince removeObjectForKey:bid];
-            continue;
-        }
-        if (allowed) allowedCount++;
+        if (Protected(bid)) { [bgSince removeObjectForKey:bid]; continue; }
+        eligibleCount++;
 
         BOOL pidValid=NO;
         long long pid=IntVal(app,@"pid",&pidValid);
-        BOOL alive = pidValid && ProcessAlive(pid);
+        BOOL alive=pidValid && ProcessAlive(pid);
         if (!alive) {
             pid=ProcessPIDForBundle(bid,processes);
             alive=pid>0;
         }
-        if (!alive) { [activeSince removeObjectForKey:bid]; [bgSince removeObjectForKey:bid]; continue; }
+        if (!alive) { [bgSince removeObjectForKey:bid]; continue; }
         runningCount++;
 
         BOOL bg = !(front!=nil && ![front isEqualToString:kFrontHome] && [bid isEqualToString:front]);
-
         if (diag && logged<8) {
             logged++;
             KYALog(@"[KYATimeout] app %@ pid=%lld alive=1 bg=%d front=%@",
                    bid,pid,(int)bg,front);
         }
-
-        if (!bg) { [activeSince removeObjectForKey:bid]; [bgSince removeObjectForKey:bid]; continue; }
+        if (!bg) { [bgSince removeObjectForKey:bid]; continue; }
         bgCount++;
-        if (!bgSince[bid]) bgSince[bid]=@(bootTime());   // 先记后台起点，豁免期间也继续累计
+        if (!bgSince[bid]) bgSince[bid]=@(bootTime());   // 豁免期间也继续累计后台时长
 
-        // 最近使用的 N 个 App：不清理，且重新计时（再次冷却后仍受内存门控）
-        if (keepSet && [keepSet containsObject:bid]) {
-            [activeSince removeObjectForKey:bid];
-            if (!emerCand) [bgSince removeObjectForKey:bid];
-            continue;
-        }
-        // 正在后台播放音频的 App：不清理
-        if (nowPlaying && [nowPlaying isEqualToString:bid]) {
-            [activeSince removeObjectForKey:bid];
-            if (!emerCand) [bgSince removeObjectForKey:bid];
-            continue;
-        }
+        // 豁免：最近使用（仅非紧急时豁免）、播放中
+        if (!emergency && keepSet && [keepSet containsObject:bid]) continue;
+        if (nowPlaying && [nowPlaying isEqualToString:bid]) continue;
 
-        // 紧急清理候选：无论当前有没有压力都记着后台时长，真正紧急时按“后台最久”选
-        if (emerCand) {
-            double since=[bgSince[bid] doubleValue];
-            if (!emergencyBid || since<emergencySince) {
-                emergencyBid=bid; emergencyPid=pid; emergencySince=since;
-            }
+        double since=[bgSince[bid] doubleValue];
+        if (!candBid || since<candSince) {
+            candBid=bid; candPid=pid; candSince=since;
         }
-        if (!allowed) continue;   // 不在定期清理名单里：只参与紧急清理，不设超时
-
-        if (!activeSince[bid]) {
-            activeSince[bid]=@(bootTime()+KYADuration(bid));
-            KYALog(@"[KYATimeout] deadline set %@ pid=%lld in %.0fs",bid,pid,KYADuration(bid));
-        } else {
-            double exp=[activeSince[bid] doubleValue];
-            if (bootTime() >= exp) {
-                if (!pressure) {
-                    // 内存宽裕：到期也不杀，保留到期时间；一旦有压力立刻清理
-                    double last=[deferLog[bid] doubleValue];
-                    if (bootTime()-last>=60) {
-                        if (!deferLog) deferLog=[NSMutableDictionary new];
-                        deferLog[bid]=@(bootTime());
-                        KYALog(@"[KYATimeout] deferred %@ (no pressure: free=%lldMB vm=%d gate=%d gateMB=%d)",
-                               bid,mem.freeMB,mem.vmLevel,(int)memoryGate,memGateMB);
-                    }
-                    continue;
-                }
-                if (killedThisPoll && memoryGate) continue;  // 压力感知模式：每轮最多清 1 个
-                Terminate(bid,pid);
-                [activeSince removeObjectForKey:bid];
-                [deferLog removeObjectForKey:bid];
-                killedThisPoll=YES;
-            }
-        }
-    }
-    for (NSString *tracked in [activeSince allKeys]) {
-        if (![seen containsObject:tracked]) [activeSince removeObjectForKey:tracked];
     }
     for (NSString *tracked in [bgSince allKeys]) {
         if (![seen containsObject:tracked]) [bgSince removeObjectForKey:tracked];
     }
 
-    // 极端压力：还没到超时时间也要清一个——从最久未用、未被保护的开始
-    if (emergency && !killedThisPoll && emergencyBid) {
-        KYALog(@"[KYATimeout] emergency clean %@ pid=%lld bg=%.0fs (free=%lldMB vm=%d)",
-               emergencyBid,emergencyPid,bootTime()-emergencySince,mem.freeMB,mem.vmLevel);
-        Terminate(emergencyBid,emergencyPid);
-        [activeSince removeObjectForKey:emergencyBid];
-        [bgSince removeObjectForKey:emergencyBid];
-        [deferLog removeObjectForKey:emergencyBid];
-        killedThisPoll=YES;
+    if (pressure && candBid) {
+        BOOL ok=YES;
+        // 夜间充电保护：后台时长达到“夜间超时”才清
+        if (sNightActive && (bootTime()-candSince) < nightTimeoutMin*60) ok=NO;
+        if (ok) {
+            KYALog(@"[KYATimeout] %@ clean %@ pid=%lld bg=%.0fs (free=%lldMB vm=%d)",
+                   emergency?@"emergency":@"pressure", candBid, candPid,
+                   bootTime()-candSince, mem.freeMB, mem.vmLevel);
+            Terminate(candBid,candPid);
+            [bgSince removeObjectForKey:candBid];
+        }
     }
 
     if (diag) {
-        KYALog(@"[KYATimeout] poll n=%lu allowed=%lu running=%lu bg=%lu front=%@ mem level=%d%% vm=%d free=%lldMB pressure=%d gate=%d gateMB=%d keepRecent=%d nowPlaying=%@ emergency=%d emerBid=%@ night=%d emeAll=%d",
-               (unsigned long)apps.count,(unsigned long)allowedCount,
+        KYALog(@"[KYATimeout] poll n=%lu eligible=%lu running=%lu bg=%lu front=%@ free=%lldMB vm=%d pressure=%d emergency=%d cand=%@ keepRecent=%d nowPlaying=%@ night=%d",
+               (unsigned long)apps.count,(unsigned long)eligibleCount,
                (unsigned long)runningCount,(unsigned long)bgCount,front,
-               mem.levelPct,mem.vmLevel,mem.freeMB,(int)pressure,(int)memoryGate,memGateMB,keepRecent,nowPlaying?:@"-",
-               (int)emergency,emergencyBid?:@"-",(int)sNightActive,(int)emergencyAllApps);
+               mem.freeMB,mem.vmLevel,(int)pressure,(int)emergency,candBid?:@"-",
+               keepRecent,nowPlaying?:@"-",(int)sNightActive);
     }
 }
 
 static void Poll(void) {
     @autoreleasepool { @try {
-        if (!enabled) { [deadlines removeAllObjects]; return; }
+        if (!enabled) return;
         pollTick++;
         BOOL locked=IsLocked();
         // 夜间充电保护：在时间窗口内且正在充电 -> 不看内存门控，按夜间超时清理
         BOOL prevNight=sNightActive;
         sNightActive=nightGuard && InNightWindow() && IsCharging();
         if (sNightActive!=prevNight) {
-            [deadlines removeAllObjects];
-            [deferLog removeAllObjects];
             KYALog(@"[KYATimeout] night-charge guard %@ (window=%02d-%02d timeout=%.0fmin locked=%d)",
                    sNightActive?@"ON":@"OFF", nightStart, nightEnd, nightTimeoutMin, (int)locked);
         }
@@ -609,7 +503,7 @@ static void Poll(void) {
         NSString *front=FrontState();
         if (!front && locked) front=kFrontHome;   // 锁屏且识别不到前台时，按回到桌面处理
         BumpRecent(front);
-        AppsPoll(deadlines,apps,processes,front,diag);
+        AppsPoll(apps,processes,front,diag);
     } @catch (__unused NSException *e) { KYALog(@"[KYATimeout] poll exception"); } }
 }
 
@@ -622,29 +516,10 @@ static void StartPoll(void) {
     dispatch_resume(pollTimer);
 }
 
-static NSString *RuleSignature(void) {
-    id w=prefs[@"WhitelistMode"];
-    id wl=prefs[@"WhitelistApps"], bl=prefs[@"BlacklistApps"], to=prefs[@"Timeouts"], pa=prefs[@"ProtectedApps"];
-    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@",
-            w ? [w description] : @"-",
-            wl ? [wl description] : @"-",
-            bl ? [bl description] : @"-",
-            to ? [to description] : @"-",
-            pa ? [pa description] : @"-"];
-}
-
 static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef info) {
     (void)c;(void)o;(void)n;(void)obj;(void)info;
     dispatch_async(dispatch_get_main_queue(),^{
-        NSString *sigBefore=RuleSignature();
         ReadPrefs();
-        NSString *sigAfter=RuleSignature();
-        // 只有名单/模式/超时规则变化时才清空计时；改内存阈值等无关开关不会重置倒计时。
-        if (![sigBefore isEqualToString:sigAfter]) {
-            [deadlines removeAllObjects];
-            [deferLog removeAllObjects];
-            [bgSince removeAllObjects];
-        }
         if (!enabled) {
             [lastTerm removeAllObjects];
             // Do not keep waking SpringBoard every 15 seconds while disabled.
@@ -666,9 +541,7 @@ __attribute__((constructor)) static void Load(void) {
     dispatch_async(dispatch_get_main_queue(),^{ @autoreleasepool { @try {
         NSOperatingSystemVersion v=NSProcessInfo.processInfo.operatingSystemVersion;
         if (v.majorVersion!=15) return;
-        deadlines=[NSMutableDictionary new];
         lastTerm=[NSMutableDictionary new];
-        deferLog=[NSMutableDictionary new];
         bgSince=[NSMutableDictionary new];
         recentOrder=[NSMutableArray array];
         long long ps=SysctlLL("hw.pagesize");

@@ -1,8 +1,8 @@
 Package: com.king.killyourapps
 Name: KillYourApps
-Version: 2.0.0~beta40
+Version: 2.0.0~beta41
 Architecture: iphoneos-arm64e
-Description: SpringBoard background timeout controller for RootHide Dopamine iOS 15. beta40: rename protected list to 保后台名单; lower default memory thresholds (150MB/80MB); fix bgSince tracking; remove IOKit header dependency
+Description: SpringBoard background timeout controller for RootHide Dopamine iOS 15. beta41: remove whitelist/blacklist/timed-kill features; memory-pressure-driven cleanup only (150MB/80MB), standalone protected list, night-charging guard
 Maintainer: King
 Author: King
 Section: Tweaks
