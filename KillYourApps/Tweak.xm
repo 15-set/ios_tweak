@@ -11,8 +11,12 @@
 #import <sys/sysctl.h>
 #import <notify.h>
 #import <time.h>
-#import <IOKit/ps/IOPowerSources.h>
-#import <IOKit/ps/IOPSKeys.h>
+// 不直接 include IOKit 头文件（不同 runner 的 SDK 头文件路径不一致），自己声明需要的符号
+extern CFTypeRef IOPSCopyPowerSourcesInfo(void);
+extern CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef blob);
+extern CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef blob, CFTypeRef ps);
+#define kKYAIOPowerSourceStateKey CFSTR("Power Source State")
+#define kKYAIOPACPowerValue CFSTR("AC Power")
 
 static NSString *const PrefPath=@"/var/mobile/Library/Preferences/com.king.killyourapps.plist";
 static NSString *const LogPath=@"/var/mobile/Documents/KillYourApps_log.txt";
@@ -110,8 +114,8 @@ static BOOL IsCharging(void) {
             CFTypeRef ps=CFArrayGetValueAtIndex(list,i);
             CFDictionaryRef desc=IOPSGetPowerSourceDescription(info,ps);
             if (!desc) continue;
-            CFStringRef st=(CFStringRef)CFDictionaryGetValue(desc,kIOPSPowerSourceStateKey);
-            if (st && CFEqual(st,kIOPSACPowerValue)) charging=YES;
+            CFStringRef st=(CFStringRef)CFDictionaryGetValue(desc,kKYAIOPowerSourceStateKey);
+            if (st && CFEqual(st,kKYAIOPACPowerValue)) charging=YES;
         }
         CFRelease(list);
     }
