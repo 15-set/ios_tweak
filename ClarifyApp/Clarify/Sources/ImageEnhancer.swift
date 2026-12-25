@@ -145,13 +145,16 @@ final class ImageEnhancer {
                         guard let inputPB = self.makeTileBuffer(from: workCG, x: x - self.overlap, y: y - self.overlap) else {
                             throw EnhanceError.invalidImage
                         }
-                        let prediction: [String: Any]
+                        let prediction: MLFeatureProvider
                         do {
-                            prediction = try model.prediction(from: ["inputImage": inputPB])
+                            let input = try MLDictionaryFeatureProvider(dictionary: [
+                                "inputImage": MLFeatureValue(pixelBuffer: inputPB)
+                            ])
+                            prediction = try model.prediction(from: input)
                         } catch {
                             throw EnhanceError.inferenceFailed(error.localizedDescription)
                         }
-                        guard let outPB = prediction["outputImage"] as? CVPixelBuffer else {
+                        guard let outPB = prediction.featureValue(for: "outputImage")?.imageBufferValue else {
                             throw EnhanceError.inferenceFailed("模型未返回图像结果")
                         }
                         let ci = CIImage(cvPixelBuffer: outPB)

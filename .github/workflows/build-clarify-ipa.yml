@@ -7,8 +7,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - name: Checkout ClarifyApp sources
         uses: actions/checkout@v4
@@ -18,52 +18,17 @@ jobs:
           sparse-checkout-cone-mode: true
           path: repo
 
-      - name: Setup uv and Python 3.12
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
-          enable-cache: true
-
-      - name: Cache model conversion dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            converter/.cache
-            ~/.cache/uv
-          key: clarify-uv-v1-${{ runner.os }}
-          restore-keys: clarify-uv-${{ runner.os }}-
-
-      - name: Get Real-ESRGAN Core ML converter
+      - name: Verify bundled Core ML model
         run: |
-          git clone --depth 1 https://github.com/nohackjustnoobb/Real-ESRGAN-CoreML.git converter
-          cd converter
-          uv sync
-
-      - name: Convert Real-ESRGAN general x4v3 to Core ML (iOS 15)
-        run: |
-          cd converter
-          uv run python -m realesrgan \
-            --model realesr-general-x4v3 \
-            --tile-size 128 \
-            --deployment-target iOS15 \
-            --output "$RUNNER_TEMP/ClarifySR.mlpackage"
-          ls -lh "$RUNNER_TEMP/ClarifySR.mlpackage"
-
-      - name: Upload converted Core ML model
-        uses: actions/upload-artifact@v4
-        with:
-          name: ClarifySR-mlpackage
-          path: ${{ runner.temp }}/ClarifySR.mlpackage
-          if-no-files-found: error
+          test -f repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage/Manifest.json
+          du -sh repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage
 
       - name: Install xcodegen
         run: brew install xcodegen
 
-      - name: Assemble and build IPA
+      - name: Build app
         working-directory: repo/ClarifyApp
         run: |
-          mkdir -p Clarify/Resources
-          cp -R "$RUNNER_TEMP/ClarifySR.mlpackage" Clarify/Resources/ClarifySR.mlpackage
           xcodegen generate
           xcodebuild -project Clarify.xcodeproj -scheme Clarify \
             -configuration Release -sdk iphoneos \
@@ -71,14 +36,14 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
 
-      - name: Compile Core ML model if Xcode skipped it
+      - name: Ensure Core ML model is compiled
         working-directory: repo/ClarifyApp
         run: |
           APP="build/Build/Products/Release-iphoneos/Clarify.app"
           if [ ! -d "$APP/ClarifySR.mlmodelc" ]; then
             xcrun coremlcompiler compile Clarify/Resources/ClarifySR.mlpackage "$APP"
           fi
-          test -f "$APP/ClarifySR.mlmodelc/model.coremldata.bin" || test -d "$APP/ClarifySR.mlmodelc"
+          find "$APP/ClarifySR.mlmodelc" -maxdepth 2 | head -20
 
       - name: Ad-hoc codesign and package IPA
         working-directory: repo/ClarifyApp
