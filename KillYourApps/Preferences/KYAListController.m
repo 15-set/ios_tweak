@@ -19,6 +19,24 @@ static NSString *const kKYAPlist  = @"/var/mobile/Library/Preferences/com.king.k
 
 #pragma mark - shared helpers
 
+// 递归找到 cell 里的 UITextField（PSEditTextCell 内部是 UITextField）
+static UITextField *KYAFindTextField(UIView *view) {
+    if ([view isKindOfClass:[UITextField class]]) return (UITextField *)view;
+    for (UIView *sub in view.subviews) {
+        UITextField *tf = KYAFindTextField(sub);
+        if (tf) return tf;
+    }
+    return nil;
+}
+
+// 把可编辑的数值显示成蓝色，提示用户可以点按修改
+static void KYAStyleEditableCell(UITableViewCell *cell) {
+    UITextField *tf = KYAFindTextField(cell);
+    if (!tf) return;
+    tf.textColor = [UIColor systemBlueColor];
+    tf.tintColor = [UIColor systemBlueColor];
+}
+
 static NSDictionary *KYAReadPrefs(void) {
     NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:kKYAPlist];
     return [p isKindOfClass:NSDictionary.class] ? p : @{};
@@ -121,6 +139,11 @@ static NSArray *KYAInstalledApps(void) {
     self.title = @"KillYourApps";
 }
 
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
+    KYAStyleEditableCell(cell);
+}
+
 - (NSArray *)specifiers {
     if (_specifiers) return _specifiers;
     NSMutableArray *a = [NSMutableArray array];
@@ -177,7 +200,8 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存感知清理"];
     [g3 setProperty:@"App 到期后，只有空闲+可回收内存低于阈值或压力等级 ≥ urgent(2) 才清理。默认 250MB。\n"
-                    @"关闭 = 到时间就清理。锁屏时降到每 60 秒检查；解锁后空闲每 30 秒、有压力每 5 秒。" forKey:@"footerText"];
+                    @"关闭 = 到时间就清理。锁屏时降到每 60 秒检查；解锁后空闲每 30 秒、有压力每 5 秒。\n"
+                    @"蓝色的数字都可以直接点按修改。" forKey:@"footerText"];
     [a addObject:g3];
     [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
     [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"250")];
@@ -196,7 +220,8 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
     [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
-                    @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。" forKey:@"footerText"];
+                    @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。\n"
+                    @"时间/超时等蓝色数字可直接点按修改。" forKey:@"footerText"];
     [a addObject:gNight];
     [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
     [a addObject:ed(@"开始时间（0–23 点）", @"NightStartHour", @"23")];
@@ -264,6 +289,11 @@ static NSArray *KYAInstalledApps(void) {
     [self.table setTableHeaderView:self.kyaSearchBar];
 
     self.kyaApps = KYAInstalledApps();
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
+    KYAStyleEditableCell(cell);
 }
 
 - (NSArray *)kyaFilteredApps {
