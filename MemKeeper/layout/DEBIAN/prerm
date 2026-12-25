@@ -1,0 +1,29 @@
+#!/bin/sh
+# com.15set.memkeeper prerm
+set +e
+PLIST=/var/jb/Library/LaunchDaemons/com.15set.memkeeperd.plist
+DOM=com.15set.memkeeper
+
+# 先写一份「已停用」快照，再让守护进程退出（退出时会还原 critical_base 阈值）
+CFG=/var/mobile/Library/Preferences/${DOM}.cfg.plist
+if [ -f "$CFG" ]; then
+    sed -i.bak 's|<key>enabled</key>[[:space:]]*<true/>|<key>enabled</key><false/>|' "$CFG" 2>/dev/null
+    rm -f "${CFG}.bak" 2>/dev/null
+fi
+sleep 1
+
+for c in launchctl /var/jb/usr/bin/launchctl /bin/launchctl; do
+    if [ -x "$c" ]; then "$c" bootout system "$PLIST" 2>/dev/null; fi
+done
+killall -TERM memkeeperd 2>/dev/null
+sleep 1
+killall -9 memkeeperd 2>/dev/null
+
+rm -f /var/mobile/Library/Preferences/${DOM}.cfg.plist \
+      /var/mobile/Library/Preferences/${DOM}.status.plist \
+      /var/mobile/Library/Preferences/${DOM}.daemon.log \
+      /var/tmp/memkeeper.status.plist /var/tmp/memkeeper.cfg.plist \
+      /var/jb/var/tmp/memkeeper.status.plist /var/jb/var/tmp/memkeeper.cfg.plist \
+      /var/jb/tmp/memkeeper.status.plist /var/jb/tmp/memkeeper.cfg.plist 2>/dev/null
+
+exit 0
