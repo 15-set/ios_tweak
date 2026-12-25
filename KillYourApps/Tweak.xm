@@ -336,7 +336,8 @@ static void LogPrefsDiag(void) {
         KYALog(@"[KYATimeout] nightGuard=%d window=%02d-%02d timeout=%.0fmin emergencyAllApps=%d",
                (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)emergencyAllApps);
         id protectedApps=prefs[@"ProtectedApps"];
-        KYALog(@"[KYATimeout] protectedApps=%lu",(unsigned long)([protectedApps isKindOfClass:NSArray.class]?protectedApps.count:0));
+        unsigned long protectedCount=[protectedApps isKindOfClass:NSArray.class]?[(NSArray *)protectedApps count]:0;
+        KYALog(@"[KYATimeout] protectedApps=%lu",protectedCount);
         if (toc) {
             NSMutableString *s=[NSMutableString string];
             [to enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){
