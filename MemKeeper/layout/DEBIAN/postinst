@@ -26,7 +26,10 @@ if [ -n "$LCTL" ]; then
     "$LCTL" bootstrap system "$PLIST" 2>/dev/null || "$LCTL" load -w "$PLIST" 2>/dev/null
 fi
 sleep 1
-if ! (pgrep -x memkeeperd >/dev/null 2>&1 || ps -A 2>/dev/null | grep -q '[m]emkeeperd'); then
+RUNNING=0
+if pgrep -x memkeeperd >/dev/null 2>&1; then RUNNING=1; fi
+if [ "$RUNNING" = "0" ] && ps ax 2>/dev/null | grep -q '[m]emkeeperd'; then RUNNING=1; fi
+if [ "$RUNNING" = "0" ]; then
     nohup "$DAEMON" >/dev/null 2>&1 &
 fi
 

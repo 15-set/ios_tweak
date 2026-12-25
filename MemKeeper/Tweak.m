@@ -157,6 +157,20 @@ static id MKSend(id obj, NSString *selectorName) {
     return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
+static BOOL MKBoolSend(id obj, NSString *selectorName) {
+    if (!obj) return NO;
+    SEL sel = sel_registerName(selectorName.UTF8String);
+    if (![obj respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static int MKIntSend(id obj, NSString *selectorName) {
+    if (!obj) return 0;
+    SEL sel = sel_registerName(selectorName.UTF8String);
+    if (![obj respondsToSelector:sel]) return 0;
+    return ((int (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
 static void MKRefreshInstalledApps(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -202,13 +216,37 @@ static NSDictionary *MKBuildSnapshot(void) {
     NSArray *protect = MKArrayPref(@"protectApps");
 
     NSMutableArray *targets = [NSMutableArray array];
-    for (NSNumber *pidNum in MKAllPids()) {
-        pid_t pid = (pid_t)pidNum.intValue;
-        NSString *bundle = MKBundleForPid(pid);
-        if (!bundle.length) continue;
-        if ([bundle hasPrefix:@"com.apple."]) continue;
-        if (!allApps && ![protect containsObject:bundle]) continue;
-        [targets addObject:@{ @"pid": pidNum, @"bundle": bundle }];
+
+    /* 首选：SpringBoard 自己的 SBApplicationController（bundle -> processState.pid），
+       与系统认知完全一致；取不到时退回 /proc 扫描。 */
+    BOOL usedSB = NO;
+    Class controllerClass = objc_getClass("SBApplicationController");
+    id controller = controllerClass ? MKSend((id)controllerClass, @"sharedInstance") : nil;
+    id appsObj = MKSend(controller, @"allApplications");
+    if ([appsObj isKindOfClass:[NSArray class]]) {
+        usedSB = YES;
+        for (id app in (NSArray *)appsObj) {
+            id bundleObj = MKSend(app, @"bundleIdentifier");
+            if (![bundleObj isKindOfClass:[NSString class]] || ![bundleObj length]) continue;
+            NSString *bundle = (NSString *)bundleObj;
+            if ([bundle hasPrefix:@"com.apple."]) continue;
+            if (!allApps && ![protect containsObject:bundle]) continue;
+            id state = MKSend(app, @"processState");
+            if (!MKBoolSend(state, @"isRunning")) continue;
+            int pid = MKIntSend(state, @"pid");
+            if (pid <= 1) continue;
+            [targets addObject:@{ @"pid": @(pid), @"bundle": bundle }];
+        }
+    }
+    if (!usedSB) {
+        for (NSNumber *pidNum in MKAllPids()) {
+            pid_t pid = (pid_t)pidNum.intValue;
+            NSString *bundle = MKBundleForPid(pid);
+            if (!bundle.length) continue;
+            if ([bundle hasPrefix:@"com.apple."]) continue;
+            if (!allApps && ![protect containsObject:bundle]) continue;
+            [targets addObject:@{ @"pid": pidNum, @"bundle": bundle }];
+        }
     }
 
     return @{
