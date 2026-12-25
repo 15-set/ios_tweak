@@ -273,7 +273,7 @@ final class ImageEnhancer {
             width: width, height: height,
             bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
             space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little),
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
         )
     }
