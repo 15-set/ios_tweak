@@ -230,7 +230,7 @@ static NSArray *KYAInstalledApps(void) {
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
     [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
                     @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。\n"
-                    @"默认不清理“保后台名单”；打开“夜间也清理保后台名单”后，名单里的 App 在夜间也会参与清理。\n"
+                    @"默认不清理“保后台名单”；打开“夜间也清理保后台名单”后，名单里的 App 夜间也会参与清理。\n"
                     @"时间/超时等蓝色数字可直接点按修改。" forKey:@"footerText"];
     [a addObject:gNight];
     [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
@@ -244,8 +244,8 @@ static NSArray *KYAInstalledApps(void) {
                     @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
                     @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
                     @"4. 白名单为空时不做定期清理；但“紧急时忽略白名单”默认开，内存告急时仍会清理未保护的 App（黑名单/保后台名单里的不动）。\n"
-                    @"5. 最近使用、播放音频、黑名单与“保后台名单”里的 App 会豁免；系统关键进程不会被清理。\n"
-                    @"6. 默认是白名单模式：不勾任何 App 就不会清理定时后台；只有打开“紧急时忽略白名单”（默认开）时，内存告急才会清理未保护的 App。" forKey:@"footerText"];
+                    @"5. 最近使用、播放音频、黑名单与“保后台名单”（MemKeeper 里勾选的 App）会豁免；系统关键进程不会被清理。\n"
+                    @"6. 默认是白名单模式：不勾任何 App 就不会清理定时后台；紧急兜底也遵守名单（“紧急时忽略白名单”默认关）。" forKey:@"footerText"];
     [a addObject:g5];
 
     _specifiers = [a copy];
