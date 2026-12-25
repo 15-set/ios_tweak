@@ -69,15 +69,40 @@ private struct RawBGRA {
     let rowBytes: Int
 }
 
+/// 八种轴对齐方向变换：把「正立输出块」像素坐标映射到 CoreML 输出缓冲的原始坐标。
+/// 覆盖翻转、180° 旋转、转置、90° 旋转全部可能，由四色块实测一次确定。
+private enum TileOrientation: Int, CaseIterable {
+    case identity = 0
+    case flipX = 1
+    case flipY = 2
+    case rot180 = 3
+    case transpose = 4
+    case transverse = 5
+    case rot90 = 6
+    case rot270 = 7
+
+    func map(x: Int, y: Int, size: Int) -> (Int, Int) {
+        let last = size - 1
+        switch self {
+        case .identity:  return (x, y)
+        case .flipX:     return (last - x, y)
+        case .flipY:     return (x, last - y)
+        case .rot180:    return (last - x, last - y)
+        case .transpose: return (y, x)
+        case .transverse:return (last - y, last - x)
+        case .rot90:     return (last - y, x)
+        case .rot270:    return (y, last - x)
+        }
+    }
+}
+
 // MARK: - 离线 Core ML 超分引擎
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
 /// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
-/// 1.0.4 修复 1.0.3 全黑：
-///  1) 输入块由顶左原点 BGRA 直接构造（不走 CIContext→CVPixelBuffer 渲染，杜绝空缓冲）；
-///  2) 模型输出强制补 alpha=255（CoreML 图像输出 alpha 可能为 0，透明合成即全黑）；
-///  3) 方向自校准真正把四色测试图写进输入缓冲，且翻转矩阵顺序修正（1.0.3 的
-///     scale.translatedBy 会把图像整体移出画布，只要触发翻转就必然全黑）。
+/// 1.0.5：整条分块/拼接链路改为纯顶左原点 BGRA 字节操作，
+/// 不再使用 CIImage.transformed/cropped/CISourceOverCompositing 做任何坐标换算；
+/// 用四色块实测八种方向变换中唯一正确的那一种，彻底消除分块打散与上下倒置。
 /// 不请求网络、不添加任何水印或标识。
 final class ImageEnhancer {
     static let shared = ImageEnhancer()
@@ -89,7 +114,7 @@ final class ImageEnhancer {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let queue = DispatchQueue(label: "com.king.clarify.enhancer", qos: .userInitiated)
     private var model: MLModel?
-    private var calibration: (flipX: Bool, flipY: Bool)?
+    private var orientation: TileOrientation?
 
     private init() {}
 
@@ -125,7 +150,7 @@ final class ImageEnhancer {
             do {
                 try self.prepare()
                 guard let model = self.model else { throw EnhanceError.modelMissing }
-                let cal = try self.calibrate(model: model)
+                let ori = try self.calibrate(model: model)
                 let normalized = self.normalizeOrientation(image)
                 guard let source = normalized.cgImage else { throw EnhanceError.invalidImage }
 
@@ -144,6 +169,8 @@ final class ImageEnhancer {
                 let outH = workH * self.scale
                 let expected = self.tileSize * self.scale
                 let pad = self.overlap * self.scale
+                let dstRow = outW * 4
+                var outData = Data(count: outH * dstRow)
 
                 let stride = self.tileSize - 2 * self.overlap
                 let xs = self.tileStarts(total: workW, stride: stride)
@@ -151,77 +178,62 @@ final class ImageEnhancer {
                 let total = xs.count * ys.count
                 var done = 0
 
-                // 按行合成并即时渲染成 CGImage，避免整图 filter 链过长占用内存
-                var rowImages: [CGImage] = []
-                rowImages.reserveCapacity(ys.count)
+                try outData.withUnsafeMutableBytes { dstRaw in
+                    guard let dstBase = dstRaw.baseAddress else { throw EnhanceError.invalidImage }
+                    for y in ys {
+                        let validH = min(stride, workH - y)
+                        for x in xs {
+                            let validW = min(stride, workW - x)
+                            guard let inputPB = self.makeTileBuffer(
+                                from: src, x: x - self.overlap, y: y - self.overlap
+                            ) else { throw EnhanceError.invalidImage }
 
-                for y in ys {
-                    let validH = min(stride, workH - y)
-                    let rowH = validH * self.scale
-                    var rowComposite: CIImage?
+                            let outPB: CVPixelBuffer
+                            do {
+                                outPB = try self.predict(model: model, inputPB: inputPB)
+                            } catch {
+                                throw EnhanceError.inferenceFailed(error.localizedDescription)
+                            }
+                            guard CVPixelBufferGetWidth(outPB) == expected,
+                                  CVPixelBufferGetHeight(outPB) == expected else {
+                                throw EnhanceError.inferenceFailed("模型输出尺寸异常")
+                            }
+                            CVPixelBufferLockBaseAddress(outPB, .readOnly)
+                            let tileBase = CVPixelBufferGetBaseAddress(outPB)
+                            let tileRow = CVPixelBufferGetBytesPerRow(outPB)
+                            let copyW = validW * self.scale
+                            let copyH = validH * self.scale
+                            if let tileBase = tileBase {
+                                for oy in 0..<copyH {
+                                    let ty = pad + oy
+                                    let dRow = (y * self.scale + oy) * dstRow + x * self.scale * 4
+                                    for ox in 0..<copyW {
+                                        let tx = pad + ox
+                                        let (rx, ry) = ori.map(x: tx, y: ty, size: expected)
+                                        let s = tileBase.advanced(by: ry * tileRow + rx * 4)
+                                        let d = dstBase.advanced(by: dRow + ox * 4)
+                                        d.advanced(by: 0).copyMemory(from: s.advanced(by: 0), byteCount: 1)
+                                        d.advanced(by: 1).copyMemory(from: s.advanced(by: 1), byteCount: 1)
+                                        d.advanced(by: 2).copyMemory(from: s.advanced(by: 2), byteCount: 1)
+                                        d.advanced(by: 3).storeBytes(of: UInt8(255), as: UInt8.self)
+                                    }
+                                }
+                            }
+                            CVPixelBufferUnlockBaseAddress(outPB, .readOnly)
+                            guard tileBase != nil else {
+                                throw EnhanceError.inferenceFailed("无法读取模型输出")
+                            }
 
-                    for x in xs {
-                        guard let inputPB = self.makeTileBuffer(
-                            from: src, x: x - self.overlap, y: y - self.overlap
-                        ) else { throw EnhanceError.invalidImage }
-
-                        let outPB: CVPixelBuffer
-                        do {
-                            outPB = try self.predict(model: model, inputPB: inputPB)
-                        } catch {
-                            throw EnhanceError.inferenceFailed(error.localizedDescription)
-                        }
-                        guard CVPixelBufferGetWidth(outPB) == expected,
-                              CVPixelBufferGetHeight(outPB) == expected else {
-                            throw EnhanceError.inferenceFailed("模型输出尺寸异常")
-                        }
-                        guard var outCI = self.opaqueTileCI(from: outPB, size: expected) else {
-                            throw EnhanceError.inferenceFailed("无法读取模型输出")
-                        }
-                        outCI = self.align(outCI, size: expected, cal: cal)
-
-                        let validW = min(stride, workW - x)
-                        let copyW = validW * self.scale
-                        let copyH = validH * self.scale
-                        // 输入块顶部/左侧各多取 overlap，故有效区从 (pad, pad) 开始；
-                        // 换算到 CI 左下原点：y = 总高 - pad - 有效高
-                        let cropBottom = expected - pad - copyH
-                        let validCI = outCI.cropped(to: CGRect(
-                            x: pad, y: cropBottom, width: copyW, height: copyH
-                        ))
-                        // 放到行画布的 (x*scale, 行顶部) —— 行内所有块顶部对齐
-                        let dx = CGFloat(x * self.scale - pad)
-                        let dy = CGFloat(rowH - copyH - cropBottom)
-                        let placed = validCI.transformed(by: CGAffineTransform(translationX: dx, y: dy))
-                        rowComposite = self.composite(placed, over: rowComposite)
-
-                        done += 1
-                        let ratio = 0.08 + 0.84 * Double(done) / Double(max(1, total))
-                        DispatchQueue.main.async {
-                            progress(ratio, "AI 分块增强中 · \(done)/\(total)")
+                            done += 1
+                            let ratio = 0.08 + 0.84 * Double(done) / Double(max(1, total))
+                            DispatchQueue.main.async {
+                                progress(ratio, "AI 分块增强中 · \(done)/\(total)")
+                            }
                         }
                     }
-
-                    guard let rowCI = rowComposite?.cropped(to: CGRect(x: 0, y: 0, width: outW, height: rowH)),
-                          let rowCG = self.ciContext.createCGImage(rowCI, from: rowCI.extent) else {
-                        throw EnhanceError.inferenceFailed("无法合成增强行")
-                    }
-                    rowImages.append(rowCG)
                 }
 
-                // 把各行按纵向位置合成到完整画布
-                var fullComposite: CIImage?
-                for (idx, y) in ys.enumerated() {
-                    let validH = min(stride, workH - y)
-                    let rowH = validH * self.scale
-                    let rowCI = CIImage(cgImage: rowImages[idx])
-                    let dy = CGFloat(outH - y * self.scale - rowH)
-                    let placed = rowCI.transformed(by: CGAffineTransform(translationX: 0, y: dy))
-                    fullComposite = self.composite(placed, over: fullComposite)
-                }
-
-                guard let finalCI = fullComposite?.cropped(to: CGRect(x: 0, y: 0, width: outW, height: outH)),
-                      let stitched = self.ciContext.createCGImage(finalCI, from: finalCI.extent) else {
+                guard let stitched = self.cgImage(from: outData, width: outW, height: outH) else {
                     throw EnhanceError.invalidImage
                 }
                 let result = self.postProcess(stitched, level: level)
@@ -235,40 +247,56 @@ final class ImageEnhancer {
         }
     }
 
-    // MARK: - 方向自校准（只跑一次）
+    // MARK: - 方向自校准（只跑一次，纯字节，不经过 Core Image）
 
-    /// 用「左上红 / 右上绿 / 左下蓝 / 右下黄」四色块走一次完整模型链路，
-    /// 看输出里红色落在哪个象限，即可精确判定是否存在上下/左右翻转。
-    private func calibrate(model: MLModel) throws -> (flipX: Bool, flipY: Bool) {
-        if let cached = calibration { return cached }
-        let result: (flipX: Bool, flipY: Bool)
+    /// 四色块：左上红 / 右上绿 / 左下蓝 / 右下黄。
+    /// 直接统计模型输出缓冲四个象限的 RGB 均值，与八种方向变换逐一比对，
+    /// 选出误差最小的唯一变换，覆盖翻转/旋转/转置全部情况。
+    private func calibrate(model: MLModel) throws -> TileOrientation {
+        if let cached = orientation { return cached }
+        let chosen: TileOrientation
         if let inputPB = quadrantTestPixelBuffer(),
            let outPB = try? predict(model: model, inputPB: inputPB),
            CVPixelBufferGetWidth(outPB) == tileSize * scale,
            CVPixelBufferGetHeight(outPB) == tileSize * scale,
-           let outCI = opaqueTileCI(from: outPB, size: tileSize * scale) {
-            let size = CGFloat(tileSize * scale)
-            let half = size / 2
-            let tl = averageRed(outCI, CGRect(x: 0, y: half, width: half, height: half)) ?? 0
-            let tr = averageRed(outCI, CGRect(x: half, y: half, width: half, height: half)) ?? 0
-            let bl = averageRed(outCI, CGRect(x: 0, y: 0, width: half, height: half)) ?? 0
-            let br = averageRed(outCI, CGRect(x: half, y: 0, width: half, height: half)) ?? 0
-            // 红色只存在于输入左上角；完全找不到红色说明校准无效，按不翻转处理
-            if max(tl, tr, bl, br) < 0.08 {
-                result = (false, false)
-            } else {
-                let flipX = (tr - tl) > 0.15 || (br - bl) > 0.15
-                let flipY = (bl - tl) > 0.15 || (br - tr) > 0.15
-                result = (flipX, flipY)
+           let measured = quadrantRGB(outPB) {
+            let expected: [(CGFloat, CGFloat, CGFloat)] = [
+                (1, 0, 0), // 左上 红
+                (0, 1, 0), // 右上 绿
+                (0, 0, 1), // 左下 蓝
+                (1, 1, 0)  // 右下 黄
+            ]
+            let size = tileSize * scale
+            let q = size / 4
+            var best = TileOrientation.identity
+            var bestErr = CGFloat.infinity
+            for ori in TileOrientation.allCases {
+                var err: CGFloat = 0
+                for qi in 0..<4 {
+                    let ux = (qi == 0 || qi == 2) ? q : (3 * q)
+                    let uy = (qi == 0 || qi == 1) ? q : (3 * q)
+                    let (rx, ry) = ori.map(x: ux, y: uy, size: size)
+                    let ri = (rx < size / 2) ? ((ry < size / 2) ? 0 : 2) : ((ry < size / 2) ? 1 : 3)
+                    let m = measured[ri]
+                    let e = expected[qi]
+                    err += (m.0 - e.0) * (m.0 - e.0)
+                        + (m.1 - e.1) * (m.1 - e.1)
+                        + (m.2 - e.2) * (m.2 - e.2)
+                }
+                if err < bestErr { bestErr = err; best = ori }
             }
+            if bestErr > 1.2 {
+                throw EnhanceError.inferenceFailed("模型输出异常，请重试")
+            }
+            chosen = best
         } else {
-            result = (false, false)
+            chosen = .identity
         }
-        calibration = result
-        return result
+        orientation = chosen
+        return chosen
     }
 
-    /// 顶左原点直接填充四色块（alpha=255），不依赖任何坐标换算。
+    /// 顶左原点直接填充四色块（alpha=255）。
     private func quadrantTestPixelBuffer() -> CVPixelBuffer? {
         guard let pb = makePixelBuffer() else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
@@ -292,38 +320,45 @@ final class ImageEnhancer {
                 row.advanced(by: o + 0).storeBytes(of: b, as: UInt8.self)
                 row.advanced(by: o + 1).storeBytes(of: g, as: UInt8.self)
                 row.advanced(by: o + 2).storeBytes(of: r, as: UInt8.self)
-                row.advanced(by: o + 3).storeBytes(of: 255, as: UInt8.self)
+                row.advanced(by: o + 3).storeBytes(of: UInt8(255), as: UInt8.self)
             }
         }
         return pb
     }
 
-    private func averageRed(_ ci: CIImage, _ rect: CGRect) -> CGFloat? {
-        guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
-        filter.setValue(ci.cropped(to: rect), forKey: kCIInputImageKey)
-        filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
-        guard let out = filter.outputImage else { return nil }
-        var px = [UInt8](repeating: 0, count: 4)
-        self.ciContext.render(out, toBitmap: &px, rowBytes: 4,
-                         bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                         format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        return CGFloat(px[0]) / 255.0
+    /// 直接统计输出缓冲四个象限的 (R,G,B) 均值（顶左原点，忽略 alpha）。
+    private func quadrantRGB(_ pb: CVPixelBuffer) -> [(CGFloat, CGFloat, CGFloat)]? {
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb)
+        let h = CVPixelBufferGetHeight(pb)
+        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+        var sums = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+        var counts = [0, 0, 0, 0]
+        let step = 4
+        var y = 0
+        while y < h {
+            let row = base.advanced(by: y * rowBytes)
+            var x = 0
+            while x < w {
+                let qi = (x < w / 2) ? ((y < h / 2) ? 0 : 2) : ((y < h / 2) ? 1 : 3)
+                let o = x * 4
+                sums[qi].0 += Double(row.advanced(by: o + 2).load(as: UInt8.self))
+                sums[qi].1 += Double(row.advanced(by: o + 1).load(as: UInt8.self))
+                sums[qi].2 += Double(row.advanced(by: o + 0).load(as: UInt8.self))
+                counts[qi] += 1
+                x += step
+            }
+            y += step
+        }
+        return sums.enumerated().map { i, s in
+            let n = max(1, counts[i])
+            return (CGFloat(s.0 / n / 255.0), CGFloat(s.1 / n / 255.0), CGFloat(s.2 / n / 255.0))
+        }
     }
 
-    private func align(_ ci: CIImage, size: Int, cal: (flipX: Bool, flipY: Bool)) -> CIImage {
-        var out = ci
-        let s = CGFloat(size)
-        // 必须「先平移后缩放」：T * S，否则 scale 把平移量一起取负，图像整体移出画布
-        if cal.flipX {
-            out = out.transformed(by: CGAffineTransform(translationX: s, y: 0).scaledBy(x: -1, y: 1))
-        }
-        if cal.flipY {
-            out = out.transformed(by: CGAffineTransform(translationX: 0, y: s).scaledBy(x: 1, y: -1))
-        }
-        return out.cropped(to: CGRect(x: 0, y: 0, width: s, height: s))
-    }
-
-    // MARK: - Core Image / Core ML 基础工具
+    // MARK: - Core ML / 位图基础工具
 
     private func predict(model: MLModel, inputPB: CVPixelBuffer) throws -> CVPixelBuffer {
         let input = try MLDictionaryFeatureProvider(dictionary: [
@@ -348,53 +383,6 @@ final class ImageEnhancer {
         )
         guard status == kCVReturnSuccess else { return nil }
         return buffer
-    }
-
-    /// 把 CoreML 输出的 32BGRA 缓冲转成不透明 CIImage（强制 alpha=255）。
-    /// 对非 BGRA 格式退回 CIImage(cvPixelBuffer:) 并铺在不透明黑底上。
-    private func opaqueTileCI(from pb: CVPixelBuffer, size: Int) -> CIImage? {
-        if CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA {
-            CVPixelBufferLockBaseAddress(pb, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
-            let srcRow = CVPixelBufferGetBytesPerRow(pb)
-            let dstRow = size * 4
-            var data = Data(count: size * dstRow)
-            data.withUnsafeMutableBytes { dstRaw in
-                guard let dstBase = dstRaw.baseAddress else { return }
-                for y in 0..<size {
-                    let s = base.advanced(by: y * srcRow)
-                    let d = dstBase.advanced(by: y * dstRow)
-                    for x in 0..<size {
-                        let o = x * 4
-                        d.advanced(by: o + 0).copyMemory(from: s.advanced(by: o + 0), byteCount: 1)
-                        d.advanced(by: o + 1).copyMemory(from: s.advanced(by: o + 1), byteCount: 1)
-                        d.advanced(by: o + 2).copyMemory(from: s.advanced(by: o + 2), byteCount: 1)
-                        d.advanced(by: o + 3).storeBytes(of: UInt8(255), as: UInt8.self)
-                    }
-                }
-            }
-            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-            guard let cg = CGImage(
-                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: dstRow, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
-            ) else { return nil }
-            return CIImage(cgImage: cg)
-        }
-        let raw = CIImage(cvPixelBuffer: pb).cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
-        let bg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
-            .cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
-        return self.composite(raw, over: bg)
-    }
-
-    private func composite(_ top: CIImage, over bottom: CIImage?) -> CIImage {
-        guard let bottom = bottom else { return top }
-        let filter = CIFilter(name: "CISourceOverCompositing")
-        filter?.setValue(top, forKey: kCIInputImageKey)
-        filter?.setValue(bottom, forKey: kCIInputBackgroundImageKey)
-        return filter?.outputImage ?? top
     }
 
     /// Core Image 等比缩放；CGImage → CIImage → CGImage 往返保证方向一致。
@@ -426,6 +414,20 @@ final class ImageEnhancer {
                        width: w, height: h, rowBytes: rowBytes)
     }
 
+    /// 从顶左原点 BGRA 数据直接构造朝上 CGImage（不经过 CGContext 绘制）。
+    private func cgImage(from data: Data, width: Int, height: Int) -> CGImage? {
+        let rowBytes = width * 4
+        guard data.count == height * rowBytes,
+              let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
+    }
+
     /// 从工作图取 128×128 顶左原点输入块，越界以边缘像素延展。
     private func makeTileBuffer(from src: RawBGRA, x: Int, y: Int) -> CVPixelBuffer? {
         guard let pb = makePixelBuffer() else { return nil }
@@ -444,7 +446,10 @@ final class ImageEnhancer {
                     let sx = min(max(x + tx, 0), src.width - 1)
                     let so = sRow + sx * 4
                     let d = dRow + tx * 4
-                    dstBase.advanced(by: d + 0).copyMemory(from: srcBase.advanced(by: so + 0), byteCount: 4)
+                    dstBase.advanced(by: d + 0).copyMemory(from: srcBase.advanced(by: so + 0), byteCount: 1)
+                    dstBase.advanced(by: d + 1).copyMemory(from: srcBase.advanced(by: so + 1), byteCount: 1)
+                    dstBase.advanced(by: d + 2).copyMemory(from: srcBase.advanced(by: so + 2), byteCount: 1)
+                    dstBase.advanced(by: d + 3).storeBytes(of: UInt8(255), as: UInt8.self)
                 }
             }
             return pb
