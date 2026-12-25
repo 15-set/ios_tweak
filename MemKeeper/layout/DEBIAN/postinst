@@ -1,0 +1,37 @@
+#!/bin/sh
+# com.15set.memkeeper postinst
+set +e
+PLIST=/var/jb/Library/LaunchDaemons/com.15set.memkeeperd.plist
+DAEMON=/var/jb/usr/bin/memkeeperd
+DOM=com.15set.memkeeper
+
+chown root:wheel "$DAEMON" "$PLIST" 2>/dev/null
+chmod 755 "$DAEMON" 2>/dev/null
+chmod 644 "$PLIST" 2>/dev/null
+
+mkdir -p /var/jb/var/tmp /var/tmp 2>/dev/null
+
+LCTL=""
+for c in launchctl /var/jb/usr/bin/launchctl /bin/launchctl /usr/bin/launchctl /usr/sbin/launchctl; do
+    if [ -x "$c" ]; then LCTL="$c"; break; fi
+done
+
+if [ -n "$LCTL" ]; then
+    "$LCTL" bootout system "$PLIST" 2>/dev/null
+fi
+killall -9 memkeeperd 2>/dev/null
+sleep 1
+
+if [ -n "$LCTL" ]; then
+    "$LCTL" bootstrap system "$PLIST" 2>/dev/null || "$LCTL" load -w "$PLIST" 2>/dev/null
+fi
+sleep 1
+if ! (pgrep -x memkeeperd >/dev/null 2>&1 || ps -A 2>/dev/null | grep -q '[m]emkeeperd'); then
+    nohup "$DAEMON" >/dev/null 2>&1 &
+fi
+
+# 守护进程以 root 身份写状态/日志文件，确保设置界面（mobile）可读
+chmod 644 /var/mobile/Library/Preferences/${DOM}.*.plist 2>/dev/null
+chmod 644 /var/mobile/Library/Preferences/${DOM}.*.log 2>/dev/null
+
+exit 0
