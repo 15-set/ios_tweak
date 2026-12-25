@@ -483,6 +483,16 @@ static void Poll(void) {
     @autoreleasepool { @try {
         if (!enabled) { [deadlines removeAllObjects]; return; }
         pollTick++;
+        // 自适应轮询：内存有压力时 5 秒一轮（尽快释放），宽裕时 15 秒一轮（省电）
+        {
+            KYAMemState m=ReadMemState();
+            BOOL p=MemPressure(&m);
+            int interval=p?5:15;
+            if (pollTimer) {
+                uint64_t ns=(uint64_t)interval*NSEC_PER_SEC;
+                dispatch_source_set_timer(pollTimer, dispatch_time(DISPATCH_TIME_NOW,(int64_t)ns), ns, (uint64_t)NSEC_PER_SEC);
+            }
+        }
         BOOL diag=NO;
         if (pollTick==1) diag=YES;
         else if (++diagTick>=4) { diagTick=0; diag=YES; }
