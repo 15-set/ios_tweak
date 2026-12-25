@@ -55,6 +55,7 @@ jobs:
       - name: Assemble and build IPA
         working-directory: repo/ClarifyApp
         run: |
+          mkdir -p Clarify/Resources
           cp -R "$RUNNER_TEMP/ClarifySR.mlpackage" Clarify/Resources/ClarifySR.mlpackage
           xcodegen generate
           xcodebuild -project Clarify.xcodeproj -scheme Clarify \
