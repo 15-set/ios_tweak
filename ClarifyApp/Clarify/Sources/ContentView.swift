@@ -180,7 +180,7 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("澄像 Clarify")
                                     .font(.system(size: 15.5))
-                                Text("版本 1.0.8 · 原生保真清晰引擎")
+                                Text("版本 1.0.9 · 原生保真清晰引擎")
                                     .font(.system(size: 12.5))
                                     .foregroundColor(.secondary)
                             }

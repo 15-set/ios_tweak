@@ -34,20 +34,28 @@ enum EnhanceLevel: String, CaseIterable, Identifiable {
         case .strong: return "细节更利落，不重绘画面"
         }
     }
-    /// 细锐度（亮度通道，半径 0.8px）：发丝、蕾丝、文字边缘
+    /// 细腻锐度（亮度通道，输出半径 1.8px）：发丝、蕾丝、边缘轮廓
     var fineSharpness: Float {
         switch self {
-        case .natural: return 0.18
-        case .standard: return 0.32
-        case .strong: return 0.50
+        case .natural: return 0.35
+        case .standard: return 0.60
+        case .strong: return 0.90
         }
     }
-    /// 中频局部对比（亮度通道，半径 2.0px）：材质与轮廓层次
+    /// 皮肤/材质纹理（亮度通道，输出半径 4.0px）：毛孔、织物、颗粒微起伏
+    var textureSharpness: Float {
+        switch self {
+        case .natural: return 0.28
+        case .standard: return 0.48
+        case .strong: return 0.72
+        }
+    }
+    /// 立体层次（亮度通道，输出半径 9.0px）：局部对比通透感，不改全局曝光
     var structureSharpness: Float {
         switch self {
-        case .natural: return 0.08
-        case .standard: return 0.14
-        case .strong: return 0.22
+        case .natural: return 0.10
+        case .standard: return 0.18
+        case .strong: return 0.28
         }
     }
 }
@@ -65,14 +73,14 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
 // MARK: - 原生保真清晰引擎
 
-/// 1.0.8：停用 GAN 超分输出（Real-ESRGAN 会重画纹理、抬亮画面，产生油画/塑料感）。
-/// 完全以原图像素为准：Lanczos 等比放大 + 亮度通道两级 USM 清晰度增强，
-/// 不改色相、不改曝光、不生成不存在的细节，输出不含任何水印。
+/// 1.0.9：停用 GAN 超分输出（Real-ESRGAN 会重画纹理、抬亮画面，产生油画/塑料感）。
+/// 完全以原图像素为准：3× Lanczos 等比放大 + 亮度通道三级多尺度 USM（细边缘 / 皮肤纹理 / 立体层次），
+/// 把原图真实存在的微对比充分提出来，不改色相、不改曝光、不生成不存在的细节，无水印。
 final class ImageEnhancer {
     static let shared = ImageEnhancer()
 
     private let maxOutputSide = 5120
-    private let maxUpscale = 2.0
+    private let maxUpscale = 3.0
     private let ciContext = CIContext(options: [
         .useSoftwareRenderer: false,
         .workingColorSpace: CGColorSpaceCreateDeviceRGB()
@@ -117,7 +125,7 @@ final class ImageEnhancer {
         }
     }
 
-    /// 亮度通道两级清晰增强；色彩与全局曝光保持原图。
+    /// 亮度通道三级多尺度清晰增强；色彩与全局曝光保持原图。
     private func clarityPass(_ cg: CGImage, width: Int, height: Int, level: EnhanceLevel) -> UIImage? {
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
         var ci = CIImage(cgImage: cg)
@@ -132,8 +140,9 @@ final class ImageEnhancer {
         }
 
         let passes: [(Float, Float)] = [
-            (0.8, level.fineSharpness),
-            (2.0, level.structureSharpness)
+            (1.8, level.fineSharpness),
+            (4.0, level.textureSharpness),
+            (9.0, level.structureSharpness)
         ]
         for (radius, sharpness) in passes {
             let filter = CIFilter(name: "CISharpenLuminance")

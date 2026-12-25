@@ -32,8 +32,8 @@ targets:
         CFBundleDisplayName: 澄像
         CFBundleName: Clarify
         CFBundleIdentifier: com.king.clarify
-        CFBundleShortVersionString: 1.0.8
-        CFBundleVersion: "4"
+        CFBundleShortVersionString: 1.0.9
+        CFBundleVersion: "5"
         LSRequiresIPhoneOS: true
         UIRequiredDeviceCapabilities:
           - arm64
