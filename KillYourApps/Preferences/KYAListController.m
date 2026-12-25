@@ -199,10 +199,11 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存清理"];
     [g3 setProperty:@"只有空闲+可回收内存 ≤ 压力阈值，或系统压力等级 ≥ urgent(2) 时才清理后台：每轮最多清 1 个，从后台最久的开始。\n"
-                    @"保留最近使用 App、播放音频的 App、保后台名单会豁免。\n"
-                    @"蓝色数字可直接点按修改。默认阈值 150MB。" forKey:@"footerText"];
+                    @"保留最近使用 App、播放音频的 App、保后台名单会豁免；普通清理由 30 秒冷却，不会连续秒杀。\n"
+                    @"蓝色数字可直接点按修改。默认阈值 150MB、至少后台 60 秒。" forKey:@"footerText"];
     [a addObject:g3];
     [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"150")];
+    [a addObject:ed(@"清理前至少后台（秒）", @"MemoryMinAgeSec", @"60")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
 

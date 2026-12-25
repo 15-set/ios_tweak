@@ -32,6 +32,8 @@ static unsigned long diagTick=0;
 // ---- memory-aware cleanup (beta26) ----
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
 static int memGateMB=150;                // clean when free+purgeable MB <= this
+static int memMinAgeSec=60;              // only clean apps backgrounded at least this long
+static double lastCleanAt=0;             // last pressure clean (boot seconds), 30s cooldown
 static BOOL skipNowPlaying=YES;
 static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
@@ -247,6 +249,10 @@ static void ReadPrefs(void) {
     memGateMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 150;
     if (memGateMB<30) memGateMB=30;
     if (memGateMB>2000) memGateMB=2000;
+    v=prefs[@"MemoryMinAgeSec"];
+    memMinAgeSec=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 60;
+    if (memMinAgeSec<0) memMinAgeSec=0;
+    if (memMinAgeSec>3600) memMinAgeSec=3600;
     v=prefs[@"SkipNowPlaying"];
     skipNowPlaying=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"KeepRecentCount"];
@@ -291,8 +297,8 @@ static void LogPrefsDiag(void) {
         NSString *plist=[protectedApps isKindOfClass:NSArray.class] ? [(NSArray *)protectedApps componentsJoinedByString:@","] : @"";
         KYALog(@"[KYATimeout] prefs file=%d enabled=%d protectedApps=%lu list=%@",
                (int)exists,(int)enabled,protectedCount,plist.length?plist:@"(none)");
-        KYALog(@"[KYATimeout] gateMB=%d emergencyMB=%d emerVm=%d keepRecent=%d skipPlaying=%d nightGuard=%d window=%02d-%02d nightTimeout=%.0fmin nightCleanProtected=%d",
-               memGateMB, emergencyMB, emergencyVmLevel, keepRecent, (int)skipNowPlaying,
+        KYALog(@"[KYATimeout] gateMB=%d minAge=%ds emergencyMB=%d emerVm=%d keepRecent=%d skipPlaying=%d nightGuard=%d window=%02d-%02d nightTimeout=%.0fmin nightCleanProtected=%d",
+               memGateMB, memMinAgeSec, emergencyMB, emergencyVmLevel, keepRecent, (int)skipNowPlaying,
                (int)nightGuard, nightStart, nightEnd, nightTimeoutMin, (int)nightCleanProtected);
     } @catch (__unused NSException *e) {}
 }
@@ -439,6 +445,9 @@ static void AppsPoll(NSArray *apps, NSArray *processes, NSString *front, BOOL di
 
     if (pressure && candBid) {
         BOOL ok=YES;
+        // 普通压力清理：App 至少后台 memMinAgeSec 秒，且两次清理间隔 >= 30 秒（紧急清理不受限）
+        if (!emergency && (bootTime()-candSince) < memMinAgeSec) ok=NO;
+        if (!emergency && (bootTime()-lastCleanAt) < 30) ok=NO;
         // 夜间充电保护：后台时长达到“夜间超时”才清
         if (sNightActive && (bootTime()-candSince) < nightTimeoutMin*60) ok=NO;
         if (ok) {
@@ -447,6 +456,7 @@ static void AppsPoll(NSArray *apps, NSArray *processes, NSString *front, BOOL di
                    bootTime()-candSince, mem.freeMB, mem.vmLevel);
             Terminate(candBid,candPid);
             [bgSince removeObjectForKey:candBid];
+            lastCleanAt=bootTime();
         }
     }
 
