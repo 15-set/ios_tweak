@@ -201,12 +201,12 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:link];
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存感知清理"];
-    [g3 setProperty:@"App 到期后，只有空闲+可回收内存低于阈值或压力等级 ≥ urgent(2) 才清理。默认 250MB。\n"
+    [g3 setProperty:@"App 到期后，只有空闲+可回收内存低于阈值或压力等级 ≥ urgent(2) 才清理。默认 150MB。\n"
                     @"关闭 = 到时间就清理。锁屏时降到每 60 秒检查；解锁后空闲每 30 秒、有压力每 5 秒。\n"
                     @"蓝色的数字都可以直接点按修改。" forKey:@"footerText"];
     [a addObject:g3];
     [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
-    [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"250")];
+    [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"150")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
     PSSpecifier *protectedLink = [PSSpecifier preferenceSpecifierNamed:@"保后台豁免名单"
@@ -219,12 +219,12 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:protectedLink];
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
-    [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
+    [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 80MB。\n"
                     @"紧急时忽略白名单（默认开）：内存真告急时清理所有未保护的后台 App（保后台名单、黑名单、最近使用、播放中仍豁免）；关闭则严格按名单，白名单为空时什么都不清理。" forKey:@"footerText"];
     [a addObject:g4];
     [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
     [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
-    [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"150")];
+    [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"80")];
     [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @YES)];
 
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];

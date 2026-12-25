@@ -30,12 +30,12 @@ static unsigned long diagTick=0;
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
 static NSMutableDictionary *deferLog;    // bid -> last "deferred" log time
 static BOOL memoryGate=YES;              // only kill when memory has pressure
-static int memGateMB=250;                // kill when free+purgeable MB <= this
+static int memGateMB=150;                // kill when free+purgeable MB <= this
 static BOOL skipNowPlaying=YES;
 static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
 static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
-static int emergencyMB=150;              // free+purgeable MB <= this -> emergency
+static int emergencyMB=80;               // free+purgeable MB <= this -> emergency
 static BOOL emergencyAllApps=YES;        // emergency ignores whitelist (default on)
 static int lockToken=0;                  // com.apple.springboard.lockstate
 static BOOL nightGuard=NO;               // night charging guard
@@ -282,7 +282,7 @@ static void ReadPrefs(void) {
     v=prefs[@"MemoryGate"];
     memoryGate=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"MemoryGateMB"];
-    memGateMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 250;
+    memGateMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 150;
     if (memGateMB<30) memGateMB=30;
     if (memGateMB>2000) memGateMB=2000;
     v=prefs[@"SkipNowPlaying"];
@@ -298,7 +298,7 @@ static void ReadPrefs(void) {
     if (emergencyVmLevel<1) emergencyVmLevel=1;
     if (emergencyVmLevel>3) emergencyVmLevel=3;
     v=prefs[@"EmergencyMB"];
-    emergencyMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 150;
+    emergencyMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 80;
     if (emergencyMB<20) emergencyMB=20;
     if (emergencyMB>1500) emergencyMB=1500;
     v=prefs[@"EmergencyAllApps"];
@@ -483,6 +483,7 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
 
         if (!bg) { [activeSince removeObjectForKey:bid]; [bgSince removeObjectForKey:bid]; continue; }
         bgCount++;
+        if (!bgSince[bid]) bgSince[bid]=@(bootTime());   // 先记后台起点，豁免期间也继续累计
 
         // 最近使用的 N 个 App：不清理，且重新计时（再次冷却后仍受内存门控）
         if (keepSet && [keepSet containsObject:bid]) {
@@ -496,8 +497,6 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
             if (!emerCand) [bgSince removeObjectForKey:bid];
             continue;
         }
-
-        if (!bgSince[bid]) bgSince[bid]=@(bootTime());
 
         // 紧急清理候选：无论当前有没有压力都记着后台时长，真正紧急时按“后台最久”选
         if (emerCand) {
