@@ -140,7 +140,9 @@ static NSArray *KYAInstalledApps(void) {
 }
 
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
-    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
+    (void)tableView; (void)indexPath;
+    // 注意：PSListController 的父类 PSViewController(UIViewController) 没有实现这个方法，
+    // 不能调用 super，否则 unrecognized selector 闪退。
     KYAStyleEditableCell(cell);
 }
 
@@ -211,12 +213,12 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
     [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
-                    @"紧急时忽略白名单（默认关）：关闭时严格按名单——白名单为空就什么都不清理；打开则白名单为空也会清理未保护 App。黑名单勾选、MemKeeper、最近使用与播放中的始终豁免。" forKey:@"footerText"];
+                    @"紧急时忽略白名单（默认开）：内存真告急时清理所有未保护的后台 App（保后台名单、黑名单、最近使用、播放中仍豁免）；关闭则严格按名单，白名单为空时什么都不清理。" forKey:@"footerText"];
     [a addObject:g4];
     [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
     [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
     [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"150")];
-    [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @NO)];
+    [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @YES)];
 
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
     [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，所有可清理的后台 App 按“夜间超时”强制清理（黑名单 / 保后台名单 / 最近使用 / 播放中仍豁免）。\n"
@@ -232,7 +234,7 @@ static NSArray *KYAInstalledApps(void) {
     [g5 setProperty:@"1. 打开总开关，按需选择白名单或黑名单。\n"
                     @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
                     @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
-                    @"4. 白名单为空且“紧急时忽略白名单”关闭时，什么都不清理；打开后者极端压力仍会清未保护 App。\n"
+                    @"4. 白名单为空时不做定期清理；但“紧急时忽略白名单”默认开，内存告急时仍会清理未保护的 App（黑名单/保后台名单里的不动）。\n"
                     @"5. 最近使用、播放音频、黑名单与“保后台名单”（MemKeeper 里勾选的 App）会豁免；系统关键进程不会被清理。\n"
                     @"6. 默认是白名单模式：不勾任何 App 就不会清理定时后台；紧急兜底也遵守名单（“紧急时忽略白名单”默认关）。" forKey:@"footerText"];
     [a addObject:g5];
@@ -292,7 +294,9 @@ static NSArray *KYAInstalledApps(void) {
 }
 
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
-    [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
+    (void)tableView; (void)indexPath;
+    // 注意：PSListController 的父类 PSViewController(UIViewController) 没有实现这个方法，
+    // 不能调用 super，否则 unrecognized selector 闪退。
     KYAStyleEditableCell(cell);
 }
 

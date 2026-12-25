@@ -39,7 +39,7 @@ static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
 static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
 static int emergencyMB=150;              // free+purgeable MB <= this -> emergency
-static BOOL emergencyAllApps=NO;         // emergency ignores whitelist (opt-in; default off)
+static BOOL emergencyAllApps=YES;        // emergency ignores whitelist (default on)
 static int lockToken=0;                  // com.apple.springboard.lockstate
 static BOOL nightGuard=NO;               // night charging guard
 static int nightStart=23, nightEnd=7;    // hours (0-23), window may cross midnight
@@ -301,7 +301,7 @@ static void ReadPrefs(void) {
     if (emergencyMB<20) emergencyMB=20;
     if (emergencyMB>1500) emergencyMB=1500;
     v=prefs[@"EmergencyAllApps"];
-    emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
+    emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
     v=prefs[@"NightChargeGuard"];
     nightGuard=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
     v=prefs[@"NightStartHour"];
