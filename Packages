@@ -1199,3 +1199,21 @@ Author: HASHBANG Productions <support@hbang.ws>
 Icon: https://img.chariz.cloud/icon/cephei/icon@3x.png
 Depiction: https://chariz.com/get/cephei
 Support: https://hashbang.productions/support/
+
+Package: com.ntonia.scrollshotcc
+Architecture: iphoneos-arm64e
+Version: 1.1.2
+Maintainer: Ntonia
+Installed-Size: 34180
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/滚动长截图_1.1.2_RootHide.deb
+Size: 31638662
+MD5sum: 34306b9ba68fc71b6d97bcf2eab58164
+SHA1: 1b6c24b34c8ccb002505c6577bccb3af25ec9aeb
+SHA256: eda9b30ae65e49485118de1e6ffd43d8d0f0628372dc8acbdaaf4d80194f7f2c
+SHA512: 02a4d0cee15744619f4997fe878aaf7c5e6fc414754701af3a8c891df6079cce0a2aaf85dcbc5fd14e3b291ef509f8fc5e3f048f093f5ecdd193b50913e27a49
+Section: 插件
+Description: 启动方式：URL链接与控制中心模块，支持模块素材更换；内置picesw套壳素材204套
+Name: 滚动长截图
+Icon: https://raw.githubusercontent.com/ytj291148207-design/changjietu-CC/main/icons/ScrollshotCC-F.png
+Author: Ntonia
