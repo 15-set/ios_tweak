@@ -497,7 +497,7 @@ enum SamplePhoto {
         let ctx = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little)
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )!
         // 天空渐变
         let sky = CGGradient(
@@ -510,7 +510,7 @@ enum SamplePhoto {
             locations: [0, 0.55, 1]
         )!
         ctx.drawLinearGradient(sky, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: 640),
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                               options: CGGradientDrawingOptions(rawValue: 3))
         // 夕阳
         ctx.setFillColor(UIColor(red: 1, green: 0.94, blue: 0.82, alpha: 0.9).cgColor)
         ctx.fillEllipse(in: CGRect(x: 490, y: 230, width: 140, height: 140))

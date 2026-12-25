@@ -131,7 +131,7 @@ final class ImageEnhancer {
                           bitsPerComponent: 8,
                           bytesPerRow: 0,
                           space: CGColorSpaceCreateDeviceRGB(),
-                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little)
+                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
                       ) else { throw EnhanceError.invalidImage }
 
                 let stride = self.tileSize - 2 * self.overlap
@@ -220,9 +220,9 @@ final class ImageEnhancer {
         guard let ctx = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little)
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = CGInterpolationQuality.high
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
         return ctx.makeImage()
     }
@@ -246,7 +246,7 @@ final class ImageEnhancer {
             width: tileSize, height: tileSize,
             bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
             space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little)
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 
         let sx0 = max(0, x), sy0 = max(0, y)
