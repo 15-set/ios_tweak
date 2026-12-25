@@ -353,7 +353,7 @@ final class ImageEnhancer {
             y += step
         }
         return sums.enumerated().map { i, s in
-            let n = max(1, counts[i])
+            let n = Double(max(1, counts[i]))
             return (CGFloat(s.0 / n / 255.0), CGFloat(s.1 / n / 255.0), CGFloat(s.2 / n / 255.0))
         }
     }
