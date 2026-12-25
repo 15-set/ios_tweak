@@ -32,14 +32,14 @@ targets:
         CFBundleDisplayName: 澄像
         CFBundleName: Clarify
         CFBundleIdentifier: com.king.clarify
-        CFBundleShortVersionString: 1.0.7
+        CFBundleShortVersionString: 1.0.8
         CFBundleVersion: "4"
         LSRequiresIPhoneOS: true
         UIRequiredDeviceCapabilities:
           - arm64
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSPhotoLibraryUsageDescription: "用于读取你选择的照片进行本机 AI 画质增强。"
+        NSPhotoLibraryUsageDescription: "用于读取你选择的照片进行本机画质清晰增强。"
         NSPhotoLibraryAddUsageDescription: "用于将增强后的无水印照片保存到系统相册。"
         UILaunchScreen: {}
         UIApplicationSceneManifest:

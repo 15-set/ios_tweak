@@ -40,7 +40,7 @@ struct ContentView: View {
                         HStack(spacing: 8) {
                             Image(systemName: processing ? "gearshape.2" : "sparkles")
                                 .font(.system(size: 18, weight: .semibold))
-                            Text(processing ? "正在增强…" : (enhanced == nil ? "AI 变清晰" : "重新增强"))
+                            Text(processing ? "正在增强…" : (enhanced == nil ? "变清晰" : "重新增强"))
                                 .font(.system(size: 16.5, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 52)
@@ -180,7 +180,7 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("澄像 Clarify")
                                     .font(.system(size: 15.5))
-                                Text("版本 1.0.7 · 离线超分引擎")
+                                Text("版本 1.0.8 · 原生保真清晰引擎")
                                     .font(.system(size: 12.5))
                                     .foregroundColor(.secondary)
                             }
@@ -195,10 +195,10 @@ struct ContentView: View {
                         Divider().padding(.leading, 16)
                         infoRow("完全本机运行", value: "不上传照片")
                         Divider().padding(.leading, 16)
-                        infoRow("超分模型", value: "Real-ESRGAN x4")
+                        infoRow("增强方式", value: "原图保真 · 亮度锐化")
                     }
 
-                    Text("内置 Real-ESRGAN 轻量超分模型（BSD-3-Clause）。所有增强均在本机完成，输出不含水印，可直接存入系统相册。")
+                    Text("以原图为唯一像素来源，仅做亮度通道清晰度增强，不改色彩与曝光、不重绘画面。所有处理均在本机完成，输出不含水印，可直接存入系统相册。")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .lineSpacing(3)
@@ -285,7 +285,7 @@ struct ContentView: View {
                         }
                     }
                     if viewMode == 1 && enhanced != nil {
-                        Text("增强后 · 4×")
+                        Text("增强后 · 更清晰")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 10)
@@ -397,7 +397,7 @@ struct ContentView: View {
             ForEach(0..<items.count, id: \.self) { idx in
                 Button {
                     selection.wrappedValue = idx
-                    if viewMode == 2 && enhanced == nil { showToast("请先点「AI 变清晰」生成增强图") }
+                    if viewMode == 2 && enhanced == nil { showToast("请先点「变清晰」生成增强图") }
                 } label: {
                     Text(items[idx])
                         .font(.system(size: 13, weight: .medium))
