@@ -246,7 +246,9 @@ final class ImageEnhancer {
                 guard let stitched = self.cgImage(from: outData, width: outW, height: outH) else {
                     throw EnhanceError.invalidImage
                 }
-                let result = self.postProcess(stitched, original: scaledCG, level: level)
+                guard let result = self.postProcess(stitched, original: scaledCG, level: level) else {
+                    throw EnhanceError.invalidImage
+                }
                 DispatchQueue.main.async {
                     progress(1.0, "完成 · 无水印输出")
                     completion(.success(result))
