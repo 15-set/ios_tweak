@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key><string>MemKeeper 后台保活</string>
+    <key>items</key>
+    <array>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>MemKeeper 后台保活</string><key>footerText</key><string>0.1.0 实验版。由 root 守护进程调高所选 App 的后台 jetsam 优先级（系统后台档 3 → 保护档 8/9），并可放宽系统内存清理阈值，让更多 App 留在后台不被清理。修改后约 2～3 秒生效，无需注销。</string></dict>
+        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用后台保活</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.memkeeper</string></dict>
+
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>保护范围</string><key>footerText</key><string>自选模式：只保护下面列表里勾选的 App。全部模式：保护所有非系统 App（效果较弱，因为大家档位一样，系统仍会按内存压力清理）。</string></dict>
+        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>保护所有后台 App（不推荐）</string><key>key</key><string>allApps</string><key>default</key><false/><key>defaults</key><string>com.15set.memkeeper</string></dict>
+        <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>已选 App</string><key>id</key><string>protectCount</string><key>get</key><string>readProtectSummary:</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>选择要保护的 App</string><key>action</key><string>openProtectList</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>刷新 App 列表</string><key>action</key><string>refreshApps</string></dict>
+
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>保护强度</string><key>footerText</key><string>开：优先级 9（FOREGROUND_SUPPORT）；关：优先级 8（UI_SUPPORT）。系统在内存紧张时按优先级从低到高清理，数值越高越晚被清理；前台 App 仍是 10，不会被后台 App 压过。</string></dict>
+        <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>强力保护（优先级 9）</string><key>key</key><string>strongBand</string><key>default</key><true/><key>defaults</key><string>com.15set.memkeeper</string></dict>
+
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>内存清理阈值</string><key>footerText</key><string>系统默认在可用内存降到约 4% 物理内存时开始清理后台（6GB 机型约 235MB）。调低后系统容忍更低的可用内存，能多留后台 App，但极端情况下可能更卡。仅调整 jetsam 的 critical_base 阈值，关闭后自动恢复。</string></dict>
+        <dict><key>cell</key><string>PSListItemsCell</string><key>label</key><string>清理阈值</string><key>key</key><string>criticalPercent</string><key>defaults</key><string>com.15set.memkeeper</string><key>default</key><integer>0</integer><key>values</key><array><integer>0</integer><integer>3</integer><integer>2</integer><integer>1</integer></array><key>titles</key><array><string>系统默认 (4%)</string><string>温和 (3%)</string><string>较强 (2%)</string><string>激进 (1%)</string></array></dict>
+
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>运行状态</string><key>id</key><string>statusGroup</string><key>footerText</key><string>读取中…</string></dict>
+
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>日志与维护</string><key>footerText</key><string>“查看日志”会合并显示 SpringBoard 插件与守护进程的最近日志。“注销 SpringBoard”仅重启桌面，不会重启守护进程。</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>查看日志</string><key>action</key><string>openLog</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>还原所有设置</string><key>action</key><string>resetAll</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>注销 SpringBoard</string><key>action</key><string>respringNow</string></dict>
+    </array>
+</dict>
+</plist>
