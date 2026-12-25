@@ -180,7 +180,7 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("澄像 Clarify")
                                     .font(.system(size: 15.5))
-                                Text("版本 1.0.9 · 原生保真清晰引擎")
+                                Text("版本 1.1.0 · 照片超分保真引擎")
                                     .font(.system(size: 12.5))
                                     .foregroundColor(.secondary)
                             }
@@ -195,10 +195,10 @@ struct ContentView: View {
                         Divider().padding(.leading, 16)
                         infoRow("完全本机运行", value: "不上传照片")
                         Divider().padding(.leading, 16)
-                        infoRow("增强方式", value: "原图保真 · 亮度锐化")
+                        infoRow("超分模型", value: "RealESRGAN x4plus")
                     }
 
-                    Text("以原图为唯一像素来源，仅做亮度通道清晰度增强，不改色彩与曝光、不重绘画面。所有处理均在本机完成，输出不含水印，可直接存入系统相册。")
+                    Text("内置完整照片超分模型 RealESRGAN_x4plus（BSD-3-Clause），增强后把全局色彩与曝光锁回原图，保留真实肤色与纹理。所有处理均在本机完成，输出不含水印，可直接存入系统相册。")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .lineSpacing(3)

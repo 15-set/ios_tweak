@@ -7,8 +7,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - name: Checkout ClarifyApp sources
         uses: actions/checkout@v4
@@ -17,6 +17,37 @@ jobs:
             ClarifyApp
           sparse-checkout-cone-mode: true
           path: repo
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Cache converted Core ML model
+        id: cache-model
+        uses: actions/cache@v4
+        with:
+          path: repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage
+          key: clarify-realx4plus-tile256-ios15-v1
+
+      - name: Get Real-ESRGAN Core ML converter
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/nohackjustnoobb/Real-ESRGAN-CoreML.git converter
+          cd converter
+          uv sync
+
+      - name: Convert RealESRGAN_x4plus to Core ML (iOS 15, tile 256)
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          cd converter
+          uv run python -m realesrgan \
+            --model RealESRGAN_x4plus \
+            --tile-size 256 \
+            --deployment-target iOS15 \
+            --output "$GITHUB_WORKSPACE/repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage"
+          du -sh "$GITHUB_WORKSPACE/repo/ClarifyApp/Clarify/Resources/ClarifySR.mlpackage"
 
       - name: Install xcodegen
         run: brew install xcodegen
@@ -31,6 +62,15 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
 
+      - name: Ensure Core ML model is compiled
+        working-directory: repo/ClarifyApp
+        run: |
+          APP="build/Build/Products/Release-iphoneos/Clarify.app"
+          if [ ! -d "$APP/ClarifySR.mlmodelc" ]; then
+            xcrun coremlcompiler compile Clarify/Resources/ClarifySR.mlpackage "$APP"
+          fi
+          find "$APP/ClarifySR.mlmodelc" -maxdepth 2 | head -20
+
       - name: Ad-hoc codesign and package IPA
         working-directory: repo/ClarifyApp
         run: |
@@ -40,14 +80,14 @@ jobs:
           mkdir -p Payload out
           rm -rf Payload/Clarify.app
           cp -R "$APP" Payload/Clarify.app
-          zip -qry out/Clarify-1.0.9-adhoc.ipa Payload
-          shasum -a 256 out/Clarify-1.0.9-adhoc.ipa
-          ls -lh out/Clarify-1.0.9-adhoc.ipa
+          zip -qry out/Clarify-1.1.0-adhoc.ipa Payload
+          shasum -a 256 out/Clarify-1.1.0-adhoc.ipa
+          ls -lh out/Clarify-1.1.0-adhoc.ipa
           plutil -p Payload/Clarify.app/Info.plist
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Clarify-IPA
-          path: repo/ClarifyApp/out/Clarify-1.0.9-adhoc.ipa
+          path: repo/ClarifyApp/out/Clarify-1.1.0-adhoc.ipa
           if-no-files-found: error
