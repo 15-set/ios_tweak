@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - name: Checkout ClarifyApp sources
@@ -48,6 +48,13 @@ jobs:
             --deployment-target iOS15 \
             --output "$RUNNER_TEMP/ClarifySR.mlpackage"
           ls -lh "$RUNNER_TEMP/ClarifySR.mlpackage"
+
+      - name: Upload converted Core ML model
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClarifySR-mlpackage
+          path: ${{ runner.temp }}/ClarifySR.mlpackage
+          if-no-files-found: error
 
       - name: Install xcodegen
         run: brew install xcodegen
