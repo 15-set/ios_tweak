@@ -54,14 +54,14 @@ jobs:
           mkdir -p Payload out
           rm -rf Payload/Clarify.app
           cp -R "$APP" Payload/Clarify.app
-          zip -qry out/Clarify-1.0.2-adhoc.ipa Payload
-          shasum -a 256 out/Clarify-1.0.2-adhoc.ipa
-          ls -lh out/Clarify-1.0.2-adhoc.ipa
+          zip -qry out/Clarify-1.0.3-adhoc.ipa Payload
+          shasum -a 256 out/Clarify-1.0.3-adhoc.ipa
+          ls -lh out/Clarify-1.0.3-adhoc.ipa
           plutil -p Payload/Clarify.app/Info.plist
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Clarify-IPA
-          path: repo/ClarifyApp/out/Clarify-1.0.2-adhoc.ipa
+          path: repo/ClarifyApp/out/Clarify-1.0.3-adhoc.ipa
           if-no-files-found: error

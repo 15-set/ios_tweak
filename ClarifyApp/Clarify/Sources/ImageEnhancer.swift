@@ -64,9 +64,9 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
 /// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
-/// 1.0.2：彻底移除手工字节拷贝与 CGContext 坐标换算，
-/// 输入块由 CIContext.render 写入 CVPixelBuffer，输出块以 CIImage 合成，
-/// 全流程只使用 Core Image 统一的坐标系，避免翻转/行距错位。
+/// 1.0.3：纯 Core Image 管线 + 首次运行时四色块方向自校准
+/// （实测模型输出相对输入是否上下/左右翻转，自动纠正），
+/// 不依赖任何对 CVPixelBuffer / CGContext 坐标约定的假设。
 /// 不请求网络、不添加任何水印或标识。
 final class ImageEnhancer {
     static let shared = ImageEnhancer()
@@ -78,6 +78,7 @@ final class ImageEnhancer {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let queue = DispatchQueue(label: "com.king.clarify.enhancer", qos: .userInitiated)
     private var model: MLModel?
+    private var calibration: (flipX: Bool, flipY: Bool)?
 
     private init() {}
 
@@ -113,6 +114,7 @@ final class ImageEnhancer {
             do {
                 try self.prepare()
                 guard let model = self.model else { throw EnhanceError.modelMissing }
+                let cal = try self.calibrate(model: model)
                 let normalized = self.normalizeOrientation(image)
                 guard let source = normalized.cgImage else { throw EnhanceError.invalidImage }
 
@@ -167,17 +169,11 @@ final class ImageEnhancer {
                             workHeight: workH
                         ) else { throw EnhanceError.invalidImage }
 
-                        let prediction: MLFeatureProvider
+                        let outPB: CVPixelBuffer
                         do {
-                            let input = try MLDictionaryFeatureProvider(dictionary: [
-                                "inputImage": MLFeatureValue(pixelBuffer: inputPB)
-                            ])
-                            prediction = try model.prediction(from: input)
+                            outPB = try self.predict(model: model, inputPB: inputPB)
                         } catch {
                             throw EnhanceError.inferenceFailed(error.localizedDescription)
-                        }
-                        guard let outPB = prediction.featureValue(for: "outputImage")?.imageBufferValue else {
-                            throw EnhanceError.inferenceFailed("模型未返回图像结果")
                         }
                         guard CVPixelBufferGetWidth(outPB) == expected,
                               CVPixelBufferGetHeight(outPB) == expected else {
@@ -187,7 +183,11 @@ final class ImageEnhancer {
                         let validW = min(stride, workW - x)
                         let copyW = validW * self.scale
                         let copyH = validH * self.scale
-                        let outCI = CIImage(cvPixelBuffer: outPB)
+                        // 按自校准结果纠正模型输出方向，之后统一按正立图像裁切
+                        var outCI = CIImage(cvPixelBuffer: outPB)
+                            .cropped(to: CGRect(x: 0, y: 0, width: expected, height: expected))
+                        outCI = self.align(outCI, size: expected, cal: cal)
+
                         // 输入块顶部/左侧各多取 overlap，故有效区从 (pad, pad) 开始；
                         // 换算到 CI 左下原点：y = 总高 - pad - 有效高
                         let cropBottom = expected - pad - copyH
@@ -240,7 +240,106 @@ final class ImageEnhancer {
         }
     }
 
-    // MARK: - Core Image 工具
+    // MARK: - 方向自校准（只跑一次）
+
+    /// 用「左上红 / 右上绿 / 左下蓝 / 右下黄」四色块走一次完整模型链路，
+    /// 看输出里红色落在哪个象限，即可精确判定是否存在上下/左右翻转。
+    private func calibrate(model: MLModel) throws -> (flipX: Bool, flipY: Bool) {
+        if let cached = calibration { return cached }
+        let result: (flipX: Bool, flipY: Bool)
+        if let testCI = quadrantTestImage(),
+           let inputPB = makePixelBuffer(),
+           let outPB = try? predict(model: model, inputPB: inputPB),
+           CVPixelBufferGetWidth(outPB) == tileSize * scale,
+           CVPixelBufferGetHeight(outPB) == tileSize * scale {
+            let size = CGFloat(tileSize * scale)
+            let half = size / 2
+            let outCI = CIImage(cvPixelBuffer: outPB)
+                .cropped(to: CGRect(x: 0, y: 0, width: size, height: size))
+            let tl = averageRed(outCI, CGRect(x: 0, y: half, width: half, height: half)) ?? 0
+            let tr = averageRed(outCI, CGRect(x: half, y: half, width: half, height: half)) ?? 0
+            let bl = averageRed(outCI, CGRect(x: 0, y: 0, width: half, height: half)) ?? 0
+            // 红色只存在于输入左上角；它出现在右侧或下侧说明对应轴被翻转
+            let flipX = (tr - tl) > 0.15
+            let flipY = (bl - tl) > 0.15
+            result = (flipX, flipY)
+        } else {
+            result = (false, false)
+        }
+        calibration = result
+        return result
+    }
+
+    private func quadrantTestImage() -> CIImage? {
+        func solid(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ rect: CGRect) -> CIImage? {
+            let gen = CIFilter(name: "CIConstantColorGenerator")
+            gen?.setValue(CIColor(red: r, green: g, blue: b, alpha: 1), forKey: kCIInputColorKey)
+            return gen?.outputImage?.cropping(to: rect)
+        }
+        let h = CGFloat(tileSize) / 2
+        let tl = solid(1, 0, 0, CGRect(x: 0, y: h, width: h, height: h))   // 左上 红
+        let tr = solid(0, 1, 0, CGRect(x: h, y: h, width: h, height: h))   // 右上 绿
+        let bl = solid(0, 0, 1, CGRect(x: 0, y: 0, width: h, height: h))   // 左下 蓝
+        let br = solid(1, 1, 0, CGRect(x: h, y: 0, width: h, height: h))   // 右下 黄
+        var acc: CIImage?
+        for part in [tl, tr, bl, br] {
+            guard let p = part else { return nil }
+            acc = composite(p, over: acc)
+        }
+        return acc
+    }
+
+    private func averageRed(_ ci: CIImage, _ rect: CGRect) -> CGFloat? {
+        guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
+        filter.setValue(ci.cropped(to: rect), forKey: kCIInputImageKey)
+        filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
+        guard let out = filter.outputImage else { return nil }
+        var px = [UInt8](repeating: 0, count: 4)
+        ciContext.render(out, toBitmap: &px, rowBytes: 4,
+                         bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                         format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        return CGFloat(px[0]) / 255.0
+    }
+
+    private func align(_ ci: CIImage, size: Int, cal: (flipX: Bool, flipY: Bool)) -> CIImage {
+        var out = ci
+        let s = CGFloat(size)
+        if cal.flipX {
+            out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: s, y: 0))
+        }
+        if cal.flipY {
+            out = out.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: s))
+        }
+        return out.cropped(to: CGRect(x: 0, y: 0, width: s, height: s))
+    }
+
+    // MARK: - Core Image / Core ML 基础工具
+
+    private func predict(model: MLModel, inputPB: CVPixelBuffer) throws -> CVPixelBuffer {
+        let input = try MLDictionaryFeatureProvider(dictionary: [
+            "inputImage": MLFeatureValue(pixelBuffer: inputPB)
+        ])
+        let prediction = try model.prediction(from: input)
+        guard let pb = prediction.featureValue(for: "outputImage")?.imageBufferValue else {
+            throw EnhanceError.inferenceFailed("模型未返回图像结果")
+        }
+        return pb
+    }
+
+    private func makePixelBuffer() -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:]
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, tileSize, tileSize, kCVPixelFormatType_32BGRA,
+            attrs as CFDictionary, &buffer
+        )
+        guard status == kCVReturnSuccess else { return nil }
+        return buffer
+    }
 
     private func composite(_ top: CIImage, over bottom: CIImage?) -> CIImage {
         guard let bottom = bottom else { return top }
@@ -258,17 +357,7 @@ final class ImageEnhancer {
         tileTop: Int,
         workHeight: Int
     ) -> CVPixelBuffer? {
-        var buffer: CVPixelBuffer?
-        let attrs: [CFString: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-            kCVPixelBufferIOSurfacePropertiesKey: [:]
-        ]
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, tileSize, tileSize, kCVPixelFormatType_32BGRA,
-            attrs as CFDictionary, &buffer
-        )
-        guard status == kCVReturnSuccess, let pb = buffer else { return nil }
+        guard let pb = makePixelBuffer() else { return nil }
         let bounds = CGRect(
             x: tileLeft,
             y: workHeight - (tileTop + tileSize),
