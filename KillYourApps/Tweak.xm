@@ -36,7 +36,7 @@ static int keepRecent=2;                 // keep the N most recently used apps
 static BOOL emergencyClean=YES;          // under heavy pressure, ignore deadlines
 static int emergencyVmLevel=2;           // vm_pressure_level >= this -> emergency
 static int emergencyMB=150;              // free+purgeable MB <= this -> emergency
-static BOOL emergencyAllApps=YES;        // emergency ignores whitelist (keeps blacklist/Protected)
+static BOOL emergencyAllApps=NO;         // emergency ignores whitelist (opt-in; default off)
 static int lockToken=0;                  // com.apple.springboard.lockstate
 static NSMutableDictionary *bgSince;     // bid -> when first seen in background (boot seconds)
 static long long kyaPageSize=16384;
@@ -255,7 +255,7 @@ static void ReadPrefs(void) {
     if (emergencyMB<20) emergencyMB=20;
     if (emergencyMB>1500) emergencyMB=1500;
     v=prefs[@"EmergencyAllApps"];
-    emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES;
+    emergencyAllApps=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 
     memkeeperSet=nil; memkeeperEnabled=NO; memkeeperAllApps=NO;
     if (respectMemKeeper) {
@@ -282,6 +282,9 @@ static void LogPrefsDiag(void) {
                (int)exists, (int)enabled,
                ([wl respondsToSelector:@selector(boolValue)] && [wl boolValue])?@"white":@"black",
                (unsigned long)blc,(unsigned long)whc,(unsigned long)toc);
+        KYALog(@"[KYATimeout] memkeeper respect=%d enabled=%d allApps=%d apps=%lu",
+               (int)respectMemKeeper,(int)memkeeperEnabled,(int)memkeeperAllApps,
+               (unsigned long)(memkeeperSet?memkeeperSet.count:0));
         if (toc) {
             NSMutableString *s=[NSMutableString string];
             [to enumerateKeysAndObjectsUsingBlock:^(id k,id v,BOOL *stop){
@@ -399,7 +402,8 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
         if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
         [seen addObject:bid];
         BOOL allowed=Allowed(bid);
-        if (!allowed && !(emergency && EmergencyAllowed(bid))) {
+        BOOL emerCand=emergencyClean && EmergencyAllowed(bid);
+        if (!allowed && !emerCand) {
             [activeSince removeObjectForKey:bid];
             [bgSince removeObjectForKey:bid];
             continue;
@@ -442,8 +446,8 @@ static void AppsPoll(NSMutableDictionary *activeSince, NSArray *apps, NSArray *p
 
         if (!bgSince[bid]) bgSince[bid]=@(bootTime());
 
-        // 紧急清理候选：后台最久、且不受任何豁免保护的 App
-        if (emergency && EmergencyAllowed(bid)) {
+        // 紧急清理候选：无论当前有没有压力都记着后台时长，真正紧急时按“后台最久”选
+        if (emerCand) {
             double since=[bgSince[bid] doubleValue];
             if (!emergencyBid || since<emergencySince) {
                 emergencyBid=bid; emergencyPid=pid; emergencySince=since;
@@ -552,15 +556,24 @@ static void StartPoll(void) {
     dispatch_resume(pollTimer);
 }
 
+static NSString *RuleSignature(void) {
+    id w=prefs[@"WhitelistMode"];
+    id wl=prefs[@"WhitelistApps"], bl=prefs[@"BlacklistApps"], to=prefs[@"Timeouts"];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@",w?:"-",wl?:"-",bl?:"-",to?:"-"];
+}
+
 static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const void *obj,CFDictionaryRef info) {
     (void)c;(void)o;(void)n;(void)obj;(void)info;
     dispatch_async(dispatch_get_main_queue(),^{
+        NSString *sigBefore=RuleSignature();
         ReadPrefs();
-        // Any preference change can invalidate existing deadlines. Reset them
-        // so switching white/black mode cannot carry stale timers across.
-        [deadlines removeAllObjects];
-        [deferLog removeAllObjects];
-        [bgSince removeAllObjects];
+        NSString *sigAfter=RuleSignature();
+        // 只有名单/模式/超时规则变化时才清空计时；改内存阈值等无关开关不会重置倒计时。
+        if (![sigBefore isEqualToString:sigAfter]) {
+            [deadlines removeAllObjects];
+            [deferLog removeAllObjects];
+            [bgSince removeAllObjects];
+        }
         if (!enabled) {
             [lastTerm removeAllObjects];
             // Do not keep waking SpringBoard every 15 seconds while disabled.

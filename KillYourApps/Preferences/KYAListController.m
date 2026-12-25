@@ -161,8 +161,8 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式与应用规则"];
-    [g2 setProperty:@"白名单：只有勾选的 App 会被清理。\n"
-                    @"黑名单：勾选的不会被清理，其余 App 超时后被清理。\n"
+    [g2 setProperty:@"黑名单（关闭，默认）：勾选 = 保护名单，不会被清理（含紧急清理）；未勾选的 App 超时后清理。\n"
+                    @"白名单（打开）：勾选 = 会被清理；未勾选的不会被清理。\n"
                     @"每个 App 的后台超时默认 5 分钟，可自行设置 1～10080 分钟。" forKey:@"footerText"];
     [a addObject:g2];
     [a addObject:sw(@"白名单模式（关闭=黑名单）", @"WhitelistMode", @NO)];
@@ -187,18 +187,18 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
     [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
-                    @"紧急时忽略白名单（默认开）：白名单为空也能兜底；黑名单里勾选的 App、MemKeeper 保护、最近使用与播放中的仍会豁免。" forKey:@"footerText"];
+                    @"紧急时忽略白名单（默认关）：关闭时严格按名单——白名单为空就什么都不清理；打开则白名单为空也会清理未保护 App。黑名单勾选、MemKeeper、最近使用与播放中的始终豁免。" forKey:@"footerText"];
     [a addObject:g4];
     [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
     [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
     [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"150")];
-    [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @YES)];
+    [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @NO)];
 
     PSSpecifier *g5 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g5 setProperty:@"1. 打开总开关，按需选择白名单或黑名单。\n"
                     @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
                     @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
-                    @"4. 白名单为空时不做定期清理；“紧急时忽略白名单”开启后，极端压力仍会清理未保护 App。\n"
+                    @"4. 白名单为空且“紧急时忽略白名单”关闭时，什么都不清理；打开后者极端压力仍会清未保护 App。\n"
                     @"5. 最近使用、播放音频、黑名单与 MemKeeper 保护的 App 会豁免；系统关键进程不会被清理。" forKey:@"footerText"];
     [a addObject:g5];
 
