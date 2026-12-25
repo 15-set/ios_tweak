@@ -209,7 +209,7 @@ static NSArray *KYAInstalledApps(void) {
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"紧急清理"];
     [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时进入紧急状态：可无视“保留最近使用”限制，直接清理后台最久、且不在保后台名单的 App（播放中仍豁免）。\n"
-                    @"默认：等级 ≥ 2、可用 ≤ 80MB。每轮最多清 1 个。" forKey:@"footerText"];
+                    @"默认：等级 ≥ 2、可用 ≤ 80MB。每轮最多清 1 个；紧急清理也要求 App 至少后台 30 秒，且两次清理间隔 ≥ 10 秒。" forKey:@"footerText"];
     [a addObject:g4];
     [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
     [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];

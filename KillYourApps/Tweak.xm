@@ -451,15 +451,19 @@ static void AppsPoll(NSArray *apps, NSArray *processes, NSString *front, BOOL di
 
     if (pressure && candBid) {
         BOOL ok=YES;
-        // 普通压力清理：App 至少后台 memMinAgeSec 秒，且两次清理间隔 >= 30 秒（紧急清理不受限）
-        if (!emergency && (bootTime()-candSince) < memMinAgeSec) ok=NO;
-        if (!emergency && (bootTime()-lastCleanAt) < 30) ok=NO;
+        double age=bootTime()-candSince;
+        // 普通压力清理：至少后台 memMinAgeSec 秒 + 30 秒冷却
+        // 紧急清理：至少后台 30 秒 + 10 秒冷却（不再 5 秒连杀、不再刚切后台就杀）
+        double minAge=emergency?30.0:(double)memMinAgeSec;
+        double cooldown=emergency?10.0:30.0;
+        if (age < minAge) ok=NO;
+        if ((bootTime()-lastCleanAt) < cooldown) ok=NO;
         // 夜间充电保护：后台时长达到“夜间超时”才清
-        if (sNightActive && (bootTime()-candSince) < nightTimeoutMin*60) ok=NO;
+        if (sNightActive && age < nightTimeoutMin*60) ok=NO;
         if (ok) {
             KYALog(@"[KYATimeout] %@ clean %@ pid=%lld bg=%.0fs (free=%lldMB vm=%d)",
                    emergency?@"emergency":@"pressure", candBid, candPid,
-                   bootTime()-candSince, mem.freeMB, mem.vmLevel);
+                   age, mem.freeMB, mem.vmLevel);
             Terminate(candBid,candPid);
             [bgSince removeObjectForKey:candBid];
             lastCleanAt=bootTime();
