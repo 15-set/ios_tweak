@@ -100,6 +100,7 @@ private enum TileOrientation: Int, CaseIterable {
 
 /// 完全在本机运行 Real-ESRGAN (realesr-general-x4v3) Core ML 模型。
 /// 固定 128×128 输入、4× 输出，带上下文的无缝分块拼接。
+/// 1.0.6：在 1.0.5 纯字节拼接基础上修正整幅上下镜像（真机实证）。
 /// 1.0.5：整条分块/拼接链路改为纯顶左原点 BGRA 字节操作，
 /// 不再使用 CIImage.transformed/cropped/CISourceOverCompositing 做任何坐标换算；
 /// 用四色块实测八种方向变换中唯一正确的那一种，彻底消除分块打散与上下倒置。
@@ -206,7 +207,8 @@ final class ImageEnhancer {
                             if let tileBase = tileBase {
                                 for oy in 0..<copyH {
                                     let ty = pad + oy
-                                    let dRow = (y * self.scale + oy) * dstRow + x * self.scale * 4
+                                    // 实测：模型/缓冲约定使整幅结果上下镜像，写回时统一翻转一次行序
+                                    let dRow = (outH - 1 - (y * self.scale + oy)) * dstRow + x * self.scale * 4
                                     for ox in 0..<copyW {
                                         let tx = pad + ox
                                         let (rx, ry) = ori.map(x: tx, y: ty, size: expected)
