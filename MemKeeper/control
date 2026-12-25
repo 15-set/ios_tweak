@@ -1,0 +1,9 @@
+Package: com.15set.memkeeper
+Name: MemKeeper 后台保活
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: 内存优化 / 后台保活实验插件（RootHide / rootless，iOS 15+）。root 守护进程通过 XNU memorystatus_control 调高所选 App 的后台 jetsam 优先级（3 -> 8/9），并可放宽内核内存清理阈值（critical_base，默认 4% 物理内存），让更多 App 留在后台；带设置界面、运行状态与日志。仅静态/CI 验证，真机行为待确认。
+Maintainer: 15-set
+Author: Independent project
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
