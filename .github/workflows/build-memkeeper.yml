@@ -68,10 +68,11 @@ jobs:
           mkdir -p root debian
           for archive in data.tar.*; do tar -xf "$archive" -C root; done
           for archive in control.tar.*; do tar -xf "$archive" -C debian; done
-          T=root/var/jb/Library/MobileSubstrate/DynamicLibraries
-          D=root/var/jb/usr/bin
-          P=root/var/jb/Library/PreferenceBundles/MemKeeperPrefs.bundle
-          L=root/var/jb/Library/LaunchDaemons
+          # roothide 包内路径是 jbroot 根相对（无 /var/jb 前缀），运行时对应 /var/jb/...
+          T=root/Library/MobileSubstrate/DynamicLibraries
+          D=root/usr/bin
+          P=root/Library/PreferenceBundles/MemKeeperPrefs.bundle
+          L=root/Library/LaunchDaemons
           test -f "$T/MemKeeper.dylib"
           test -f "$T/MemKeeper.plist"
           test -x "$D/memkeeperd"
@@ -80,7 +81,7 @@ jobs:
           test -f "$P/Info.plist"
           test -f "$P/Root.plist"
           test -f "$L/com.15set.memkeeperd.plist"
-          test -f "root/var/jb/Library/PreferenceLoader/Preferences/MemKeeperPrefs.plist"
+          test -f "root/Library/PreferenceLoader/Preferences/MemKeeperPrefs.plist"
           test -f debian/postinst
           test -f debian/prerm
           "$LIPO" -info "$T/MemKeeper.dylib" | grep -qw arm64
@@ -104,7 +105,10 @@ jobs:
           grep -q "com.15set.memkeeperd" "$L/com.15set.memkeeperd.plist"
           grep -q "memkeeperd" "$L/com.15set.memkeeperd.plist"
           echo "entitlements of memkeeperd:"
-          ldid -e "$D/memkeeperd" || true
+          ldid -e "$D/memkeeperd"
+          ldid -e "$D/memkeeperd" | grep -q "com.apple.private.memorystatus"
+          ldid -e "$D/memkeeperd" | grep -q "com.apple.private.security.no-sandbox"
+          ldid -e "$D/memkeeperd" | grep -q "platform-application"
           echo "layout OK"
 
       - name: Upload deb
