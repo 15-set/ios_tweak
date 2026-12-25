@@ -176,31 +176,30 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:link];
 
     PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存感知清理"];
-    [g3 setProperty:@"开启后，App 到期也要等内存有压力才清理；内存宽裕就留在后台。\n"
-                    @"判定：可用内存 % ≤ 阈值（默认 15%，与内核 pressure 阈值同量级），或系统压力等级 ≥ urgent(2)。\n"
-                    @"关闭 = 旧版：到时间就杀。\n"
-                    @"有压力时每 5 秒检查一次，平时 15 秒。" forKey:@"footerText"];
+    [g3 setProperty:@"App 到期后，只有空闲+可回收内存低于阈值或压力等级 ≥ urgent(2) 才清理。默认 250MB。\n"
+                    @"关闭 = 到时间就清理。锁屏时降到每 60 秒检查；解锁后空闲每 30 秒、有压力每 5 秒。" forKey:@"footerText"];
     [a addObject:g3];
     [a addObject:sw(@"仅在内存紧张时清理", @"MemoryGate", @YES)];
-    [a addObject:ed(@"压力阈值（可用内存 %）", @"MemoryGatePercent", @"15")];
+    [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"250")];
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
     [a addObject:sw(@"尊重 MemKeeper 保活名单", @"RespectMemKeeper", @YES)];
 
     PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"极端压力紧急清理"];
-    [g4 setProperty:@"压力等级 ≥ 设定值，或可用内存 % ≤ 设定值时，不等超时，直接清理“后台最久且未被保护”的 App（仍避开最近使用与播放中的），避免内存耗尽卡死/重启。\n"
-                    @"默认：等级 ≥ 2、可用 ≤ 8%（内核 critical 在 4% 左右，所以要早于它动手）。" forKey:@"footerText"];
+    [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时，不等超时，清理后台最久且未被保护的 App。默认等级 ≥ 2 或可用 ≤ 150MB。\n"
+                    @"紧急时忽略白名单（默认开）：白名单为空也能兜底；黑名单里勾选的 App、MemKeeper 保护、最近使用与播放中的仍会豁免。" forKey:@"footerText"];
     [a addObject:g4];
     [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
     [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
-    [a addObject:ed(@"触发：可用内存 ≤ %", @"EmergencyPercent", @"8")];
+    [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"150")];
+    [a addObject:sw(@"紧急时忽略白名单", @"EmergencyAllApps", @YES)];
 
     PSSpecifier *g5 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
     [g5 setProperty:@"1. 打开总开关，按需选择白名单或黑名单。\n"
                     @"2. 进「应用规则」勾选 App；每个 App 下方可改后台超时（分钟，最小 1，默认 5）。\n"
                     @"3. 切到后台开始计时；到期后内存宽裕则延后，有压力才清理。\n"
-                    @"4. 最近使用的 App、播放音频的 App、MemKeeper 保护的 App 不会被清理。\n"
-                    @"5. 系统关键进程与 SpringBoard 本身不会被清理。" forKey:@"footerText"];
+                    @"4. 白名单为空时不做定期清理；“紧急时忽略白名单”开启后，极端压力仍会清理未保护 App。\n"
+                    @"5. 最近使用、播放音频、黑名单与 MemKeeper 保护的 App 会豁免；系统关键进程不会被清理。" forKey:@"footerText"];
     [a addObject:g5];
 
     _specifiers = [a copy];
