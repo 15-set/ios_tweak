@@ -11,10 +11,16 @@
 #import <sys/sysctl.h>
 #import <notify.h>
 #import <time.h>
-// 不直接 include IOKit 头文件（不同 runner 的 SDK 头文件路径不一致），自己声明需要的符号
+// 不直接 include IOKit 头文件（不同 runner 的 SDK 头文件路径不一致），自己声明需要的 C 符号
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern CFTypeRef IOPSCopyPowerSourcesInfo(void);
 extern CFArrayRef IOPSCopyPowerSourcesList(CFTypeRef blob);
 extern CFDictionaryRef IOPSGetPowerSourceDescription(CFTypeRef blob, CFTypeRef ps);
+#ifdef __cplusplus
+}
+#endif
 #define kKYAIOPowerSourceStateKey CFSTR("Power Source State")
 #define kKYAIOPACPowerValue CFSTR("AC Power")
 
