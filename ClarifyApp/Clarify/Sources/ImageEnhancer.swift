@@ -367,10 +367,10 @@ final class ImageEnhancer {
                     let d = dstBase.advanced(by: y * dstRow)
                     for x in 0..<size {
                         let o = x * 4
-                        d[o + 0] = s[o + 0]
-                        d[o + 1] = s[o + 1]
-                        d[o + 2] = s[o + 2]
-                        d[o + 3] = 255
+                        d.advanced(by: o + 0).copyMemory(from: s.advanced(by: o + 0), byteCount: 1)
+                        d.advanced(by: o + 1).copyMemory(from: s.advanced(by: o + 1), byteCount: 1)
+                        d.advanced(by: o + 2).copyMemory(from: s.advanced(by: o + 2), byteCount: 1)
+                        d.advanced(by: o + 3).storeBytes(of: UInt8(255), as: UInt8.self)
                     }
                 }
             }
@@ -378,7 +378,7 @@ final class ImageEnhancer {
             guard let cg = CGImage(
                 width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
                 bytesPerRow: dstRow, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
             ) else { return nil }
             return CIImage(cgImage: cg)
