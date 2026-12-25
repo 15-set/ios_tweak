@@ -212,6 +212,9 @@ static BOOL Allowed(NSString *bid) {
 // 这样白名单为空（不做定期清理）时，仍然保留内存压力兜底。
 static BOOL EmergencyAllowed(NSString *bid) {
     if (!enabled || Protected(bid)) return NO;
+    // 黑名单里的 App 视为“永远不清理”的全局保护名单：任何模式、紧急清理都不动它
+    id bl=prefs[@"BlacklistApps"];
+    if ([bl isKindOfClass:NSArray.class] && [bl containsObject:bid]) return NO;
     BOOL white=[prefs[@"WhitelistMode"] respondsToSelector:@selector(boolValue)] && [prefs[@"WhitelistMode"] boolValue];
     if (white && emergencyAllApps) return YES;
     return Allowed(bid);

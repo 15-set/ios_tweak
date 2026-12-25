@@ -161,8 +161,8 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"清理模式与应用规则"];
-    [g2 setProperty:@"黑名单（关闭，默认）：勾选 = 保护名单，不会被清理（含紧急清理）；未勾选的 App 超时后清理。\n"
-                    @"白名单（打开）：勾选 = 会被清理；未勾选的不会被清理。\n"
+    [g2 setProperty:@"黑名单（关闭，默认）：勾选 = 全局保护名单，任何模式都不会清理它；其余 App 到期后清理。\n"
+                    @"白名单（打开）：只清理勾选的 App，未勾选的不清理；黑名单里的 App 仍永不清理。\n"
                     @"每个 App 的后台超时默认 5 分钟，可自行设置 1～10080 分钟。" forKey:@"footerText"];
     [a addObject:g2];
     [a addObject:sw(@"白名单模式（关闭=黑名单）", @"WhitelistMode", @NO)];
