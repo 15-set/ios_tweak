@@ -226,6 +226,14 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"结束时间（0–23 点）", @"NightEndHour", @"7")];
     [a addObject:ed(@"夜间后台超时（分钟）", @"NightTimeoutMin", @"1")];
 
+    PSSpecifier *gPressure = [PSSpecifier groupSpecifierWithName:@"白天内存压力保护"];
+    [gPressure setProperty:@"独立于夜间规则，默认关闭。可用内存连续两次低于预警阈值，或 VM 达到 urgent 时进入保护；严重阈值立即触发。每次最多结束一个后台 App，至少后台 60 秒；普通间隔 30 秒、紧急间隔 10 秒。恢复阈值需连续三次满足后退出。结束 App 会丢失后台状态并可能冷启动。" forKey:@"footerText"];
+    [a addObject:gPressure];
+    [a addObject:sw(@"启用白天内存压力保护", @"PressureGuard", @NO)];
+    [a addObject:ed(@"预警阈值（可用内存 MB）", @"PressureWarnMB", @"250")];
+    [a addObject:ed(@"紧急阈值（可用内存 MB）", @"PressureEmergencyMB", @"100")];
+    [a addObject:ed(@"恢复阈值（可用内存 MB）", @"PressureResumeMB", @"350")];
+
     [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
     [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
 
