@@ -449,7 +449,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 // ====================================================================
 typedef void (*SFRVoidSelFn)(id, SEL);
 typedef void (*SFRSetViewFn)(id, SEL, id);
-typedef void (*SFRDelayFn)(id, SEL, double);
+typedef void (*SFRDelayFn)(id, SEL, BOOL);
 static SFRVoidSelFn sfrOrigAnimateIn = NULL;
 static SFRDelayFn sfrOrigAnimateOutDelay = NULL;
 static SFRSetViewFn sfrOrigSetAnimatedIconView = NULL;
@@ -510,9 +510,9 @@ static void sfrAnimateInHook(id self, SEL _cmd) {
     sfrLogSnowState("animateIn.after", self);
 }
 
-static void sfrAnimateOutDelayHook(id self, SEL _cmd, double delay) {
+static void sfrAnimateOutDelayHook(id self, SEL _cmd, BOOL delay) {
     char b[180];
-    snprintf(b, sizeof(b), "SFRSNB performAnimateOutAnimationWithDelay enter delay=%.3f", delay);
+    snprintf(b, sizeof(b), "SFRSNB performAnimateOutAnimationWithDelay enter delayFlag=%d", delay ? 1 : 0);
     sfrLogDirect(b);
     sfrLogSnowState("out.before", self);
     if (sfrOrigAnimateOutDelay) sfrOrigAnimateOutDelay(self, _cmd, delay);
