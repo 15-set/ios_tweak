@@ -1,0 +1,34 @@
+name: Build HotspotPro cn9 RootHide
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    env:
+      THEOS: ${{ github.workspace }}/theos-roothide
+      IOS_SDK: iPhoneOS16.5.sdk
+      HP_TARGET: iphone:clang:16.5:14.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packaging tools
+        run: brew install ldid dpkg
+      - name: Install RootHide Theos and iOS SDK
+        run: |
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          git clone -n --depth 1 --filter=tree:0 https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set --no-cone "$IOS_SDK"
+          git checkout
+          mv "/tmp/sdks/$IOS_SDK" "$THEOS/sdks/$IOS_SDK"
+      - name: Build arm64e package
+        run: cd HotspotProCN9 && bash tools/build-roothide.sh
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HotspotPro-cn9-roothide-arm64e
+          path: HotspotProCN9/release-roothide/*.deb
+          if-no-files-found: error
+          retention-days: 14
