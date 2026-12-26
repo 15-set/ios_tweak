@@ -7,7 +7,6 @@
 #import <dlfcn.h>
 #import <signal.h>
 #import <errno.h>
-#import <unistd.h>
 #import <sys/types.h>
 #import <sys/sysctl.h>
 #import <notify.h>
@@ -48,11 +47,6 @@ static int nightStart=23, nightEnd=7;    // hours (0-23), window may cross midni
 static double nightTimeoutMin=1;         // timeout for all eligible apps at night
 static BOOL sNightActive=NO;             // computed each poll
 static BOOL nightCleanProtected=NO;      // night-only opt-in for ProtectedApps
-static BOOL pressureGuard=NO;
-static int pressureWarnMB=250, pressureEmergencyMB=100, pressureResumeMB=350;
-static BOOL pressureActive=NO;
-static int pressureLowSamples=0, pressureSafeSamples=0;
-static double lastPressureAction=0, lastPressureDiag=0;
 static NSMutableDictionary *bgSince;     // bid -> [pid, first background timestamp]
 static double bootTime(void) {
     static mach_timebase_info_data_t t;
@@ -317,38 +311,11 @@ static void ReadPrefs(void) {
     if (nightTimeoutMin>120) nightTimeoutMin=120;
     v=prefs[@"NightCleanProtected"];
     nightCleanProtected=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
-    v=prefs[@"PressureGuard"];
-    pressureGuard=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
-    v=prefs[@"PressureWarnMB"];
-    pressureWarnMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 250;
-    if (pressureWarnMB<100) pressureWarnMB=100; if (pressureWarnMB>1000) pressureWarnMB=1000;
-    v=prefs[@"PressureEmergencyMB"];
-    pressureEmergencyMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 100;
-    if (pressureEmergencyMB<50) pressureEmergencyMB=50; if (pressureEmergencyMB>pressureWarnMB) pressureEmergencyMB=pressureWarnMB;
-    v=prefs[@"PressureResumeMB"];
-    pressureResumeMB=[v respondsToSelector:@selector(intValue)] ? [v intValue] : 350;
-    if (pressureResumeMB<=pressureWarnMB) pressureResumeMB=pressureWarnMB+100;
 }
 
 
 static BOOL NightAllowed(void) {
     return enabled && nightGuard && InNightWindow() && IsCharging();
-}
-static int AvailableMemoryMB(void) {
-    uint64_t pages=0; size_t len=sizeof(pages);
-    if (sysctlbyname("vm.page_free_count",&pages,&len,NULL,0)!=0) return -1;
-    uint64_t purge=0; len=sizeof(purge);
-    if (sysctlbyname("vm.page_purgeable_count",&purge,&len,NULL,0)==0) pages+=purge;
-    long pageSize=sysconf(_SC_PAGESIZE); if (pageSize<=0) pageSize=16384;
-    return (int)((pages*(uint64_t)pageSize)/(1024*1024));
-}
-static int VMPressureLevel(void) {
-    int level=0; size_t len=sizeof(level);
-    if (sysctlbyname("kern.memorystatus_vm_pressure_level",&level,&len,NULL,0)!=0) return -1;
-    return level;
-}
-static void ResetPressureState(void) {
-    pressureActive=NO; pressureLowSamples=0; pressureSafeSamples=0;
 }
 static void ResetNight(void) {
     [bgSince removeAllObjects];
@@ -490,43 +457,21 @@ static void AppsPoll(NSArray *apps, NSArray *processes, NSString *front, BOOL di
     }
 
 
-    if (!candBid) return;
-    double bgAge=bootTime()-candSince;
-    BOOL night=sNightActive;
-    int nowFree=pressureActive ? AvailableMemoryMB() : -1;
-    int nowVM=pressureActive ? VMPressureLevel() : -1;
-    BOOL emergency=pressureActive && ((nowVM>=3) || (nowFree>=0 && nowFree<=pressureEmergencyMB));
-    if (night && bgAge<nightTimeoutMin*60.0) return;
-    if (!night && (!pressureActive || bgAge<60.0 || bootTime()-lastPressureAction<(emergency?10.0:30.0))) return;
+    if (!candBid || bootTime()-candSince < nightTimeoutMin*60.0) return;
     NSString *current=FrontState();
     if ((!current && !IsLocked()) || [current isEqualToString:candBid]) return;
-    if (!ProcessAlive(candPid) || night && !NightAllowed()) return;
-    if (!night) lastPressureAction=bootTime();
-    KYALog(@"[KYATimeout] %@ %@ pid=%lld bg=%.0fs",night?@"night clean":(emergency?@"pressure emergency clean":@"pressure clean"),candBid,candPid,bgAge);
+    if (!ProcessAlive(candPid) || !NightAllowed()) return;
+    KYALog(@"[KYATimeout] night clean %@ pid=%lld bg=%.0fs",candBid,candPid,bootTime()-candSince);
     Terminate(candBid,candPid);
     [bgSince removeObjectForKey:candBid];
 }
 static void Poll(void) {
     @autoreleasepool { @try {
-        if (!enabled || (!nightGuard && !pressureGuard) || !pollTimer) return;
+        if (!enabled || !nightGuard || !pollTimer) return;
         BOOL window=InNightWindow();
-        BOOL active=nightGuard && window && IsCharging();
-        int freeMB=pressureGuard ? AvailableMemoryMB() : -1;
-        int vm=pressureGuard ? VMPressureLevel() : -1;
-        BOOL sampleValid=(freeMB>=0 || vm>=0);
-        BOOL low=pressureGuard && sampleValid && ((freeMB>=0 && freeMB<=pressureWarnMB) || (vm>=0 && vm>=2));
-        BOOL severe=pressureGuard && sampleValid && ((freeMB>=0 && freeMB<=pressureEmergencyMB) || (vm>=0 && vm>=3));
-        if (pressureGuard) {
-            if (low) { pressureLowSamples++; pressureSafeSamples=0; if (severe || pressureLowSamples>=2) pressureActive=YES; }
-            else if (pressureActive && sampleValid && (freeMB<0 || freeMB>=pressureResumeMB) && (vm<0 || vm<=1) && ((freeMB>=pressureResumeMB) || (freeMB<0 && vm>=0 && vm<=1))) {
-                if (++pressureSafeSamples>=3) ResetPressureState();
-            } else if (pressureActive) pressureSafeSamples=0;
-            else pressureLowSamples=0;
-            double now=bootTime();
-            if (now-lastPressureDiag>=60.0) { KYALog(@"[KYATimeout] pressure sample free=%dMB vm=%d active=%d lowSamples=%d",freeMB,vm,(int)pressureActive,pressureLowSamples); lastPressureDiag=now; }
-        } else ResetPressureState();
-        uint64_t ns=(uint64_t)((active || pressureGuard || pressureActive)?15:(window?60:900))*NSEC_PER_SEC;
-        if (!window && nightGuard && !pressureGuard) {
+        BOOL active=window && IsCharging();
+        uint64_t ns=(uint64_t)(active?30:(window?60:900))*NSEC_PER_SEC;
+        if (!window) {
             time_t now=time(NULL);
             struct tm t;
             if (localtime_r(&now,&t)) {
@@ -536,8 +481,8 @@ static void Poll(void) {
         }
         dispatch_source_set_timer(pollTimer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)ns),ns,NSEC_PER_SEC);
         if (active!=sNightActive) KYALog(@"[KYATimeout] night guard %d",(int)active);
-        if (!active && !pressureActive) { if (sNightActive) ResetNight(); return; }
-        sNightActive=active;
+        if (!active) { if (sNightActive) ResetNight(); return; }
+        sNightActive=YES;
         pollTick++;
         BOOL locked=IsLocked();
         BOOL diag=NO;
@@ -582,12 +527,16 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
         PublishAllTrimStates();
         StartTrimDiagnostics();
         ResetNight();
-        if (!enabled || (!nightGuard && !pressureGuard) || (nightGuard && nightStart==nightEnd && !pressureGuard)) {
-            if (pollTimer) { dispatch_source_cancel(pollTimer); pollTimer=nil; }
-            ResetPressureState();
-            ResetNight();
-        } else StartPoll();
-        KYALog(@"[KYATimeout] reload enabled=%d pressureGuard=%d",enabled,(int)pressureGuard);
+        if (!enabled || !nightGuard || nightStart==nightEnd) {
+            // Do not keep waking SpringBoard every 15 seconds while disabled.
+            if (pollTimer) {
+                dispatch_source_cancel(pollTimer);
+                pollTimer = nil;
+            }
+        } else {
+            StartPoll();
+        }
+        KYALog(@"[KYATimeout] reload enabled=%d",enabled);
         pollTick=0; diagTick=0;
         if (enabled) Poll();
     });
@@ -607,7 +556,7 @@ __attribute__((constructor)) static void Load(void) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         KYALog(@"[KYATimeout] loaded poll enabled=%d",enabled);
-        if (enabled && (pressureGuard || (nightGuard && nightStart!=nightEnd))) {
+        if (enabled && nightGuard && nightStart!=nightEnd) {
             StartPoll();
             Poll();
         }
