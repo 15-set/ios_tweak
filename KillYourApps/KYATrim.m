@@ -31,7 +31,7 @@ static void logLine(NSString *fmt, ...) {
     va_list args; va_start(args,fmt);
     NSString *msg=[[NSString alloc] initWithFormat:fmt arguments:args]; va_end(args);
     int channel=1; uint64_t code=0;
-    if ([msg containsString:@"已执行"]) { channel=3; code=1; }
+    if ([msg containsString:@"已执行"]) return;
     else if ([msg containsString:@"进入后台 跳过"]) {
         channel=1;
         if ([msg containsString:@"未选择"]) code=1;
@@ -78,7 +78,10 @@ static void onBackground(void) {
             uint64_t before=footprint();
             if (fn && optedIn() && stamp==epoch && clockSec()-start<=2.5) {
                 double t=clockSec(); size_t bytes=fn(malloc_default_zone(),4*1024*1024); double ms=(clockSec()-t)*1000; uint64_t after=footprint();
-                logLine(@"%@ 已执行，占用 %.3f → %.3f MiB，分配器报告 %zu KiB，耗时 %.2f ms",bundleID,before/8.,after/8.,bytes/1024,ms);
+                double t=clockSec(); size_t bytes=fn(malloc_default_zone(),4*1024*1024); double ms=(clockSec()-t)*1000; uint64_t after=footprint();
+                uint64_t elapsed=ms>=655.35?65535:(uint64_t)(ms*100+0.5);
+                uint64_t amount=MIN((uint64_t)65535,bytes/1024);
+                report(3,(before<<48)|(after<<32)|(amount<<16)|elapsed);
                 os_log(OS_LOG_DEFAULT,"KYA49 allocator %{public}@ bytes=%{public}zu elapsed_ms=%{public}.2f",bundleID,bytes,ms);
                 dispatch_async(dispatch_get_main_queue(),^{ busy=NO; retryAt=clockSec()+600; if (ms>=8 || stamp!=epoch) retired=YES; });
             } else { logLine(@"%@ 跳过：接口不可用或状态已变化",bundleID); dispatch_async(dispatch_get_main_queue(),^{busy=NO;}); }

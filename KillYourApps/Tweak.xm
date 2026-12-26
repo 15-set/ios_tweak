@@ -251,8 +251,11 @@ static void StartTrimDiagnostics(void) {
                 NSString *app=trimDiagBySlot[@(slot)];
                 if (!app) return;
                 if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",app,x?@"开":@"关或未选择");
-                else if (ch==3) KYALog(@"[KYATrim] %@ 已执行（allocator 已归还空闲堆）",app);
-                else {
+                else if (ch==3) {
+                    uint64_t before=x>>48, after=(x>>32)&65535, amount=(x>>16)&65535, elapsed=x&65535;
+                    NSString *m=(before==65535||after==65535)?@"采样不可用":[NSString stringWithFormat:@"%.3f → %.3f MiB，变化 %+.3f MiB",before/8.,after/8.,(double)((int64_t)after-(int64_t)before)/8.];
+                    KYALog(@"[KYATrim] %@ 已执行，占用 %@，分配器报告 %llu KiB，耗时 %.2f ms",app,m,(unsigned long long)amount,(double)elapsed/100.);
+                } else {
                     NSArray *reasons=@[@"",@"未选择",@"整理中",@"本进程已停用",@"前台不足20秒",@"近120秒无内存警告",@"10分钟冷却中",@"",@"错过后台执行窗口",@"设备过热",@"接口不可用"];
                     if (x<reasons.count && x>0) KYALog(@"[KYATrim] %@ 进入后台 跳过：%@",app,reasons[x]);
                 }
