@@ -454,6 +454,7 @@ static SFRVoidSelFn sfrOrigAnimateIn = NULL;
 static SFRDelayFn sfrOrigAnimateOutDelay = NULL;
 static SFRSetViewFn sfrOrigSetAnimatedIconView = NULL;
 static BOOL sfrSnowHooksInstalled = NO;
+static BOOL sfrSnowClassWaitLogged = NO;
 static int sfrSnowLogCount = 0;
 
 static void sfrLogSnowView(const char *tag, id obj) {
@@ -543,10 +544,23 @@ static BOOL sfrInstallSnowBoardHooks(void) {
             sfrOrigSetAnimatedIconView = (SFRSetViewFn)method_getImplementation(mSet);
             method_setImplementation(mSet, (IMP)sfrSetAnimatedIconViewHook);
         }
-        if (mIn || mOut || mSet) {
+        // The close hook is required for a meaningful install. The class can appear
+        // before all selectors are registered; do not stop retrying merely because
+        // animateIn or setAnimatedIconView: was found first.
+        if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.11 SnowBoard-integrated diagnostics installed on SnowBoardFolderViewController");
+            sfrLogOnce(1 << 7, "SFR 2.2.12 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            if (sfrOrigAnimateIn)
+                sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
+            else
+                sfrLogOnce(1 << 9, "SFR 2.2.12 SnowBoard open hook unavailable: animateIn");
+            if (sfrOrigSetAnimatedIconView)
+                sfrLogOnce(1 << 10, "SFR 2.2.12 SnowBoard view setter hook active: setAnimatedIconView:");
             return YES;
+        }
+        if (cls && !sfrSnowClassWaitLogged) {
+            sfrSnowClassWaitLogged = YES;
+            sfrLogDirect("SFR 2.2.12 SnowBoard class found; close selector not registered yet, retrying");
         }
     } @catch (NSException *e) {}
     return NO;
