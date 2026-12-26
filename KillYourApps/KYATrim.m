@@ -78,7 +78,6 @@ static void onBackground(void) {
             uint64_t before=footprint();
             if (fn && optedIn() && stamp==epoch && clockSec()-start<=2.5) {
                 double t=clockSec(); size_t bytes=fn(malloc_default_zone(),4*1024*1024); double ms=(clockSec()-t)*1000; uint64_t after=footprint();
-                double t=clockSec(); size_t bytes=fn(malloc_default_zone(),4*1024*1024); double ms=(clockSec()-t)*1000; uint64_t after=footprint();
                 uint64_t elapsed=ms>=655.35?65535:(uint64_t)(ms*100+0.5);
                 uint64_t amount=MIN((uint64_t)65535,bytes/1024);
                 report(3,(before<<48)|(after<<32)|(amount<<16)|elapsed);
