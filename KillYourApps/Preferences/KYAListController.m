@@ -42,6 +42,15 @@ static NSDictionary *KYAReadPrefs(void) {
     return [p isKindOfClass:NSDictionary.class] ? p : @{};
 }
 
+static NSArray *KYATrimSelections(NSDictionary *p) {
+    id value=p[@"TrimEnabledApps"];
+    if ([value isKindOfClass:NSArray.class]) return value;
+    NSMutableArray *legacy=[NSMutableArray array];
+    if ([p[@"TrimDY"] boolValue]) [legacy addObject:@"com.ss.iphone.ugc.aweme.lite"];
+    if ([p[@"TrimQQ"] boolValue]) [legacy addObject:@"com.tencent.mqq"];
+    return legacy;
+}
+
 static BOOL KYAIsThirdPartyBundle(NSString *bid) {
     if (![bid isKindOfClass:NSString.class] || bid.length < 3) return NO;
     NSArray *blocked = @[@"com.apple.", @"com.saurik.", @"com.opa334.", @"com.roothide."];
@@ -356,7 +365,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (NSArray *)selectedTrimApps {
     NSDictionary *p=KYAReadPrefs();
-    return [p[@"TrimEnabledApps"] isKindOfClass:NSArray.class] ? p[@"TrimEnabledApps"] : @[];
+    return KYATrimSelections(p);
 }
 
 - (NSArray *)filteredTrimApps {
@@ -396,7 +405,7 @@ static NSArray *KYAInstalledApps(void) {
 
 - (void)setTrimValue:(id)value specifier:(PSSpecifier *)s {
     NSMutableDictionary *p=[KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSMutableSet *set=[NSMutableSet setWithArray:[p[@"TrimEnabledApps"] isKindOfClass:NSArray.class] ? p[@"TrimEnabledApps"] : @[]];
+    NSMutableSet *set=[NSMutableSet setWithArray:KYATrimSelections(p)];
     NSString *bid=[s propertyForKey:@"trimBundleID"];
     if ([value boolValue]) [set addObject:bid]; else [set removeObject:bid];
     p[@"TrimEnabledApps"]=[[set allObjects] sortedArrayUsingSelector:@selector(compare:)];

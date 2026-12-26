@@ -36,6 +36,7 @@ static unsigned long pollTick=0;
 static unsigned long diagTick=0;
 static NSMutableArray *trimDiagApps;
 static NSMutableArray *trimDiagTokens;
+static NSMutableDictionary *trimDiagBySlot;
 
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
 static BOOL skipNowPlaying=YES;
@@ -189,6 +190,14 @@ static BOOL ProcessAlive(long long pid) {
     return errno==EPERM;
 }
 
+static NSArray *SelectedTrimApps(void) {
+    id value=prefs[@"TrimEnabledApps"];
+    if ([value isKindOfClass:NSArray.class]) return value;
+    NSMutableArray *legacy=[NSMutableArray array];
+    if ([prefs[@"TrimDY"] boolValue]) [legacy addObject:@"com.ss.iphone.ugc.aweme.lite"];
+    if ([prefs[@"TrimQQ"] boolValue]) [legacy addObject:@"com.tencent.mqq"];
+    return legacy;
+}
 static uint32_t KYABundleHash(NSString *s) {
     uint32_t h=2166136261u;
     for (NSUInteger k=0;k<s.length;k++) { unichar c=[s characterAtIndex:k]; h=(h^((c>>8)&255))*16777619u; h=(h^(c&255))*16777619u; }
@@ -201,7 +210,7 @@ static void PublishTrimState(NSString *bid, BOOL on) {
     if (notify_register_check(name,&token)==NOTIFY_STATUS_OK) { notify_set_state(token,on?1:0); notify_post(name); notify_cancel(token); }
 }
 static void PublishAllTrimStates(void) {
-    NSSet *selected=[NSSet setWithArray:[prefs[@"TrimEnabledApps"] isKindOfClass:NSArray.class] ? prefs[@"TrimEnabledApps"] : @[]];
+    NSSet *selected=[NSSet setWithArray:SelectedTrimApps()];
     id ctl=Obj(NSClassFromString(@"SBApplicationController"),@"sharedInstance");
     NSArray *apps=Obj(ctl,@"allApplications");
     for (id app in apps) {
@@ -213,12 +222,11 @@ static void StopTrimDiagnostics(void) {
     for (NSNumber *n in trimDiagTokens) notify_cancel(n.intValue);
     trimDiagTokens=[NSMutableArray array];
     trimDiagApps=[NSMutableArray array];
+    trimDiagBySlot=[NSMutableDictionary dictionary];
 }
 static void StartTrimDiagnostics(void) {
     StopTrimDiagnostics();
-    id raw=prefs[@"TrimEnabledApps"];
-    if (![raw isKindOfClass:NSArray.class]) return;
-    NSArray *selected=[raw sortedArrayUsingSelector:@selector(compare:)];
+    NSArray *selected=[SelectedTrimApps() sortedArrayUsingSelector:@selector(compare:)];
     for (NSUInteger i=0;i<selected.count && i<128;i++) {
         id value=selected[i];
         if (![value isKindOfClass:NSString.class] || ![value length]) continue;
@@ -227,6 +235,7 @@ static void StartTrimDiagnostics(void) {
         uint32_t hash=2166136261u;
         for (NSUInteger k=0;k<bid.length;k++) { unichar c=[bid characterAtIndex:k]; hash=(hash^((c>>8)&255))*16777619u; hash=(hash^(c&255))*16777619u; }
         int slot=(int)(hash%65520)+1, token=0;
+        trimDiagBySlot[@(slot)]=bid;
         int configToken=-1;
         char configName[160]; snprintf(configName,sizeof(configName),"com.king.killyourapps.trim.enabled.%08x",hash);
         if (notify_register_check(configName,&configToken)==NOTIFY_STATUS_OK) {
@@ -237,9 +246,10 @@ static void StartTrimDiagnostics(void) {
         for (int ch=0;ch<4;ch++) {
             char name[160]; snprintf(name,sizeof(name),"com.king.killyourapps.trimdiag.%d.%d",slot,ch);
             uint32_t rc=notify_register_dispatch(name,&token,dispatch_get_main_queue(),^(int t){
-                if (!enabled || slot<1 || slot>trimDiagApps.count) return;
+                if (!enabled) return;
                 uint64_t x=0; if (notify_get_state(t,&x)!=NOTIFY_STATUS_OK) return;
-                NSString *app=trimDiagApps[slot-1];
+                NSString *app=trimDiagBySlot[@(slot)];
+                if (!app) return;
                 if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",app,x?@"开":@"关或未选择");
                 else if (ch==3) KYALog(@"[KYATrim] %@ 已执行（allocator 已归还空闲堆）",app);
                 else {
