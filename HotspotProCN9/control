@@ -1,8 +1,8 @@
 Package: com.dangkhoa.hotspotpro
 Name: HotspotPro（汉化版）
-Version: 0.7.1-cn11
+Version: 0.7.1-cn12
 Architecture: iphoneos-arm64
-Description: See how much data your Personal Hotspot has shared, who is using it, and cap them.
+Description: See how much data your Personal Hotspot has shared, who is using it, and cap them. 修复提示窗口残留导致整屏灰屏卡住。
 Maintainer: DangKhoa（King） <dangkhoa116@gmail.com>
 Author: DangKhoa（King） <dangkhoa116@gmail.com>
 Section: Networking
