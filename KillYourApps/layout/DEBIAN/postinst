@@ -1,0 +1,42 @@
+#!/bin/sh
+set -e
+
+JBROOT="${THEOS_PACKAGE_INSTALL_PREFIX:-/var/jb}"
+DYLD_DIR="$JBROOT/Library/MobileSubstrate/DynamicLibraries"
+if [ ! -d "$DYLD_DIR" ] && [ -d /Library/MobileSubstrate/DynamicLibraries ]; then
+    DYLD_DIR=/Library/MobileSubstrate/DynamicLibraries
+fi
+mkdir -p "$DYLD_DIR"
+TARGET="${KYA_TARGET:-$DYLD_DIR/KYATrim.plist}"
+IDS="${TMPDIR:-/tmp}/kya-trim-bundles.$$"
+OUT="$TARGET.tmp.$$"
+trap 'rm -f "$IDS" "$OUT"' EXIT HUP INT TERM
+: > "$IDS"
+
+APPROOT="${KYA_APPROOT:-/var/containers/Bundle/Application}"
+if [ -d "$APPROOT" ]; then
+    for info in "$APPROOT"/*/*.app/Info.plist; do
+        [ -f "$info" ] || continue
+        bid=$(${PLUTIL:-/usr/bin/plutil} -extract CFBundleIdentifier raw -o - "$info" 2>/dev/null || true)
+        case "$bid" in
+            ""|com.apple.*|com.saurik.*|com.opa334.*|com.roothide.*|com.king.killyourapps) continue ;;
+        esac
+        case "$bid" in *[!A-Za-z0-9._-]*) continue ;; esac
+        case "$bid" in *.*) ;; *) continue ;; esac
+        printf '%s\n' "$bid" >> "$IDS"
+    done
+fi
+
+{
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+    printf '%s\n' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    printf '%s\n' '<plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array>'
+    sort -u "$IDS" | while IFS= read -r bid; do
+        [ -n "$bid" ] && printf '<string>%s</string>\n' "$bid"
+    done
+    printf '%s\n' '</array></dict></dict></plist>'
+} > "$OUT"
+chmod 644 "$OUT"
+mv -f "$OUT" "$TARGET"
+rm -f "$IDS"
+exit 0

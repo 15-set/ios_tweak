@@ -34,6 +34,8 @@ static BOOL enabled=NO;
 static NSDictionary *prefs;
 static unsigned long pollTick=0;
 static unsigned long diagTick=0;
+static NSMutableArray *trimDiagApps;
+static NSMutableArray *trimDiagTokens;
 
 static NSMutableArray *recentOrder;      // recent foreground bundles, newest first
 static BOOL skipNowPlaying=YES;
@@ -187,6 +189,70 @@ static BOOL ProcessAlive(long long pid) {
     return errno==EPERM;
 }
 
+static uint32_t KYABundleHash(NSString *s) {
+    uint32_t h=2166136261u;
+    for (NSUInteger k=0;k<s.length;k++) { unichar c=[s characterAtIndex:k]; h=(h^((c>>8)&255))*16777619u; h=(h^(c&255))*16777619u; }
+    return h;
+}
+static void PublishTrimState(NSString *bid, BOOL on) {
+    if (![bid isKindOfClass:NSString.class] || !bid.length) return;
+    char name[160]; snprintf(name,sizeof(name),"com.king.killyourapps.trim.enabled.%08x",KYABundleHash(bid));
+    int token=-1;
+    if (notify_register_check(name,&token)==NOTIFY_STATUS_OK) { notify_set_state(token,on?1:0); notify_post(name); notify_cancel(token); }
+}
+static void PublishAllTrimStates(void) {
+    NSSet *selected=[NSSet setWithArray:[prefs[@"TrimEnabledApps"] isKindOfClass:NSArray.class] ? prefs[@"TrimEnabledApps"] : @[]];
+    id ctl=Obj(NSClassFromString(@"SBApplicationController"),@"sharedInstance");
+    NSArray *apps=Obj(ctl,@"allApplications");
+    for (id app in apps) {
+        NSString *bid=Obj(app,@"bundleIdentifier");
+        if ([bid isKindOfClass:NSString.class]) PublishTrimState(bid,enabled && [selected containsObject:bid]);
+    }
+}
+static void StopTrimDiagnostics(void) {
+    for (NSNumber *n in trimDiagTokens) notify_cancel(n.intValue);
+    trimDiagTokens=[NSMutableArray array];
+    trimDiagApps=[NSMutableArray array];
+}
+static void StartTrimDiagnostics(void) {
+    StopTrimDiagnostics();
+    id raw=prefs[@"TrimEnabledApps"];
+    if (![raw isKindOfClass:NSArray.class]) return;
+    NSArray *selected=[raw sortedArrayUsingSelector:@selector(compare:)];
+    for (NSUInteger i=0;i<selected.count && i<128;i++) {
+        id value=selected[i];
+        if (![value isKindOfClass:NSString.class] || ![value length]) continue;
+        NSString *bid=value;
+        [trimDiagApps addObject:bid];
+        uint32_t hash=2166136261u;
+        for (NSUInteger k=0;k<bid.length;k++) { unichar c=[bid characterAtIndex:k]; hash=(hash^((c>>8)&255))*16777619u; hash=(hash^(c&255))*16777619u; }
+        int slot=(int)(hash%65520)+1, token=0;
+        int configToken=-1;
+        char configName[160]; snprintf(configName,sizeof(configName),"com.king.killyourapps.trim.enabled.%08x",hash);
+        if (notify_register_check(configName,&configToken)==NOTIFY_STATUS_OK) {
+            uint64_t state=enabled ? 1 : 0;
+            notify_set_state(configToken,state);
+            notify_post(configName);
+        }
+        for (int ch=0;ch<4;ch++) {
+            char name[160]; snprintf(name,sizeof(name),"com.king.killyourapps.trimdiag.%d.%d",slot,ch);
+            uint32_t rc=notify_register_dispatch(name,&token,dispatch_get_main_queue(),^(int t){
+                if (!enabled || slot<1 || slot>trimDiagApps.count) return;
+                uint64_t x=0; if (notify_get_state(t,&x)!=NOTIFY_STATUS_OK) return;
+                NSString *app=trimDiagApps[slot-1];
+                if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",app,x?@"开":@"关或未选择");
+                else if (ch==3) KYALog(@"[KYATrim] %@ 已执行（allocator 已归还空闲堆）",app);
+                else {
+                    NSArray *reasons=@[@"",@"未选择",@"整理中",@"本进程已停用",@"前台不足20秒",@"近120秒无内存警告",@"10分钟冷却中",@"",@"错过后台执行窗口",@"设备过热",@"接口不可用"];
+                    if (x<reasons.count && x>0) KYALog(@"[KYATrim] %@ 进入后台 跳过：%@",app,reasons[x]);
+                }
+            });
+            if (rc) KYALog(@"[KYATrim] diagnostic listener failed slot=%d channel=%d",slot,ch);
+            else [trimDiagTokens addObject:@(token)];
+        }
+    }
+}
+
 static BOOL IsProtectedListApp(NSString *bid) {
     id protectedApps=prefs[@"ProtectedApps"];
     return [protectedApps isKindOfClass:NSArray.class] && [protectedApps containsObject:bid];
@@ -201,42 +267,13 @@ static BOOL Protected(NSString *bid) {
     if (IsProtectedListApp(bid) && !(sNightActive && nightCleanProtected)) return YES;
     return NO;
 }
-static void StartDiagnostics(void) {
-    for (int app=1;app<=2;app++) for (int ch=0;ch<4;ch++) {
-        int token; char name[80];
-        snprintf(name,sizeof(name),"com.king.killyourapps.diag47.%d.%d",app,ch);
-        uint32_t result=notify_register_dispatch(name,&token,dispatch_get_main_queue(),^(int t){
-            if (!enabled) return;
-            uint64_t x=0;
-            NSString *a=app==1?@"抖音极速版":@"QQ";
-            if (notify_get_state(t,&x)!=NOTIFY_STATUS_OK) { KYALog(@"[KYATrim] %@ 读取失败",a); return; }
-            if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",a,x==1?@"开":x==0?@"关或设置不可读":@"配置注册失败");
-            else if (ch==3) {
-                int b=(int)(x>>48),e=(x>>32)&65535;
-                NSString *m=(b==65535||e==65535)?@"采样不可用":[NSString stringWithFormat:@"%.3f → %.3f MiB，变化 %+.3f MiB",b/8.,e/8.,(e-b)/8.];
-                KYALog(@"[KYATrim] %@ 已执行，占用 %@，分配器报告 %u KiB，耗时 %.2f ms",a,m,(unsigned)((x>>16)&65535),(x&65535)/100.);
-            } else {
-                NSArray *reasons=@[@"等待整理",@"开关关闭或不可读",@"整理中",@"本进程已停用",@"前台不足20秒",@"近120秒无内存警告",@"10分钟冷却中",@"快速切回",@"错过后台执行窗口",@"设备过热",@"接口不可用"];
-                if (x<reasons.count) KYALog(@"[KYATrim] %@ %@%@%@",a,ch==1?@"进入后台 ":@"",x?@"跳过：":@"",reasons[x]);
-            }
-        });
-        if (result) KYALog(@"[KYATrim] listen failed %d/%d",app,ch);
-    }
-}
 static void ReadPrefs(void) {
     NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:PrefPath];
     prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
-    static int trimToken=-1;
-    if (trimToken==-1 && notify_register_check("com.king.killyourapps.trim46",&trimToken)!=NOTIFY_STATUS_OK) trimToken=-1;
     id ev=prefs[@"Enabled"];
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
-    if (trimToken>=0) {
-        uint64_t mask=0;
-        if (enabled && [prefs[@"TrimDY"] boolValue]) mask|=1;
-        if (enabled && [prefs[@"TrimQQ"] boolValue]) mask|=2;
-        uint32_t rc=notify_set_state(trimToken,mask);
-        KYALog(@"[KYATrim] beta48 抖音极速版=%d QQ=%d config_rc=%u",(int)(mask&1),(int)(mask>>1),rc);
-    }
+    NSArray *trimApps=[prefs[@"TrimEnabledApps"] isKindOfClass:NSArray.class] ? prefs[@"TrimEnabledApps"] : @[];
+    if (enabled && trimApps.count) KYALog(@"[KYATrim] beta49 selectedApps=%lu",(unsigned long)trimApps.count);
 
     id v;
     v=prefs[@"SkipNowPlaying"];
@@ -476,6 +513,8 @@ static void ReloadNotify(CFNotificationCenterRef c,void *o,CFStringRef n,const v
     (void)c;(void)o;(void)n;(void)obj;(void)info;
     dispatch_async(dispatch_get_main_queue(),^{
         ReadPrefs();
+        PublishAllTrimStates();
+        StartTrimDiagnostics();
         ResetNight();
         if (!enabled || !nightGuard || nightStart==nightEnd) {
             // Do not keep waking SpringBoard every 15 seconds while disabled.
@@ -499,9 +538,10 @@ __attribute__((constructor)) static void Load(void) {
         lastTerm=[NSMutableDictionary new];
         bgSince=[NSMutableDictionary new];
         recentOrder=[NSMutableArray array];
-        StartDiagnostics();
         notify_register_check("com.apple.springboard.lockstate",&lockToken);
         ReadPrefs();
+        PublishAllTrimStates();
+        StartTrimDiagnostics();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
             CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         KYALog(@"[KYATimeout] loaded poll enabled=%d",enabled);

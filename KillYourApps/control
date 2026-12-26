@@ -1,6 +1,6 @@
 Package: com.king.killyourapps
 Name: KillYourApps
-Version: 2.0.0~beta48
+Version: 2.0.0~beta49
 Architecture: iphoneos-arm64e
 Description: iOS-managed background suspension and memory reclaim. Optional nightly cleanup on external power.
 Maintainer: King
