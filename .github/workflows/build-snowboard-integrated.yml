@@ -78,7 +78,7 @@ jobs:
               if line.startswith('Package:'):
                   out.append('Package: com.dao.snowboard')
               elif line.startswith('Version:'):
-                  out.append('Version: 1.5.37-Beta4-king2')
+                  out.append('Version: 1.5.37-Beta4-king3')
               elif line.startswith('Conflicts:'):
                   out.append(line + ', com.king.sbfolderround')
               elif line.startswith('Replaces:'):
@@ -96,11 +96,11 @@ jobs:
               out.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
           open(p,'w').write('\n'.join(out)+'\n')
           PY
-          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king2_iphoneos-arm64e.deb"
+          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king3_iphoneos-arm64e.deb"
           dpkg-deb -b "$RUNNER_TEMP/sbwork" "$OUT"
           dpkg-deb -I "$OUT"
           dpkg-deb -c "$OUT" | grep -E 'SBFolderRound|SnowBoardBase|Snowboard.dylib'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR 2.2.11 SnowBoard-integrated diagnostics installed'
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR 2.2.12 SnowBoard close hook active'
           echo "DEB=$OUT" >> "$GITHUB_ENV"
 
       - name: 上传产物
