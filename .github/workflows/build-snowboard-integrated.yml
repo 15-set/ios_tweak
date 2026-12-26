@@ -71,6 +71,9 @@ jobs:
           p=sys.argv[1]
           s=open(p).read().splitlines()
           out=[]
+          has_conflicts=any(line.startswith('Conflicts:') for line in s)
+          has_replaces=any(line.startswith('Replaces:') for line in s)
+          has_description=False
           for line in s:
               if line.startswith('Package:'):
                   out.append('Package: com.dao.snowboard')
@@ -80,9 +83,17 @@ jobs:
                   out.append(line + ', com.king.sbfolderround')
               elif line.startswith('Replaces:'):
                   out.append(line + ', com.king.sbfolderround')
+              elif line.startswith('Description:'):
+                  out.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
+                  has_description=True
               else:
                   out.append(line)
-          out.append('Description: SnowBoard RootHide 集成版：保留原 SnowBoard，并内置文件夹圆角动态跟随与 SnowBoard 文件夹动画诊断。')
+          if not has_conflicts:
+              out.append('Conflicts: com.king.sbfolderround')
+          if not has_replaces:
+              out.append('Replaces: com.king.sbfolderround')
+          if not has_description:
+              out.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
           open(p,'w').write('\n'.join(out)+'\n')
           PY
           OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king1_iphoneos-arm64e.deb"
