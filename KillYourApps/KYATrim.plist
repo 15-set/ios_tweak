@@ -6,8 +6,8 @@
 	<dict>
 		<key>Bundles</key>
 		<array>
-			<string>com.taobao.taobao4iphone</string>
-			<string>com.360buy.jdmobile</string>
+			<string>com.ss.iphone.ugc.aweme.lite</string>
+			<string>com.tencent.mqq</string>
 		</array>
 	</dict>
 </dict>

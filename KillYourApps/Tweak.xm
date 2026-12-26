@@ -208,7 +208,7 @@ static void StartDiagnostics(void) {
         uint32_t result=notify_register_dispatch(name,&token,dispatch_get_main_queue(),^(int t){
             if (!enabled) return;
             uint64_t x=0;
-            NSString *a=app==1?@"淘宝":@"京东";
+            NSString *a=app==1?@"抖音极速版":@"QQ";
             if (notify_get_state(t,&x)!=NOTIFY_STATUS_OK) { KYALog(@"[KYATrim] %@ 读取失败",a); return; }
             if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",a,x==1?@"开":x==0?@"关或设置不可读":@"配置注册失败");
             else if (ch==3) {
@@ -232,10 +232,10 @@ static void ReadPrefs(void) {
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
     if (trimToken>=0) {
         uint64_t mask=0;
-        if (enabled && [prefs[@"TrimTB"] boolValue]) mask|=1;
-        if (enabled && [prefs[@"TrimJD"] boolValue]) mask|=2;
+        if (enabled && [prefs[@"TrimDY"] boolValue]) mask|=1;
+        if (enabled && [prefs[@"TrimQQ"] boolValue]) mask|=2;
         uint32_t rc=notify_set_state(trimToken,mask);
-        KYALog(@"[KYATrim] beta47 淘宝=%d 京东=%d config_rc=%u",(int)(mask&1),(int)(mask>>1),rc);
+        KYALog(@"[KYATrim] beta48 抖音极速版=%d QQ=%d config_rc=%u",(int)(mask&1),(int)(mask>>1),rc);
     }
 
     id v;

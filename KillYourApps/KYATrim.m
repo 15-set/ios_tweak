@@ -73,8 +73,8 @@ __attribute__((constructor)) static void setup(void) {
     @autoreleasepool {
         if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion!=15) return;
         NSString *bid=NSBundle.mainBundle.bundleIdentifier;
-        if ([bid isEqualToString:@"com.taobao.taobao4iphone"]) bit=1;
-        else if ([bid isEqualToString:@"com.360buy.jdmobile"]) bit=2;
+        if ([bid isEqualToString:@"com.ss.iphone.ugc.aweme.lite"]) bit=1;
+        else if ([bid isEqualToString:@"com.tencent.mqq"]) bit=2;
         else return;
         if (notify_register_check("com.king.killyourapps.trim46",&config)!=NOTIFY_STATUS_OK) { report(0,2); return; }
         report(0,optedIn()?1:0);

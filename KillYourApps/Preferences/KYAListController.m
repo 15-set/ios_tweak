@@ -186,10 +186,10 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *trim=[PSSpecifier groupSpecifierWithName:@"空闲内存归还 · 试用"];
-    [trim setProperty:@"仅近期收到系统内存警告、前台使用满 20 秒后才尝试。切回过快则跳过，每个进程最多每 10 分钟一次。不清页面缓存。应用内直播或通话期间建议关闭。" forKey:@"footerText"];
+    [trim setProperty:@"仅近期收到系统内存警告、前台使用满 20 秒后才尝试。切回过快则跳过，每个进程最多每 10 分钟一次。不清页面缓存。应用内直播或通话期间建议关闭。适用于抖音极速版、QQ。" forKey:@"footerText"];
     [a addObject:trim];
-    [a addObject:sw(@"淘宝", @"TrimTB", @NO)];
-    [a addObject:sw(@"京东", @"TrimJD", @NO)];
+    [a addObject:sw(@"抖音极速版", @"TrimDY", @NO)];
+    [a addObject:sw(@"QQ", @"TrimQQ", @NO)];
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"保护名单"];
     [g2 setProperty:@"名单仅保护夜间清理，不影响系统回收。开启“夜间也清理保后台名单”后，名单不再豁免。" forKey:@"footerText"];
     [a addObject:g2];
