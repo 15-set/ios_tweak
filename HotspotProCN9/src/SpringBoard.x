@@ -35,38 +35,127 @@
 static NSTimer *gCollectorTimer;
 static dispatch_queue_t gCollectorQueue;
 static UIWindow *gAlertWindow;
+static UIAlertController *gAlertController;
+static dispatch_source_t gAlertWatchdog;
 static dispatch_source_t gRouteSource;
 static int gRouteFD = -1;
+
+/// Release an alert window on the main thread. The window is created before
+/// the alert is presented, so every path that gives up on showing the alert
+/// must hide and detach that window as well -- otherwise an invisible
+/// full-screen window at UIWindowLevelAlert+100 keeps swallowing touches.
+static void HPTeardownAlert(UIWindow *window, UIAlertController *alert) {
+    void (^cleanup)(void) = ^{
+        if (gAlertWatchdog) {
+            dispatch_source_cancel(gAlertWatchdog);
+            gAlertWatchdog = nil;
+        }
+        @try {
+            if (alert && alert.presentingViewController) {
+                [alert.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+            }
+        } @catch (NSException *e) {}
+        @try {
+            if (window) {
+                window.hidden = YES;
+                window.rootViewController = nil;
+            }
+        } @catch (NSException *e) {}
+        if (gAlertWindow == window) gAlertWindow = nil;
+        if (gAlertController == alert) gAlertController = nil;
+    };
+    if ([NSThread isMainThread]) cleanup();
+    else dispatch_async(dispatch_get_main_queue(), cleanup);
+}
+
+static UIWindowScene *HPActiveWindowScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        if (!fallback) fallback = windowScene;
+        if (windowScene.activationState == UISceneActivationStateForegroundActive)
+            return windowScene;
+    }
+    return fallback;
+}
 
 /// A plain UIKit alert on a window of our own. Deliberately not BulletinBoard:
 /// this depends on no private class, so there is nothing to break on a
 /// firmware where the notification internals differ.
 static void HPShowAlert(NSString *title, NSString *message) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = nil;
+        UIAlertController *alert = nil;
         @try {
             if (gAlertWindow) return; // one at a time
 
-            gAlertWindow = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-            gAlertWindow.windowLevel = UIWindowLevelAlert + 100;
-            gAlertWindow.rootViewController = [UIViewController new];
-            gAlertWindow.hidden = NO;
+            alert = [UIAlertController alertControllerWithTitle:title
+                                                        message:message
+                                                 preferredStyle:UIAlertControllerStyleAlert];
 
-            UIAlertController *alert =
-                [UIAlertController alertControllerWithTitle:title
-                                                    message:message
-                                             preferredStyle:UIAlertControllerStyleAlert];
+            // Attach to an active scene when one exists. A window created
+            // without a scene can be detached from the screen on iOS 13+,
+            // which is exactly the state that used to leave the full-screen
+            // transparent window behind with no visible alert on top.
+            UIWindowScene *scene = HPActiveWindowScene();
+            if (scene) window = [[UIWindow alloc] initWithWindowScene:scene];
+            else window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            window.frame = UIScreen.mainScreen.bounds;
+            window.windowLevel = UIWindowLevelAlert + 100;
+            window.backgroundColor = [UIColor clearColor];
+            window.opaque = NO;
+            window.hidden = YES;
+
+            UIViewController *root = [UIViewController new];
+            root.view.backgroundColor = [UIColor clearColor];
+            window.rootViewController = root;
+
+            gAlertWindow = window;
+            gAlertController = alert;
+
+            __weak UIWindow *weakWindow = window;
+            __weak UIAlertController *weakAlert = alert;
             [alert addAction:[UIAlertAction actionWithTitle:@"OK"
                                                      style:UIAlertActionStyleDefault
                                                    handler:^(UIAlertAction *a) {
-                gAlertWindow.hidden = YES;
-                gAlertWindow = nil;
+                HPTeardownAlert(weakWindow, weakAlert);
             }]];
-            [gAlertWindow.rootViewController presentViewController:alert
-                                                          animated:YES
-                                                        completion:nil];
+
+            window.hidden = NO;
+            [root presentViewController:alert animated:YES completion:^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIAlertController *strongAlert = weakAlert;
+                    if (gAlertController != strongAlert) return;
+                    if (strongAlert.presentingViewController == nil ||
+                        strongAlert.view.window == nil || strongAlert.view.window.hidden) {
+                        HPLog(@"alert presentation did not stick; releasing window");
+                        HPTeardownAlert(weakWindow, strongAlert);
+                    }
+                });
+            }];
+
+            // Watchdog: if presentation silently failed, or the alert later
+            // disappears without its OK action running, release the window
+            // instead of leaving an invisible full-screen touch blocker.
+            gAlertWatchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                    dispatch_get_main_queue());
+            dispatch_source_set_timer(gAlertWatchdog,
+                                      dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                                      (uint64_t)(1 * NSEC_PER_SEC), (uint64_t)(100 * NSEC_PER_MSEC));
+            dispatch_source_set_event_handler(gAlertWatchdog, ^{
+                UIAlertController *strongAlert = weakAlert;
+                if (gAlertController != strongAlert ||
+                    strongAlert.presentingViewController == nil ||
+                    strongAlert.view.window == nil || strongAlert.view.window.hidden) {
+                    HPLog(@"alert watchdog released stale window");
+                    HPTeardownAlert(weakWindow, strongAlert);
+                }
+            });
+            dispatch_resume(gAlertWatchdog);
         } @catch (NSException *e) {
             HPLog(@"alert failed: %@", e);
-            gAlertWindow = nil;
+            HPTeardownAlert(window, alert);
         }
     });
 }
