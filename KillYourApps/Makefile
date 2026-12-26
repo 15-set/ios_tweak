@@ -4,11 +4,7 @@ THEOS_PACKAGE_SCHEME = roothide
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = KillYourApps KYATrim
-KYATrim_ARCHS = arm64 arm64e
-KYATrim_FILES = KYATrim.m
-KYATrim_CFLAGS = -fobjc-arc -Wall
-KYATrim_FRAMEWORKS = UIKit Foundation
+TWEAK_NAME = KillYourApps
 KillYourApps_FILES = Tweak.xm
 KillYourApps_CFLAGS = -fobjc-arc -Wall -Wextra -I$(THEOS)/vendor/include
 KillYourApps_LDFLAGS = -Wl,-fixup_chains

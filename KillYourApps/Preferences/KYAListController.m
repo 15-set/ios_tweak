@@ -42,15 +42,6 @@ static NSDictionary *KYAReadPrefs(void) {
     return [p isKindOfClass:NSDictionary.class] ? p : @{};
 }
 
-static NSArray *KYATrimSelections(NSDictionary *p) {
-    id value=p[@"TrimEnabledApps"];
-    if ([value isKindOfClass:NSArray.class]) return value;
-    NSMutableArray *legacy=[NSMutableArray array];
-    if ([p[@"TrimDY"] boolValue]) [legacy addObject:@"com.ss.iphone.ugc.aweme.lite"];
-    if ([p[@"TrimQQ"] boolValue]) [legacy addObject:@"com.tencent.mqq"];
-    return legacy;
-}
-
 static BOOL KYAIsThirdPartyBundle(NSString *bid) {
     if (![bid isKindOfClass:NSString.class] || bid.length < 3) return NO;
     NSArray *blocked = @[@"com.apple.", @"com.saurik.", @"com.opa334.", @"com.roothide."];
@@ -190,21 +181,10 @@ static NSArray *KYAInstalledApps(void) {
     };
 
     PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"系统托管"];
-    [g1 setProperty:@"后台挂起和内存回收由 iOS 管理。插件仅在夜间充电规则生效时结束 App。总开关同时控制内存归还和夜间清理。" forKey:@"footerText"];
+    [g1 setProperty:@"后台挂起和内存回收由 iOS 管理。插件仅在夜间充电规则生效时结束 App。总开关控制夜间清理。" forKey:@"footerText"];
     [a addObject:g1];
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
-    PSSpecifier *trim=[PSSpecifier groupSpecifierWithName:@"空闲内存归还"];
-    [trim setProperty:@"仅近期收到系统内存警告、前台使用满 20 秒后才尝试。切回过快则跳过，每个进程最多每 10 分钟一次，不清页面缓存。新安装 App 会出现在列表；要让它获得注入，请重新安装/升级本插件。" forKey:@"footerText"];
-    [a addObject:trim];
-    PSSpecifier *trimLink=[PSSpecifier preferenceSpecifierNamed:@"选择要归还内存的 App"
-                                                          target:self
-                                                             set:nil
-                                                             get:nil
-                                                          detail:NSClassFromString(@"KYATrimAppsController")
-                                                            cell:PSLinkCell
-                                                            edit:nil];
-    [a addObject:trimLink];
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"保护名单"];
     [g2 setProperty:@"名单仅保护夜间清理，不影响系统回收。开启“夜间也清理保后台名单”后，名单不再豁免。" forKey:@"footerText"];
     [a addObject:g2];
@@ -333,91 +313,6 @@ static NSArray *KYAInstalledApps(void) {
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
     (void)searchBar;
     self.protectedQuery=text ?: @"";
-    _specifiers=nil;
-    [self reloadSpecifiers];
-}
-
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
-
-@end
-
-#pragma mark - generic trim app selection
-
-@interface KYATrimAppsController : PSListController <UISearchBarDelegate>
-@property(nonatomic,strong) UISearchBar *trimSearchBar;
-@property(nonatomic,copy) NSArray *trimApps;
-@property(nonatomic,copy) NSString *trimQuery;
-@end
-
-@implementation KYATrimAppsController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title=@"选择要归还内存的 App";
-    self.trimSearchBar=[[UISearchBar alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,44)];
-    self.trimSearchBar.autoresizingMask=UIViewAutoresizingFlexibleWidth;
-    self.trimSearchBar.placeholder=@"搜索名称或 Bundle ID";
-    self.trimSearchBar.searchBarStyle=UISearchBarStyleMinimal;
-    self.trimSearchBar.delegate=self;
-    [self.table setTableHeaderView:self.trimSearchBar];
-    self.trimApps=KYAInstalledApps();
-}
-
-- (NSArray *)selectedTrimApps {
-    NSDictionary *p=KYAReadPrefs();
-    return KYATrimSelections(p);
-}
-
-- (NSArray *)filteredTrimApps {
-    NSString *q=[self.trimQuery stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!q.length) return self.trimApps;
-    NSPredicate *pred=[NSPredicate predicateWithBlock:^BOOL(NSDictionary *app, NSDictionary *bindings) {
-        return [app[@"name"] rangeOfString:q options:NSCaseInsensitiveSearch].location!=NSNotFound ||
-               [app[@"id"] rangeOfString:q options:NSCaseInsensitiveSearch].location!=NSNotFound;
-    }];
-    return [self.trimApps filteredArrayUsingPredicate:pred];
-}
-
-- (NSArray *)specifiers {
-    if (_specifiers) return _specifiers;
-    if (!self.trimApps) self.trimApps=KYAInstalledApps();
-    NSArray *selected=[self selectedTrimApps];
-    PSSpecifier *head=[PSSpecifier groupSpecifierWithName:[NSString stringWithFormat:@"已选择 %@ 个 App",@(selected.count)]];
-    [head setProperty:@"勾选后仅在系统近期发出内存警告且 App 前台使用满 20 秒时尝试归还。修改勾选后重新启动该 App 生效；新 App 安装后需重新安装插件以更新注入名单。" forKey:@"footerText"];
-    NSMutableArray *a=[NSMutableArray arrayWithObject:head];
-    for (NSDictionary *app in [self filteredTrimApps]) {
-        NSString *bid=app[@"id"], *name=app[@"name"];
-        if (![bid isKindOfClass:NSString.class] || !bid.length) continue;
-        PSSpecifier *row=[PSSpecifier preferenceSpecifierNamed:name ?: bid target:self
-                                                            set:@selector(setTrimValue:specifier:)
-                                                            get:@selector(readTrimValue:)
-                                                         detail:nil cell:PSSwitchCell edit:nil];
-        [row setProperty:bid forKey:@"trimBundleID"];
-        [a addObject:row];
-    }
-    _specifiers=[a copy];
-    return _specifiers;
-}
-
-- (id)readTrimValue:(PSSpecifier *)s {
-    return @([[self selectedTrimApps] containsObject:[s propertyForKey:@"trimBundleID"]]);
-}
-
-- (void)setTrimValue:(id)value specifier:(PSSpecifier *)s {
-    NSMutableDictionary *p=[KYAReadPrefs() mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSMutableSet *set=[NSMutableSet setWithArray:KYATrimSelections(p)];
-    NSString *bid=[s propertyForKey:@"trimBundleID"];
-    if ([value boolValue]) [set addObject:bid]; else [set removeObject:bid];
-    p[@"TrimEnabledApps"]=[[set allObjects] sortedArrayUsingSelector:@selector(compare:)];
-    [p writeToFile:kKYAPlist atomically:YES];
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFSTR("com.king.killyourapps/ReloadPrefs"),NULL,NULL,YES);
-    _specifiers=nil;
-    [self reloadSpecifiers];
-}
-
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
-    (void)searchBar;
-    self.trimQuery=text ?: @"";
     _specifiers=nil;
     [self reloadSpecifiers];
 }
