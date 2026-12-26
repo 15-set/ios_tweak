@@ -18,6 +18,11 @@ jobs:
           chmod +x /tmp/ldid
           /tmp/ldid -h >/dev/null 2>&1 || true
           echo /tmp >> "$GITHUB_PATH"
+      - name: Install dpkg-deb
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install dpkg
+          echo "$(brew --prefix dpkg)/bin" >> "$GITHUB_PATH"
+          command -v dpkg-deb
       - name: Install RootHide Theos and iOS SDK
         run: |
           git clone --recursive https://github.com/roothide/theos.git "$THEOS"
