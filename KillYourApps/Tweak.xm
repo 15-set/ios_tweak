@@ -204,8 +204,16 @@ static BOOL Protected(NSString *bid) {
 static void ReadPrefs(void) {
     NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:PrefPath];
     prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
+    static int trimToken=-1;
+    if (trimToken==-1 && notify_register_check("com.king.killyourapps.trim46",&trimToken)!=NOTIFY_STATUS_OK) trimToken=-1;
     id ev=prefs[@"Enabled"];
     enabled=[ev respondsToSelector:@selector(boolValue)] ? [ev boolValue] : YES;
+    if (trimToken>=0) {
+        uint64_t mask=0;
+        if (enabled && [prefs[@"TrimTB"] boolValue]) mask|=1;
+        if (enabled && [prefs[@"TrimJD"] boolValue]) mask|=2;
+        notify_set_state(trimToken,mask);
+    }
 
     id v;
     v=prefs[@"SkipNowPlaying"];

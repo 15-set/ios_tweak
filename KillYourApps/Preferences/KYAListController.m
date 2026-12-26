@@ -181,10 +181,15 @@ static NSArray *KYAInstalledApps(void) {
     };
 
     PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"系统托管"];
-    [g1 setProperty:@"后台挂起和内存回收由 iOS 管理。插件只执行下方的夜间充电清理，关闭总开关后停止检查。" forKey:@"footerText"];
+    [g1 setProperty:@"后台挂起和内存回收由 iOS 管理。插件仅在夜间充电规则生效时结束 App。总开关同时控制内存归还和夜间清理。" forKey:@"footerText"];
     [a addObject:g1];
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
+    PSSpecifier *trim=[PSSpecifier groupSpecifierWithName:@"空闲内存归还 · 试用"];
+    [trim setProperty:@"仅近期收到系统内存警告、前台使用满 20 秒后才尝试。切回过快则跳过，每个进程最多每 10 分钟一次。不清页面缓存。应用内直播或通话期间建议关闭。" forKey:@"footerText"];
+    [a addObject:trim];
+    [a addObject:sw(@"淘宝", @"TrimTB", @NO)];
+    [a addObject:sw(@"京东", @"TrimJD", @NO)];
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"保护名单"];
     [g2 setProperty:@"名单仅保护夜间清理，不影响系统回收。开启“夜间也清理保后台名单”后，名单不再豁免。" forKey:@"footerText"];
     [a addObject:g2];
