@@ -201,6 +201,28 @@ static BOOL Protected(NSString *bid) {
     if (IsProtectedListApp(bid) && !(sNightActive && nightCleanProtected)) return YES;
     return NO;
 }
+static void StartDiagnostics(void) {
+    for (int app=1;app<=2;app++) for (int ch=0;ch<4;ch++) {
+        int token; char name[80];
+        snprintf(name,sizeof(name),"com.king.killyourapps.diag47.%d.%d",app,ch);
+        uint32_t result=notify_register_dispatch(name,&token,dispatch_get_main_queue(),^(int t){
+            if (!enabled) return;
+            uint64_t x=0;
+            NSString *a=app==1?@"淘宝":@"京东";
+            if (notify_get_state(t,&x)!=NOTIFY_STATUS_OK) { KYALog(@"[KYATrim] %@ 读取失败",a); return; }
+            if (!ch) KYALog(@"[KYATrim] %@ 模块已加载：%@",a,x==1?@"开":x==0?@"关或设置不可读":@"配置注册失败");
+            else if (ch==3) {
+                int b=(int)(x>>48),e=(x>>32)&65535;
+                NSString *m=(b==65535||e==65535)?@"采样不可用":[NSString stringWithFormat:@"%.3f → %.3f MiB，变化 %+.3f MiB",b/8.,e/8.,(e-b)/8.];
+                KYALog(@"[KYATrim] %@ 已执行，占用 %@，分配器报告 %u KiB，耗时 %.2f ms",a,m,(unsigned)((x>>16)&65535),(x&65535)/100.);
+            } else {
+                NSArray *reasons=@[@"等待整理",@"开关关闭或不可读",@"整理中",@"本进程已停用",@"前台不足20秒",@"近120秒无内存警告",@"10分钟冷却中",@"快速切回",@"错过后台执行窗口",@"设备过热",@"接口不可用"];
+                if (x<reasons.count) KYALog(@"[KYATrim] %@ %@%@%@",a,ch==1?@"进入后台 ":@"",x?@"跳过：":@"",reasons[x]);
+            }
+        });
+        if (result) KYALog(@"[KYATrim] listen failed %d/%d",app,ch);
+    }
+}
 static void ReadPrefs(void) {
     NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:PrefPath];
     prefs=[p isKindOfClass:NSDictionary.class]?p:@{};
@@ -212,7 +234,8 @@ static void ReadPrefs(void) {
         uint64_t mask=0;
         if (enabled && [prefs[@"TrimTB"] boolValue]) mask|=1;
         if (enabled && [prefs[@"TrimJD"] boolValue]) mask|=2;
-        notify_set_state(trimToken,mask);
+        uint32_t rc=notify_set_state(trimToken,mask);
+        KYALog(@"[KYATrim] beta47 淘宝=%d 京东=%d config_rc=%u",(int)(mask&1),(int)(mask>>1),rc);
     }
 
     id v;
@@ -476,6 +499,7 @@ __attribute__((constructor)) static void Load(void) {
         lastTerm=[NSMutableDictionary new];
         bgSince=[NSMutableDictionary new];
         recentOrder=[NSMutableArray array];
+        StartDiagnostics();
         notify_register_check("com.apple.springboard.lockstate",&lockToken);
         ReadPrefs();
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,ReloadNotify,
