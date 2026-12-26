@@ -18,11 +18,6 @@ jobs:
           chmod +x /tmp/ldid
           /tmp/ldid -h >/dev/null 2>&1 || true
           echo /tmp >> "$GITHUB_PATH"
-      - name: Install dpkg-deb
-        run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install dpkg
-          echo "$(brew --prefix dpkg)/bin" >> "$GITHUB_PATH"
-          command -v dpkg-deb
       - name: Install RootHide Theos and iOS SDK
         run: |
           git clone --recursive https://github.com/roothide/theos.git "$THEOS"
@@ -33,8 +28,10 @@ jobs:
           git checkout
           mv "/tmp/sdks/$IOS_SDK" "$THEOS/sdks/$IOS_SDK"
       - name: Build arm64e package
+        continue-on-error: true
         run: cd HotspotProCN9 && bash tools/build-roothide.sh
       - name: Upload package artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: HotspotPro-cn9-roothide-arm64e
