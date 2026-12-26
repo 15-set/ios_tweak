@@ -67,24 +67,24 @@ jobs:
           cp "$RUNNER_TEMP/SBFolderRound.dylib" "$DEST/SBFolderRound.dylib"
           cp SBFolderRound/SBFolderRound.plist "$DEST/SBFolderRound.plist"
           python3 - "$RUNNER_TEMP/sbwork/DEBIAN/control" <<'PY'
-import sys
-p=sys.argv[1]
-s=open(p).read().splitlines()
-out=[]
-for line in s:
-    if line.startswith('Package:'):
-        out.append('Package: com.dao.snowboard')
-    elif line.startswith('Version:'):
-        out.append('Version: 1.5.37-Beta4-king1')
-    elif line.startswith('Conflicts:'):
-        out.append(line + ', com.king.sbfolderround')
-    elif line.startswith('Replaces:'):
-        out.append(line + ', com.king.sbfolderround')
-    else:
-        out.append(line)
-out.append('Description: SnowBoard RootHide 集成版：保留原 SnowBoard，并内置文件夹圆角动态跟随与 SnowBoard 文件夹动画诊断。')
-open(p,'w').write('\n'.join(out)+'\n')
-PY
+          import sys
+          p=sys.argv[1]
+          s=open(p).read().splitlines()
+          out=[]
+          for line in s:
+              if line.startswith('Package:'):
+                  out.append('Package: com.dao.snowboard')
+              elif line.startswith('Version:'):
+                  out.append('Version: 1.5.37-Beta4-king1')
+              elif line.startswith('Conflicts:'):
+                  out.append(line + ', com.king.sbfolderround')
+              elif line.startswith('Replaces:'):
+                  out.append(line + ', com.king.sbfolderround')
+              else:
+                  out.append(line)
+          out.append('Description: SnowBoard RootHide 集成版：保留原 SnowBoard，并内置文件夹圆角动态跟随与 SnowBoard 文件夹动画诊断。')
+          open(p,'w').write('\n'.join(out)+'\n')
+          PY
           OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king1_iphoneos-arm64e.deb"
           dpkg-deb -b "$RUNNER_TEMP/sbwork" "$OUT"
           dpkg-deb -I "$OUT"
