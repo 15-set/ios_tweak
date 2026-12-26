@@ -120,12 +120,12 @@ static HPSettingsHelper *gHelper;
 - (id)remainingValue:(PSSpecifier *)spec {
     NSDictionary *state = HPStateLoad();
     double limitGB = [HPConfig()[HPCfgLimitGBKey] doubleValue];
-    if (limitGB <= 0) return @"No limit";
+    if (limitGB <= 0) return @"不限额";
 
     uint64_t total = [state[HPStTotalBytesKey] unsignedLongLongValue];
     uint64_t limit = (uint64_t)(limitGB * 1024.0 * 1024.0 * 1024.0);
-    if (total >= limit) return @"Over limit";
-    return [NSString stringWithFormat:@"%@ (%.0f%% used)",
+    if (total >= limit) return @"已超限";
+    return [NSString stringWithFormat:@"%@（已用 %.0f%%）",
                                       HPFormatBytes(limit - total),
                                       100.0 * total / (double)limit];
 }
@@ -201,14 +201,14 @@ static BOOL HPHotspotIsActiveSmoothed(NSArray<NSDictionary *> *ifaces) {
 /// it was switched on — which is exactly when someone is looking at this row.
 - (id)statusValue:(PSSpecifier *)spec {
     NSArray<NSDictionary *> *ifaces = HPCopyInterfaces();
-    if (!HPHotspotIsActiveSmoothed(ifaces)) return @"Hotspot off";
+    if (!HPHotspotIsActiveSmoothed(ifaces)) return @"热点已关闭";
 
     // Same source as the device rows, or the count in this row and the number
     // of rows below it could disagree.
     NSUInteger count = HPLiveConnectedDevices().count;
-    if (count == 0) return @"On · no devices";
-    return count == 1 ? @"1 device connected"
-                      : [NSString stringWithFormat:@"%lu devices connected",
+    if (count == 0) return @"已开启 · 暂无设备";
+    return count == 1 ? @"已连接 1 台设备"
+                      : [NSString stringWithFormat:@"已连接 %lu 台设备",
                                                    (unsigned long)count];
 }
 
@@ -231,7 +231,7 @@ static BOOL HPHotspotIsActiveSmoothed(NSArray<NSDictionary *> *ifaces) {
     // A blocked device says so right in the list, so it need not be opened to
     // confirm the cut-off is in place.
     if ([(state[HPStBlockedMacsKey] ?: @[]) containsObject:mac]) {
-        return [base stringByAppendingString:@" · blocked"];
+        return [base stringByAppendingString:@" · 已停用"];
     }
     return base;
 }
@@ -244,7 +244,7 @@ static BOOL HPHotspotIsActiveSmoothed(NSArray<NSDictionary *> *ifaces) {
     }
     // Says so explicitly when the list above is only part of the story.
     if (withUsage > kHPMaxOfflineRows) {
-        return [NSString stringWithFormat:@"%lu (top %lu shown)",
+        return [NSString stringWithFormat:@"%lu 台（显示前 %lu 台）",
                                           (unsigned long)seen.count,
                                           (unsigned long)kHPMaxOfflineRows];
     }
@@ -261,9 +261,8 @@ static BOOL HPHotspotIsActiveSmoothed(NSArray<NSDictionary *> *ifaces) {
 
     NSString *summary;
     if (devices > 0) {
-        summary = [NSString stringWithFormat:@"%@ · %lu %@", HPFormatBytes(total),
-                                             (unsigned long)devices,
-                                             devices == 1 ? @"device" : @"devices"];
+        summary = [NSString stringWithFormat:@"%@ · %lu 台设备", HPFormatBytes(total),
+                                             (unsigned long)devices];
     } else {
         summary = HPFormatBytes(total);
     }
@@ -287,18 +286,16 @@ static BOOL HPHotspotIsActiveSmoothed(NSArray<NSDictionary *> *ifaces) {
     uint64_t total = [state[HPStTotalBytesKey] unsignedLongLongValue];
 
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:@"Reset Usage?"
+        alertControllerWithTitle:@"重置用量？"
                          message:[NSString stringWithFormat:
-                                     @"This clears the %@ recorded this period and "
-                                      "every device's figure, and starts a new period "
-                                      "today. It cannot be undone.",
+                                     @"这将清除本周期记录的 %@ 以及所有设备的用量，并从今天开始新的周期。此操作无法撤销。",
                                      HPFormatBytes(total)]
                   preferredStyle:UIAlertControllerStyleAlert];
 
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Reset"
+    [alert addAction:[UIAlertAction actionWithTitle:@"重置"
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *action) {
         [self performReset];
@@ -472,10 +469,10 @@ static PSSpecifier *HPLimitRow(void) {
     NSMutableArray *titles = [NSMutableArray array];
     for (NSNumber *v in values) {
         [titles addObject:v.doubleValue == 0
-                              ? @"No Limit"
+                              ? @"不限额"
                               : [NSString stringWithFormat:@"%g GB", v.doubleValue]];
     }
-    return HPChoiceRow(@"Data Limit", @selector(limitValue:),
+    return HPChoiceRow(@"流量限额", @selector(limitValue:),
                        @selector(setLimitValue:specifier:), values, titles);
 }
 
@@ -483,18 +480,18 @@ static PSSpecifier *HPWarnRow(void) {
     NSArray *values = @[ @50, @60, @70, @75, @80, @85, @90, @95 ];
     NSMutableArray *titles = [NSMutableArray array];
     for (NSNumber *v in values) {
-        [titles addObject:[NSString stringWithFormat:@"%@%% of limit", v]];
+        [titles addObject:[NSString stringWithFormat:@"限额的 %@%%", v]];
     }
-    return HPChoiceRow(@"Warn Me At", @selector(warnValue:),
+    return HPChoiceRow(@"用量达到以下比例时提醒", @selector(warnValue:),
                        @selector(setWarnValue:specifier:), values, titles);
 }
 
 static NSString *HPOrdinalDay(NSInteger day) {
-    NSString *suffix = @"th";
+    NSString *suffix = @"日";
     if (day % 100 < 11 || day % 100 > 13) {
-        if (day % 10 == 1) suffix = @"st";
-        else if (day % 10 == 2) suffix = @"nd";
-        else if (day % 10 == 3) suffix = @"rd";
+        if (day % 10 == 1) suffix = @"日";
+        else if (day % 10 == 2) suffix = @"日";
+        else if (day % 10 == 3) suffix = @"日";
     }
     return [NSString stringWithFormat:@"%ld%@", (long)day, suffix];
 }
@@ -512,7 +509,7 @@ static PSSpecifier *HPResetDayRow(void) {
         [values addObject:@(day)];
         [titles addObject:HPOrdinalDay(day)];
     }
-    return HPChoiceRow(@"Reset Day", @selector(resetDayValue:),
+    return HPChoiceRow(@"每月重置日", @selector(resetDayValue:),
                        @selector(setResetDayValue:specifier:), values, titles);
 }
 
@@ -526,12 +523,9 @@ static NSArray *HPBuildSpecifiers(void) {
     NSMutableArray *specs = [NSMutableArray array];
 
     [specs addObject:HPGroup(nil,
-                             @"Counts the data your hotspot shares, lists who is "
-                              "connected, and warns you at a limit you choose. "
-                              "Switching this off stops the counting and closes the "
-                              "background tap; totals already recorded are kept.")];
+                             @"统计个人热点共享流量、查看已连接设备，并可设置流量限额。关闭后将停止统计，已记录的用量会保留。")];
 
-    PSSpecifier *enabled = [PSSpecifier preferenceSpecifierNamed:@"Track Hotspot Usage"
+    PSSpecifier *enabled = [PSSpecifier preferenceSpecifierNamed:@"统计热点流量"
                                                           target:helper
                                                              set:@selector(setEnabledValue:specifier:)
                                                              get:@selector(enabledValue:)
@@ -555,28 +549,27 @@ static NSArray *HPBuildBodySpecifiers(void) {
     // getter, and the device list is now read live.
 
     // --- usage ------------------------------------------------------------
-    [specs addObject:HPGroup(@"THIS PERIOD", nil)];
-    [specs addObject:HPValueRow(@"Used", @selector(usedValue:))];
-    [specs addObject:HPValueRow(@"Downloaded", @selector(downloadedValue:))];
-    [specs addObject:HPValueRow(@"Uploaded", @selector(uploadedValue:))];
-    [specs addObject:HPValueRow(@"Remaining", @selector(remainingValue:))];
-    [specs addObject:HPValueRow(@"Resets On", @selector(resetsValue:))];
-    [specs addObject:HPValueRow(@"Hotspot", @selector(statusValue:))];
+    [specs addObject:HPGroup(@"本周期", nil)];
+    [specs addObject:HPValueRow(@"已使用", @selector(usedValue:))];
+    [specs addObject:HPValueRow(@"下载", @selector(downloadedValue:))];
+    [specs addObject:HPValueRow(@"上传", @selector(uploadedValue:))];
+    [specs addObject:HPValueRow(@"剩余流量", @selector(remainingValue:))];
+    [specs addObject:HPValueRow(@"重置日期", @selector(resetsValue:))];
+    [specs addObject:HPValueRow(@"个人热点", @selector(statusValue:))];
 
     // --- devices ----------------------------------------------------------
     NSArray *devices = HPLiveConnectedDevices();
     PSSpecifier *devicesGroup =
-        HPGroup(@"CONNECTED DEVICES",
-                devices.count ? nil : @"No devices are connected right now.");
+        HPGroup(@"已连接设备",
+                devices.count ? nil : @"当前没有设备连接。");
     [devicesGroup setProperty:@YES forKey:@"hpDevicesGroup"];
     [specs addObject:devicesGroup];
     [specs addObjectsFromArray:HPBuildDeviceRows()];
-    [specs addObject:HPValueRow(@"Seen this period", @selector(seenValue:))];
+    [specs addObject:HPValueRow(@"本周期设备数", @selector(seenValue:))];
 
     // --- limit ------------------------------------------------------------
-    [specs addObject:HPGroup(@"DATA LIMIT",
-                             @"A soft limit. HotspotPro warns you when you reach it "
-                              "and never switches Personal Hotspot off.")];
+    [specs addObject:HPGroup(@"流量限额",
+                             @"达到设定用量时提醒你，不会自动关闭个人热点。")];
 
     [specs addObject:HPLimitRow()];
     [specs addObject:HPWarnRow()];
@@ -584,12 +577,11 @@ static NSArray *HPBuildBodySpecifiers(void) {
     // --- billing period ---------------------------------------------------
     // The chosen day goes in the footer, which always renders, so the setting
     // is readable whether or not the wheel is open.
-    [specs addObject:HPGroup(@"BILLING PERIOD",
-                             @"Usage clears automatically on this day each month. "
-                              "Months without that day reset on their last day.")];
+    [specs addObject:HPGroup(@"计费周期",
+                             @"每月在所选日期自动重置用量；若某月没有该日期，则在当月最后一天重置。")];
     [specs addObject:HPResetDayRow()];
 
-    PSSpecifier *reset = [PSSpecifier preferenceSpecifierNamed:@"Reset Usage Now"
+    PSSpecifier *reset = [PSSpecifier preferenceSpecifierNamed:@"立即重置用量"
                                                         target:helper
                                                            set:NULL
                                                            get:NULL
@@ -606,11 +598,9 @@ static NSArray *HPBuildBodySpecifiers(void) {
     // all in a build with no link configured.
     if (kHPDonateURL.length) {
         [specs addObject:HPGroup(nil,
-                                 @"HotspotPro is free and open source. If it saved "
-                                  "you an argument about who used all the data, a "
-                                  "beer is always welcome.")];
+                                 @"HotspotPro 免费且开源。如果它对你有帮助，欢迎支持作者。")];
 
-        PSSpecifier *donate = [PSSpecifier preferenceSpecifierNamed:@"Buy Me a Beer 🍺"
+        PSSpecifier *donate = [PSSpecifier preferenceSpecifierNamed:@"请作者喝杯啤酒 🍺"
                                                              target:helper
                                                                 set:NULL
                                                                 get:NULL
@@ -758,21 +748,21 @@ static NSArray *HPBuildBodySpecifiers(void) {
         NSDate *flush = HPDaemonLastFlush();
         BOOL daemonAlive = flush && [[NSDate date] timeIntervalSinceDate:flush] <= 60.0;
         if (enforced && daemonAlive) {
-            return manual ? @"Blocked — cut off by you" : @"Blocked — over its limit";
+            return manual ? @"已停用 · 手动限制" : @"已停用 · 超出限额";
         }
         // Not actually cut off. Name why, from the daemon's own breadcrumb, so
         // this is a lead rather than a dead end.
         NSString *state = HPCopyDaemonStatus()[@"state"];
-        NSString *why = @"helper not running";
-        if ([state isEqualToString:@"gated-ios18"])   why = @"unsupported on iOS 18";
-        else if ([state isEqualToString:@"tracking-off"]) why = @"tracking is off";
-        else if ([state isEqualToString:@"no-bpf"])   why = @"helper can't capture";
-        return [NSString stringWithFormat:@"%@ — not enforced (%@)",
-                manual ? @"Blocked" : @"Over limit", why];
+        NSString *why = @"辅助进程未运行";
+        if ([state isEqualToString:@"gated-ios18"])   why = @"iOS 18 暂不支持";
+        else if ([state isEqualToString:@"tracking-off"]) why = @"流量统计已关闭";
+        else if ([state isEqualToString:@"no-bpf"])   why = @"辅助进程无法抓取流量";
+        return [NSString stringWithFormat:@"%@（尚未生效：%@）",
+                manual ? @"已停用" : @"已超限", why];
     }
 
     double limit = [HPConfig()[HPCfgDeviceLimitsKey][mac] doubleValue];
-    return limit > 0 ? @"Allowed" : @"Not blocked";
+    return limit > 0 ? @"允许连接" : @"未限制";
 }
 
 - (id)hpAddressValue:(PSSpecifier *)spec {
@@ -790,10 +780,9 @@ static NSArray *HPBuildBodySpecifiers(void) {
 
     NSMutableArray *specs = [NSMutableArray array];
 
-    [specs addObject:HPGroup(@"NAME", @"A name for this device in the list above. "
-                                       "Leave it blank to use the name the device "
-                                       "reports for itself.")];
-    PSSpecifier *name = [PSSpecifier preferenceSpecifierNamed:@"Name"
+    [specs addObject:HPGroup(@"设备名称", @"为上方列表中的设备设置一个名称。"
+                                       "留空则使用设备自行报告的名称。")];
+    PSSpecifier *name = [PSSpecifier preferenceSpecifierNamed:@"名称"
                                                        target:self
                                                           set:@selector(setHpName:specifier:)
                                                           get:@selector(hpNameValue:)
@@ -807,16 +796,16 @@ static NSArray *HPBuildBodySpecifiers(void) {
     if (dhcpName.length && ![dhcpName isEqualToString:[self hpMac]]) {
         [name setProperty:dhcpName forKey:@"placeholder"];
     } else {
-        [name setProperty:@"Device name" forKey:@"placeholder"];
+        [name setProperty:@"设备名称" forKey:@"placeholder"];
     }
     [specs addObject:name];
 
-    [specs addObject:HPGroup(@"THIS PERIOD", nil)];
+    [specs addObject:HPGroup(@"本周期", nil)];
     // Downloaded (what the device received) and Uploaded (what it sent) sum to
     // Total. For a data cap only the Total matters — carriers bill both
     // directions together — but the split shows at a glance what a device is
     // actually doing.
-    NSArray<NSString *> *usageTitles = @[ @"Total", @"Downloaded", @"Uploaded" ];
+    NSArray<NSString *> *usageTitles = @[ @"总计", @"下载", @"上传" ];
     SEL usageGetters[] = { @selector(hpUsedValue:), @selector(hpDownValue:),
                            @selector(hpUpValue:) };
     for (NSUInteger i = 0; i < usageTitles.count; i++) {
@@ -831,8 +820,8 @@ static NSArray *HPBuildBodySpecifiers(void) {
         [specs addObject:row];
     }
 
-    [specs addObject:HPGroup(@"IDENTITY", nil)];
-    PSSpecifier *address = [PSSpecifier preferenceSpecifierNamed:@"IP Address"
+    [specs addObject:HPGroup(@"设备信息", nil)];
+    PSSpecifier *address = [PSSpecifier preferenceSpecifierNamed:@"IP 地址"
                                                           target:self
                                                              set:NULL
                                                              get:@selector(hpAddressValue:)
@@ -844,7 +833,7 @@ static NSArray *HPBuildBodySpecifiers(void) {
 
     // Always shown: for a device with no name of its own, the MAC is the only
     // thing that identifies it — and it is what a router's own client list shows.
-    PSSpecifier *mac = [PSSpecifier preferenceSpecifierNamed:@"MAC Address"
+    PSSpecifier *mac = [PSSpecifier preferenceSpecifierNamed:@"MAC 地址"
                                                       target:self
                                                          set:NULL
                                                          get:@selector(hpMacValue:)
@@ -854,8 +843,8 @@ static NSArray *HPBuildBodySpecifiers(void) {
     [mac setProperty:@NO forKey:@"enabled"];
     [specs addObject:mac];
 
-    [specs addObject:HPGroup(@"STATUS", nil)];
-    PSSpecifier *status = [PSSpecifier preferenceSpecifierNamed:@"Status"
+    [specs addObject:HPGroup(@"状态", nil)];
+    PSSpecifier *status = [PSSpecifier preferenceSpecifierNamed:@"状态"
                                                          target:self
                                                             set:NULL
                                                             get:@selector(hpStatusValue:)
@@ -865,13 +854,9 @@ static NSArray *HPBuildBodySpecifiers(void) {
     [status setProperty:@NO forKey:@"enabled"];
     [specs addObject:status];
 
-    [specs addObject:HPGroup(@"ACCESS",
-                             @"Blocking cuts this device off from the internet "
-                              "through your hotspot. It stays joined to Wi-Fi, but "
-                              "nothing loads. Turn it off to let it back on. A "
-                              "device that rejoins with a new random Wi-Fi address "
-                              "is a different device and is not still blocked.")];
-    PSSpecifier *block = [PSSpecifier preferenceSpecifierNamed:@"Block from Hotspot"
+    [specs addObject:HPGroup(@"访问控制",
+                             @"禁止后，此设备将无法通过热点访问互联网，但仍会保持 Wi‑Fi 连接。关闭此开关即可恢复。设备若使用新的随机 Wi‑Fi 地址重新连接，会被识别为另一台设备，不继承此限制。")];
+    PSSpecifier *block = [PSSpecifier preferenceSpecifierNamed:@"禁止此设备使用热点"
                                                         target:self
                                                            set:@selector(setHpBlocked:specifier:)
                                                            get:@selector(hpBlockedValue:)
@@ -880,10 +865,8 @@ static NSArray *HPBuildBodySpecifiers(void) {
                                                           edit:nil];
     [specs addObject:block];
 
-    [specs addObject:HPGroup(@"DEVICE LIMIT",
-                             @"When this device passes its limit, the hotspot stops "
-                              "routing to it until the period resets or you set the "
-                              "limit back to No Limit. Other devices are unaffected.")];
+    [specs addObject:HPGroup(@"设备流量限额",
+                             @"此设备超过限额后，将无法通过热点访问互联网，直到周期重置或将限额改为“不限额”。其他设备不受影响。")];
 
     // Values are GB, but the sub-1 GB steps are exact binary fractions rather
     // than decimal ones so their labels land on round numbers: 0.1 GB rendered
@@ -908,12 +891,12 @@ static NSArray *HPBuildBodySpecifiers(void) {
     NSMutableArray *titles = [NSMutableArray array];
     for (NSNumber *v in values) {
         double gb = v.doubleValue;
-        if (gb == 0) [titles addObject:@"No Limit"];
+        if (gb == 0) [titles addObject:@"不限额"];
         else if (gb < 1) [titles addObject:[NSString stringWithFormat:@"%.0f MB", gb * 1024]];
         else [titles addObject:[NSString stringWithFormat:@"%g GB", gb]];
     }
 
-    PSSpecifier *limit = [PSSpecifier preferenceSpecifierNamed:@"Data Limit"
+    PSSpecifier *limit = [PSSpecifier preferenceSpecifierNamed:@"流量限额"
                                                         target:self
                                                            set:@selector(setHpDeviceLimit:specifier:)
                                                            get:@selector(hpDeviceLimit:)
@@ -1017,7 +1000,7 @@ static NSArray *HPBuildDeviceRows(void) {
         [row setProperty:@YES forKey:@"hpOurs"];
         [row setProperty:@YES forKey:@"hpValueRow"];
         [row setProperty:@YES forKey:@"hpDeviceRow"];
-        [row setProperty:@"offline" forKey:@"hpIP"];
+        [row setProperty:@"离线" forKey:@"hpIP"];
         [row setProperty:mac forKey:@"hpMac"];
         [specs addObject:row];
     }
@@ -1073,7 +1056,7 @@ static BOOL HPViewHoldsFirstResponderFwd(UIView *view);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Hotspot Usage";
+    self.title = @"热点流量";
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -1249,7 +1232,7 @@ static BOOL HPViewHoldsFirstResponderFwd(UIView *view);
 /// The single row added to the stock Personal Hotspot pane.
 static NSArray *HPStockPaneRows(void) {
     PSSpecifier *group = HPGroup(nil, nil);
-    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"Hotspot Usage"
+    PSSpecifier *link = [PSSpecifier preferenceSpecifierNamed:@"热点流量"
                                                        target:[HPSettingsHelper shared]
                                                           set:NULL
                                                           get:@selector(summaryValue:)
