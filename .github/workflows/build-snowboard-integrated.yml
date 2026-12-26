@@ -1,0 +1,102 @@
+name: build-snowboard-integrated
+
+on:
+  push:
+    branches: [snowboard-king-integrated]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: snowboard-king-integrated
+
+      - name: 准备工具链
+        run: |
+          set -e
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.local/bin"
+          arch=$(uname -m)
+          case "$arch" in arm64) ldarch=arm64;; *) ldarch=x86_64;; esac
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldarch}"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rm -rf "$HOME/theos"
+          git clone --depth 1 --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
+
+      - name: 编译集成增强模块
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          export THEOS_PACKAGE_SCHEME=roothide
+          cd SBFolderRound
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            grep -E "error:|fatal error|Undefined symbol|ld: |cannot find" "$RUNNER_TEMP/build.log" | tail -80
+            exit 1
+          fi
+          TW=$(find .theos -type f -name 'SBFolderRound.dylib' | head -1)
+          test -n "$TW"
+          cp "$TW" "$RUNNER_TEMP/SBFolderRound.dylib"
+          ldid -S "$RUNNER_TEMP/SBFolderRound.dylib"
+          lipo -info "$RUNNER_TEMP/SBFolderRound.dylib" | tee "$RUNNER_TEMP/lipo.txt"
+          grep -qw arm64 "$RUNNER_TEMP/lipo.txt"
+          grep -qw arm64e "$RUNNER_TEMP/lipo.txt"
+
+      - name: 合入 SnowBoard RootHide 安装包
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          curl -fL --retry 3 --max-time 180 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/${{ github.repository }}/contents/debs/com.dao.snowboard_1.5.37-Beta4_iphoneos-arm64e.deb?ref=main" \
+            -o "$RUNNER_TEMP/snowboard-original.deb"
+          rm -rf "$RUNNER_TEMP/sbwork"
+          dpkg-deb -R "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/sbwork"
+          DEST="$RUNNER_TEMP/sbwork/Library/MobileSubstrate/DynamicLibraries"
+          cp "$RUNNER_TEMP/SBFolderRound.dylib" "$DEST/SBFolderRound.dylib"
+          cp SBFolderRound/SBFolderRound.plist "$DEST/SBFolderRound.plist"
+          python3 - "$RUNNER_TEMP/sbwork/DEBIAN/control" <<'PY'
+import sys
+p=sys.argv[1]
+s=open(p).read().splitlines()
+out=[]
+for line in s:
+    if line.startswith('Package:'):
+        out.append('Package: com.dao.snowboard')
+    elif line.startswith('Version:'):
+        out.append('Version: 1.5.37-Beta4-king1')
+    elif line.startswith('Conflicts:'):
+        out.append(line + ', com.king.sbfolderround')
+    elif line.startswith('Replaces:'):
+        out.append(line + ', com.king.sbfolderround')
+    else:
+        out.append(line)
+out.append('Description: SnowBoard RootHide 集成版：保留原 SnowBoard，并内置文件夹圆角动态跟随与 SnowBoard 文件夹动画诊断。')
+open(p,'w').write('\n'.join(out)+'\n')
+PY
+          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king1_iphoneos-arm64e.deb"
+          dpkg-deb -b "$RUNNER_TEMP/sbwork" "$OUT"
+          dpkg-deb -I "$OUT"
+          dpkg-deb -c "$OUT" | grep -E 'SBFolderRound|SnowBoardBase|Snowboard.dylib'
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR 2.2.11 SnowBoard-integrated diagnostics installed'
+          echo "DEB=$OUT" >> "$GITHUB_ENV"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: snowboard-integrated
+          path: |
+            ${{ env.DEB }}
+            ${{ runner.temp }}/SBFolderRound.dylib
+          if-no-files-found: error

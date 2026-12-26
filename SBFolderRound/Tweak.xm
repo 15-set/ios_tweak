@@ -47,6 +47,7 @@
 #import <objc/message.h>
 #include <math.h>
 #include <string.h>
+#include <dispatch/dispatch.h>
 
 #define SFR_DOMAIN      @"com.spark.snowboardprefs"
 #define SFR_KEY_RADIUS  @"CustomCornerRadius"
@@ -442,6 +443,124 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 %end
 
+// ====================================================================
+// SnowBoard 集成诊断：不修改任何尺寸/transform，只记录 SnowBoard 自己
+// 的文件夹控制器在关闭动画前后的真实视图几何，确认回弹发生在哪一步。
+// ====================================================================
+typedef void (*SFRVoidSelFn)(id, SEL);
+typedef void (*SFRSetViewFn)(id, SEL, id);
+typedef void (*SFRDelayFn)(id, SEL, double);
+static SFRVoidSelFn sfrOrigAnimateIn = NULL;
+static SFRDelayFn sfrOrigAnimateOutDelay = NULL;
+static SFRSetViewFn sfrOrigSetAnimatedIconView = NULL;
+static BOOL sfrSnowHooksInstalled = NO;
+static int sfrSnowLogCount = 0;
+
+static void sfrLogSnowView(const char *tag, id obj) {
+    if (!obj) return;
+    @try {
+        if (![obj isKindOfClass:[UIView class]]) return;
+        UIView *v = (UIView *)obj;
+        CGRect f = v.frame, b = v.bounds;
+        CGAffineTransform af = v.transform;
+        CATransform3D lt = v.layer.transform;
+        char buf[420];
+        snprintf(buf, sizeof(buf),
+                 "SFRSNB %s cls=%s frame=(%.2f,%.2f,%.2f,%.2f) bounds=(%.2f,%.2f) center=(%.2f,%.2f) affine=%.4f layerM11=%.4f hidden=%d alpha=%.2f",
+                 tag, object_getClassName(v), f.origin.x, f.origin.y, f.size.width, f.size.height,
+                 b.size.width, b.size.height, v.center.x, v.center.y,
+                 af.a, lt.m11, v.hidden ? 1 : 0, v.alpha);
+        sfrLogDirect(buf);
+    } @catch (NSException *e) {}
+}
+
+static void sfrLogSnowState(const char *phase, id self) {
+    if (sfrSnowLogCount++ > 80) return;
+    char h[160];
+    snprintf(h, sizeof(h), "SFRSNB %s begin", phase);
+    sfrLogDirect(h);
+    @try {
+        id iconView = [self valueForKey:@"iconView"];
+        id animatedIconView = [self valueForKey:@"animatedIconView"];
+        id animatedFolderView = [self valueForKey:@"animatedFolderView"];
+        sfrLogSnowView("iconView", iconView);
+        sfrLogSnowView("animatedIconView", animatedIconView);
+        sfrLogSnowView("animatedFolderView", animatedFolderView);
+        @try {
+            id sp = [self valueForKey:@"startPos"];
+            if ([sp isKindOfClass:[NSValue class]]) {
+                CGRect r = [(NSValue *)sp CGRectValue];
+                char b[200];
+                snprintf(b, sizeof(b), "SFRSNB startPos=(%.2f,%.2f,%.2f,%.2f)", r.origin.x, r.origin.y, r.size.width, r.size.height);
+                sfrLogDirect(b);
+            }
+        } @catch (NSException *e) {}
+        @try {
+            if ([iconView isKindOfClass:[UIView class]]) {
+                id img = [iconView valueForKey:@"iconImageView"];
+                sfrLogSnowView("iconView.iconImageView", img);
+            }
+        } @catch (NSException *e) {}
+    } @catch (NSException *e) {}
+}
+
+static void sfrAnimateInHook(id self, SEL _cmd) {
+    sfrLogSnowState("animateIn.before", self);
+    if (sfrOrigAnimateIn) sfrOrigAnimateIn(self, _cmd);
+    sfrLogSnowState("animateIn.after", self);
+}
+
+static void sfrAnimateOutDelayHook(id self, SEL _cmd, double delay) {
+    char b[180];
+    snprintf(b, sizeof(b), "SFRSNB performAnimateOutAnimationWithDelay enter delay=%.3f", delay);
+    sfrLogDirect(b);
+    sfrLogSnowState("out.before", self);
+    if (sfrOrigAnimateOutDelay) sfrOrigAnimateOutDelay(self, _cmd, delay);
+    sfrLogSnowState("out.after", self);
+}
+
+static void sfrSetAnimatedIconViewHook(id self, SEL _cmd, id view) {
+    if (sfrOrigSetAnimatedIconView) sfrOrigSetAnimatedIconView(self, _cmd, view);
+    sfrLogSnowView("setAnimatedIconView", view);
+}
+
+static BOOL sfrInstallSnowBoardHooks(void) {
+    Class cls = NSClassFromString(@"SnowBoardFolderViewController");
+    if (!cls) return NO;
+    @try {
+        Method mIn = class_getInstanceMethod(cls, NSSelectorFromString(@"animateIn"));
+        if (mIn && !sfrOrigAnimateIn) {
+            sfrOrigAnimateIn = (SFRVoidSelFn)method_getImplementation(mIn);
+            method_setImplementation(mIn, (IMP)sfrAnimateInHook);
+        }
+        Method mOut = class_getInstanceMethod(cls, NSSelectorFromString(@"performAnimateOutAnimationWithDelay:"));
+        if (mOut && !sfrOrigAnimateOutDelay) {
+            sfrOrigAnimateOutDelay = (SFRDelayFn)method_getImplementation(mOut);
+            method_setImplementation(mOut, (IMP)sfrAnimateOutDelayHook);
+        }
+        Method mSet = class_getInstanceMethod(cls, NSSelectorFromString(@"setAnimatedIconView:"));
+        if (mSet && !sfrOrigSetAnimatedIconView) {
+            sfrOrigSetAnimatedIconView = (SFRSetViewFn)method_getImplementation(mSet);
+            method_setImplementation(mSet, (IMP)sfrSetAnimatedIconViewHook);
+        }
+        if (mIn || mOut || mSet) {
+            sfrSnowHooksInstalled = YES;
+            sfrLogOnce(1 << 7, "SFR 2.2.11 SnowBoard-integrated diagnostics installed on SnowBoardFolderViewController");
+            return YES;
+        }
+    } @catch (NSException *e) {}
+    return NO;
+}
+
+static void sfrScheduleSnowBoardHooks(int attempt) {
+    if (sfrSnowHooksInstalled || attempt > 12) return;
+    if (sfrInstallSnowBoardHooks()) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        sfrScheduleSnowBoardHooks(attempt + 1);
+    });
+}
+
 %hook SparkFolderWindow
 - (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
 %end
@@ -449,6 +568,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %ctor {
     %init;
     sfrReloadPrefs(YES);
+    sfrScheduleSnowBoardHooks(0);
     CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
     if (nc) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,

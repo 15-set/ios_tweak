@@ -7,6 +7,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = SBFolderRound
 SBFolderRound_FILES = Tweak.xm
 SBFolderRound_FRAMEWORKS = UIKit QuartzCore CoreFoundation
-SBFolderRound_CFLAGS = -fobjc-arc
+SBFolderRound_CFLAGS = -fobjc-arc -fblocks
 
 include $(THEOS_MAKE_PATH)/tweak.mk
