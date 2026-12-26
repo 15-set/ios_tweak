@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.24+king3";
+static NSString * const kAVBuild = @"0.4.25+king4";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -39,6 +39,7 @@ static NSString *sLastSelected = nil;
 static NSString *sLastSignature = nil;
 static NSString *sActiveNeedApp = nil;
 static int sActiveGoneTicks = 0;
+static NSTimeInterval sActiveGoneSince = 0;
 static int sLockToken = 0;
 static NSMutableArray *sLogTail = nil;
 static NSString *sLastStatusText = nil;
@@ -871,7 +872,7 @@ static void AVAutoEvaluateForeground(void) {
         if (changed) AVLog([NSString stringWithFormat:@"rule wifi-exception ssid=%@", sLastSSID ?: @""]);
         if (sConnectedByUs) AVDisconnect(@"wifi-exception", NO);
         sActiveNeedApp = nil;
-        sActiveGoneTicks = 0;
+        sActiveGoneTicks = 0; sActiveGoneSince = 0;
         return;
     }
 
@@ -885,7 +886,7 @@ static void AVAutoEvaluateForeground(void) {
 
     if (needHit) {
         sActiveNeedApp = [needHit copy];
-        sActiveGoneTicks = 0;
+        sActiveGoneTicks = 0; sActiveGoneSince = 0;
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         long status = AVConnectionStatus(sConnection);
         BOOL retry = !AVStatusActive(status) && (now - sLastConnectTry) > 30.0;
@@ -907,7 +908,7 @@ static void AVAutoEvaluateForeground(void) {
     }
     if (noNeedHit) {
         sActiveNeedApp = nil;
-        sActiveGoneTicks = 0;
+        sActiveGoneTicks = 0; sActiveGoneSince = 0;
         if (changed) {
             AVLog([NSString stringWithFormat:@"auto app-no-need bundle=%@", noNeedHit]);
             AVDisconnect(@"app-no-need", NO);
@@ -928,7 +929,7 @@ static void AVAutoEvaluateForeground(void) {
                 AVLog(@"auto home disconnect");
                 AVDisconnect(@"home", NO);
                 sActiveNeedApp = nil;
-                sActiveGoneTicks = 0;
+                sActiveGoneTicks = 0; sActiveGoneSince = 0;
             }
             return;
         }
@@ -946,20 +947,22 @@ static void AVAutoEvaluateForeground(void) {
 static void AVCheckDeletedNeedApp(void) {
     if (!AVEnabled() || !sActiveNeedApp) return;
     if (AVAppRunning(sActiveNeedApp)) {
-        sActiveGoneTicks = 0;
+        sActiveGoneTicks = 0; sActiveGoneSince = 0;
         return;
     }
     sActiveGoneTicks++;
-    if (sActiveGoneTicks < 2) return;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (sActiveGoneSince <= 0) sActiveGoneSince = now;
+    if (sActiveGoneTicks < 2 || (now - sActiveGoneSince) < 15.0) return;
     if (AVAppRunning(sActiveNeedApp)) {
-        sActiveGoneTicks = 0;
+        sActiveGoneTicks = 0; sActiveGoneSince = 0;
         return;
     }
     NSString *bundle = [sActiveNeedApp copy];
-    AVLog([NSString stringWithFormat:@"auto app-gone bundle=%@ ticks=%d", bundle, sActiveGoneTicks]);
+    AVLog([NSString stringWithFormat:@"auto app-gone bundle=%@ ticks=%d missing=%.1fs", bundle, sActiveGoneTicks, now - sActiveGoneSince]);
     if (AVFlag(@"turnOffWhenDeleted")) AVDisconnect(@"app-deleted", NO);
     sActiveNeedApp = nil;
-    sActiveGoneTicks = 0;
+    sActiveGoneTicks = 0; sActiveGoneSince = 0;
 }
 
 static NSArray *AVInstalledAppList(void) {
