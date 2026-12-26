@@ -1,8 +1,8 @@
 Package: com.king.killyourapps
 Name: KillYourApps
-Version: 2.0.0~beta44
+Version: 2.0.0~beta45
 Architecture: iphoneos-arm64e
-Description: SpringBoard background timeout controller for RootHide Dopamine iOS 15. beta44: emergency cleanup also respects min background age 30s and 10s cooldown (no more rapid-fire kills)
+Description: iOS-managed background suspension and memory reclaim. Optional nightly cleanup on external power.
 Maintainer: King
 Author: King
 Section: Tweaks

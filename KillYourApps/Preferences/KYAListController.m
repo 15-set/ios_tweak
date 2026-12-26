@@ -180,13 +180,13 @@ static NSArray *KYAInstalledApps(void) {
         return s;
     };
 
-    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"自动清理"];
-    [g1 setProperty:@"关闭后，所有内存清理与夜间保护停止。" forKey:@"footerText"];
+    PSSpecifier *g1 = [PSSpecifier groupSpecifierWithName:@"系统托管"];
+    [g1 setProperty:@"后台挂起和内存回收由 iOS 管理。插件只执行下方的夜间充电清理，关闭总开关后停止检查。" forKey:@"footerText"];
     [a addObject:g1];
     [a addObject:sw(@"总开关", @"Enabled", @YES)];
 
     PSSpecifier *g2 = [PSSpecifier groupSpecifierWithName:@"保护名单"];
-    [g2 setProperty:@"名单里的 App 永远不会被本插件清理（内存清理、紧急清理、夜间充电保护都不会）。" forKey:@"footerText"];
+    [g2 setProperty:@"名单仅保护夜间清理，不影响系统回收。开启“夜间也清理保后台名单”后，名单不再豁免。" forKey:@"footerText"];
     [a addObject:g2];
     PSSpecifier *protectedLink = [PSSpecifier preferenceSpecifierNamed:@"保后台名单"
                                                                   target:self
@@ -197,28 +197,8 @@ static NSArray *KYAInstalledApps(void) {
                                                                     edit:nil];
     [a addObject:protectedLink];
 
-    PSSpecifier *g3 = [PSSpecifier groupSpecifierWithName:@"内存清理"];
-    [g3 setProperty:@"只有空闲+可回收内存 ≤ 压力阈值，或系统压力等级 ≥ urgent(2) 时才清理后台：每轮最多清 1 个，从后台最久的开始。\n"
-                    @"保留最近使用 App、播放音频的 App、保后台名单会豁免；普通清理由 30 秒冷却，不会连续秒杀。\n"
-                    @"蓝色数字可直接点按修改。默认阈值 150MB、至少后台 60 秒。" forKey:@"footerText"];
-    [a addObject:g3];
-    [a addObject:ed(@"压力阈值（可用内存 MB）", @"MemoryGateMB", @"150")];
-    [a addObject:ed(@"清理前至少后台（秒）", @"MemoryMinAgeSec", @"60")];
-    [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
-    [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
-
-    PSSpecifier *g4 = [PSSpecifier groupSpecifierWithName:@"紧急清理"];
-    [g4 setProperty:@"压力等级 ≥ 设定值，或空闲+可回收内存 ≤ 设定 MB 时进入紧急状态：可无视“保留最近使用”限制，直接清理后台最久、且不在保后台名单的 App（播放中仍豁免）。\n"
-                    @"默认：等级 ≥ 2、可用 ≤ 80MB。每轮最多清 1 个；紧急清理也要求 App 至少后台 30 秒，且两次清理间隔 ≥ 10 秒。" forKey:@"footerText"];
-    [a addObject:g4];
-    [a addObject:sw(@"启用紧急清理", @"EmergencyClean", @YES)];
-    [a addObject:ed(@"触发：压力等级 ≥", @"EmergencyVmLevel", @"2")];
-    [a addObject:ed(@"触发：可用内存 ≤ MB", @"EmergencyMB", @"80")];
-
     PSSpecifier *gNight = [PSSpecifier groupSpecifierWithName:@"夜间充电保护"];
-    [gNight setProperty:@"开启后，在时间窗口内且正在充电时：不看内存阈值，每 15 秒一轮，把后台时间达到“夜间超时”的可清理 App 清掉（保后台名单默认豁免，可用下一行开关调整；最近使用 / 播放中仍豁免）。\n"
-                    @"用于防止夜间充电时系统频繁唤醒 App 造成内存堆积、重启。默认 23:00–07:00、超时 1 分钟。\n"
-                    @"时间/超时等蓝色数字可直接点按修改。" forKey:@"footerText"];
+    [gNight setProperty:@"只在指定时段且接入电源时开始计时，每 30 秒最多清理一个超时 App。起止时间相同则停用。最近使用仅统计本轮夜间充电期间观察到的前台 App（0–5 个）。蓝色数字可点按修改。" forKey:@"footerText"];
     [a addObject:gNight];
     [a addObject:sw(@"启用夜间充电保护", @"NightChargeGuard", @NO)];
     [a addObject:sw(@"夜间也清理保后台名单", @"NightCleanProtected", @NO)];
@@ -226,13 +206,8 @@ static NSArray *KYAInstalledApps(void) {
     [a addObject:ed(@"结束时间（0–23 点）", @"NightEndHour", @"7")];
     [a addObject:ed(@"夜间后台超时（分钟）", @"NightTimeoutMin", @"1")];
 
-    PSSpecifier *g5 = [PSSpecifier groupSpecifierWithName:@"使用说明"];
-    [g5 setProperty:@"1. 打开总开关。\n"
-                    @"2. 进「保后台名单」勾选要一直保的 App。\n"
-                    @"3. 不再按时间杀后台：只有内存快耗尽（压力阈值）或进入紧急阈值时，才清后台最久未用的 1 个。\n"
-                    @"4. 夜间充电保护开启后，在时间段内且充电时，后台超过“夜间超时”的 App 会被清掉。\n"
-                    @"5. 最近使用、播放音频、保后台名单会豁免；系统关键进程不会被清理。" forKey:@"footerText"];
-    [a addObject:g5];
+    [a addObject:ed(@"保留最近使用 App 数", @"KeepRecentCount", @"2")];
+    [a addObject:sw(@"播放音频的 App 不清理", @"SkipNowPlaying", @YES)];
 
     _specifiers = [a copy];
     return _specifiers;
@@ -300,7 +275,7 @@ static NSArray *KYAInstalledApps(void) {
     NSArray *list=[self filteredProtectedApps];
     NSMutableArray *a=[NSMutableArray array];
     PSSpecifier *head=[PSSpecifier groupSpecifierWithName:[NSString stringWithFormat:@"保后台名单（已选 %@ 个）", @([self selectedProtectedApps].count)]];
-    [head setProperty:@"勾选的 App 在定期清理、内存压力清理、极端紧急清理、夜间充电保护中全部豁免。蓝色数字是可编辑项。" forKey:@"footerText"];
+    [head setProperty:@"勾选的 App 默认豁免夜间清理，不能阻止 iOS 回收。" forKey:@"footerText"];
     [a addObject:head];
     for (NSDictionary *app in list) {
         NSString *bid=app[@"id"], *name=app[@"name"];
