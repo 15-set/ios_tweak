@@ -12,8 +12,6 @@ jobs:
       HP_TARGET: iphone:clang:16.5:14.0
     steps:
       - uses: actions/checkout@v4
-      - name: Install packaging tools
-        run: brew install ldid dpkg
       - name: Install RootHide Theos and iOS SDK
         run: |
           git clone --recursive https://github.com/roothide/theos.git "$THEOS"
