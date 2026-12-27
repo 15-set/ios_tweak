@@ -1,5 +1,5 @@
-// SBFolderRound king17 — native transform handoff preserved; bounded, read-only interruption geometry.
-// King17 removes king16 token retention and active transform resets. Existing corner-radius and user-size logic stays intact.
+// SBFolderRound king18 — native transform handoff preserved; bounded, read-only interruption geometry.
+// King18 fixes multiline snapshot logging so every view record is persisted. No animation writes.
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -40,7 +40,18 @@ static void sfrLogDirect(const char *msg) {
         for (int i = 0; i < 2; i++) {
             if (!paths[i]) continue;
             FILE *f = fopen(paths[i], "a");
-            if (f) { fprintf(f, "%s\n", msg); fclose(f); }
+            if (!f) continue;
+            const char *start = msg ?: "";
+            const char *p = start;
+            while (*p) {
+                const char *nl = strchr(p, '\n');
+                size_t len = nl ? (size_t)(nl - p) : strlen(p);
+                if (len) fwrite(p, 1, len, f);
+                fputc('\n', f);
+                if (!nl) break;
+                p = nl + 1;
+            }
+            fclose(f);
         }
     } @catch (NSException *e) {}
 }
@@ -289,7 +300,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 
 // 缩放动画驱动点（只读诊断）：记录原生补偿动画的 from/to，绝不修改。
-// king17: bounded read-only snapshots, target fraction is NOT measured progress.
+// king18: bounded read-only snapshots, target fraction is NOT measured progress.
 // All view reads and event numbering are main-thread only. No display link/timer.
 static unsigned int sfrKing17Events = 0;
 static NSString *sfrKing17Transform(CATransform3D t) {
@@ -317,7 +328,7 @@ static void sfrKing17Snapshot(unsigned int event, const char *phase, uintptr_t a
     if (![NSThread isMainThread]) return;
     @try {
         NSMutableString *out = [NSMutableString stringWithFormat:
-            @"SFRKING17 event=%u phase=%s time=%.9f animator=0x%llx targetFraction=%.9g alreadyAnimating=%d delay=%.9g activeIcon=%p entryIcon=%p entryWrapper=%p READ_ONLY targetIsNotProgress=1",
+            @"SFRKING18 event=%u phase=%s time=%.9f animator=0x%llx targetFraction=%.9g alreadyAnimating=%d delay=%.9g activeIcon=%p entryIcon=%p entryWrapper=%p READ_ONLY targetIsNotProgress=1",
             event,phase,CACurrentMediaTime(),(unsigned long long)animatorID,target,already?1:0,delay,
             (void *)sfrActiveFolderIcon,(void *)entryIcon,(void *)entryWrapper];
         sfrKing17AppendView(out,@"entryIcon",entryIcon);
@@ -355,7 +366,7 @@ static void sfrKing17Snapshot(unsigned int event, const char *phase, uintptr_t a
             });
         }
     }
-    sfrLogOnce(1 << 2, "SFR KING17 diagnostic hook active");
+    sfrLogOnce(1 << 2, "SFR KING18 diagnostic hook active");
     if (sfrActiveFolderView) sfrApplyTree((UIView *)sfrActiveFolderView);
 }
 %end
@@ -468,16 +479,16 @@ static BOOL sfrInstallSnowBoardHooks(void) {
             sfrSnowHooksInstalled = YES;
             sfrLogOnce(1 << 7, "SFR 2.2.17 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
-                sfrLogOnce(1 << 8, "SFR KING17 SnowBoard open hook active: animateIn");
+                sfrLogOnce(1 << 8, "SFR KING18 SnowBoard open hook active: animateIn");
             else
-                sfrLogOnce(1 << 9, "SFR KING17 SnowBoard open hook unavailable: animateIn");
+                sfrLogOnce(1 << 9, "SFR KING18 SnowBoard open hook unavailable: animateIn");
             if (sfrOrigSetAnimatedIconView)
-                sfrLogOnce(1 << 10, "SFR KING17 SnowBoard view setter hook active: setAnimatedIconView:");
+                sfrLogOnce(1 << 10, "SFR KING18 SnowBoard view setter hook active: setAnimatedIconView:");
             return YES;
         }
         if (cls && !sfrSnowClassWaitLogged) {
             sfrSnowClassWaitLogged = YES;
-            sfrLogDirect("SFR KING17 SnowBoard class found; close selector not registered yet, retrying");
+            sfrLogDirect("SFR KING18 SnowBoard class found; close selector not registered yet, retrying");
         }
     } @catch (NSException *e) {}
     return NO;
@@ -509,7 +520,7 @@ static void sfrScheduleSnowBoardHooks(int attempt) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING17 START unique=king17-readonly-geometry targetFractionIsNotProgress=1 limit=48-events");
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING17 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR KING17 read-only bounded interruption geometry snapshots; target fraction is not progress");
+    sfrLogDirect("SFR KING18 START unique=king18-multiline-snapshots targetFractionIsNotProgress=1 limit=48-events");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING18 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR KING18 read-only bounded interruption geometry snapshots; target fraction is not progress");
 }

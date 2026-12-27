@@ -1,6 +1,6 @@
 Package: com.king.sbfolderround
 Name: 文件夹圆角动画（SnowBoard 增强）
-Version: 2.2.11
+Version: 2.2.18
 Architecture: iphoneos-arm64e
 Maintainer: King
 Author: King
@@ -10,11 +10,12 @@ Pre-Depends: rootless-compat (>= 0.9)
 Description: SnowBoard 增强插件，只做一件事：文件夹背景圆角在开合动画中连续
  跟随、圆↔方无跳变。完全自包含，不依赖任何外部插件，只读 SnowBoard 偏好域。
  圆角值跟随 SnowBoard 自定义圆角（CustomCornerRadius），实时生效。
+ 2.2.18 king18：修复多行几何快照只写出首行的日志问题；entry/exit/next-main-queue-frame 现按同一事件 ID 记录 icon、wrapper 及父级的 model/presentation 几何。只修复诊断日志输出，不改动画或 transform。
  2.2.10 决策（真机视频 + 八版日志实证）：撤销 2.2.0~2.2.7 全部 transform 干预，
  把文件夹开合缩放动画 100% 交还系统原生。原因：iOS 原生给图标跑一对互逆
  补偿动画（transform 1.040->1.000 与 transform-2 0.962->1.000，乘积约等于
  1），保证放大到全屏过程中图标视觉大小恒定。2.2.7 把两条动画和 model 一律
- 钉死 1.000，拆散互逆对，导致文件夹"直接跳到全屏"、生硬（真机视频实证）。
+ 钉死 1.000，拆散互逆对，导致文件夹“直接跳到全屏”、生硬（真机视频实证）。
  本版不再写任何 transform 值，只做背景圆角；并用只读日志（SFRXFRM3/
  SFRANIM3/SFRTREE3）实证原生补偿动画完整在跑。事件驱动无 timer、weak
  引用、零外部依赖。
@@ -25,4 +26,4 @@ Description: SnowBoard 增强插件，只做一件事：文件夹背景圆角在
 
  2.2.10 纯诊断版（功能零改动）：新增 SFRDIR fraction 方向日志(+1展开/-1关闭)，
  修正 SFRANIM3 的 NSValue from/to 解析，SFRXFRM3/SFRTREE3 带方向标记，
- 用于定位"关闭文件夹放大一下"那笔 transform 写入发生在哪个方向。
+ 用于定位“关闭文件夹放大一下”那笔 transform 写入发生在哪个方向。

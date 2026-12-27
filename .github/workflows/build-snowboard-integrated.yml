@@ -2,7 +2,7 @@ name: build-snowboard-integrated
 
 on:
   push:
-    branches: [snowboard-king-integrated]
+    branches: [snowboard-king18-diagnostic]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: snowboard-king-integrated
+          ref: snowboard-king18-diagnostic
 
       - name: 准备工具链
         run: |
@@ -78,7 +78,7 @@ jobs:
               if line.startswith('Package:'):
                   out.append('Package: com.dao.snowboard')
               elif line.startswith('Version:'):
-                  out.append('Version: 1.5.37-Beta4-king17')
+                  out.append('Version: 1.5.37-Beta4-king18')
               elif line.startswith('Conflicts:'):
                   out.append(line + ', com.king.sbfolderround')
               elif line.startswith('Replaces:'):
@@ -96,12 +96,12 @@ jobs:
               out.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
           open(p,'w').write('\n'.join(out)+'\n')
           PY
-          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king17_iphoneos-arm64e.deb"
+          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king18_iphoneos-arm64e.deb"
           dpkg-deb -b "$RUNNER_TEMP/sbwork" "$OUT"
           dpkg-deb -I "$OUT"
           dpkg-deb -c "$OUT" | grep -E 'SBFolderRound|SnowBoardBase|Snowboard.dylib'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR KING17 START unique=king17-readonly-geometry'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRKING17 event='
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR KING18 START unique=king18-multiline-snapshots'
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRKING18 event='
           strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'targetIsNotProgress=1'
           if strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -Eq 'SFRTOKEN|SFROPENRESET|fraction-scoped wrapper correction'; then exit 1; fi
           echo "DEB=$OUT" >> "$GITHUB_ENV"
