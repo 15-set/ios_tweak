@@ -113,6 +113,9 @@ static void sfrMarkDiag(void) {
 static int sfrFractionTxnDirection = 0;
 static int sfrFractionTxnDepth = 0;
 static double sfrFractionTxnPrevious = -1.0;
+static __weak UIView *sfrCloseHandoffWrapper = nil;
+static double sfrCloseHandoffUntil = 0.0;
+static int sfrCloseHandoffBudget = 0;
 
 // ---- 2.2.10 方向诊断（只读）----
 // 方向：+1 展开(fraction 上升) / -1 关闭(fraction 下降) / 0 未知。
@@ -509,18 +512,20 @@ static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView 
 - (void)setTransform:(CGAffineTransform)t {
     UIView *v=(UIView *)self;
     sfrLogWrapperSetter("setTransform","before",v);
-    // FindIconSizeNoScale + 64684 实际返回在 SnowBoardBase 另一 selector/cache
-    // helper 内，并非 FindIconSizeNoScale 本体。日志中的 identity 写入发生于
-    // folder-close handoff；但旧的全局端点状态会泄漏至下一次 open。只在当前
-    // 同步 fraction setter 正在执行、方向明确为关闭时保留已存在 scale。
+    // One-shot token is bound to the active folder wrapper at close entry.
+    // It expires quickly and is cleared immediately when animateIn starts.
     BOOL preserveScaleForClose = sfrIsActiveFolderWrapper(v) &&
-        sfrFractionTxnDepth > 0 && sfrFractionTxnDirection < 0 &&
+        sfrCloseHandoffWrapper == v && sfrCloseHandoffBudget == 1 &&
+        sfrNow() <= sfrCloseHandoffUntil &&
         fabs(v.transform.a-1.1)<0.025 && fabs(t.a-1.0)<0.001 &&
         fabs(t.d-1.0)<0.001 && fabs(t.b)<0.001 && fabs(t.c)<0.001;
     if (preserveScaleForClose) {
         CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
         %orig(kept);
-        sfrLogDirect("SFRBIDIR close-only scoped identity held existing active wrapper scale");
+        sfrCloseHandoffBudget = 0;
+        sfrCloseHandoffWrapper = nil;
+        sfrCloseHandoffUntil = 0.0;
+        sfrLogDirect("SFRTOKEN consumed: held active wrapper identity reset once");
     } else {
         %orig;
     }
@@ -660,12 +665,20 @@ static void sfrLogSnowState(const char *phase, id self) {
 }
 
 static void sfrAnimateInHook(id self, SEL _cmd) {
+    sfrCloseHandoffWrapper = nil;
+    sfrCloseHandoffUntil = 0.0;
+    sfrCloseHandoffBudget = 0;
+    sfrLogDirect("SFRTOKEN cleared at SnowBoard animateIn entry");
     sfrLogSnowState("animateIn.before", self);
     if (sfrOrigAnimateIn) sfrOrigAnimateIn(self, _cmd);
     sfrLogSnowState("animateIn.after", self);
 }
 
 static void sfrAnimateOutDelayHook(id self, SEL _cmd, BOOL delay) {
+    sfrCloseHandoffWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
+    sfrCloseHandoffUntil = sfrNow() + 0.35;
+    sfrCloseHandoffBudget = sfrCloseHandoffWrapper ? 1 : 0;
+    sfrLogDirect("SFRTOKEN armed for active folder wrapper at close entry");
     char b[180];
     snprintf(b, sizeof(b), "SFRSNB performAnimateOutAnimationWithDelay enter delayFlag=%d", delay ? 1 : 0);
     sfrLogDirect(b);
