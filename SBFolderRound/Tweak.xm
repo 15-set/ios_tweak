@@ -483,7 +483,22 @@ static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView 
 %hook SBFTouchPassThroughView
 - (void)setFrame:(CGRect)f { UIView *v=(UIView *)self; sfrLogWrapperSetter("setFrame","before",v); %orig; sfrLogWrapperSetter("setFrame","after",v); }
 - (void)setBounds:(CGRect)b { UIView *v=(UIView *)self; sfrLogWrapperSetter("setBounds","before",v); %orig; sfrLogWrapperSetter("setBounds","after",v); }
-- (void)setTransform:(CGAffineTransform)t { UIView *v=(UIView *)self; sfrLogWrapperSetter("setTransform","before",v); %orig; sfrLogWrapperSetter("setTransform","after",v); }
+- (void)setTransform:(CGAffineTransform)t {
+    UIView *v=(UIView *)self;
+    sfrLogWrapperSetter("setTransform","before",v);
+    BOOL keepCloseScale = sfrIsActiveFolderWrapper(v) && sfrDir < 0 &&
+        sfrLastFraction >= 0.0 && sfrLastFraction <= 0.001 &&
+        fabs(v.transform.a-1.1)<0.025 && fabs(t.a-1.0)<0.001 &&
+        fabs(t.d-1.0)<0.001 && fabs(t.b)<0.001 && fabs(t.c)<0.001;
+    if (keepCloseScale) {
+        CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
+        %orig(kept);
+        sfrLogDirect("SFRCLOSEKEEP applied active wrapper identity reset held at existing scale");
+    } else {
+        %orig;
+    }
+    sfrLogWrapperSetter("setTransform","after",v);
+}
 %end
 
 static int sfrIconLogCount = 0;
