@@ -114,6 +114,7 @@ static int sfrFractionTxnDirection = 0;
 static int sfrFractionTxnDepth = 0;
 static double sfrFractionTxnPrevious = -1.0;
 static __weak UIView *sfrCloseHandoffWrapper = nil;
+static __weak UIView *sfrLastHeldCloseWrapper = nil;
 static double sfrCloseHandoffUntil = 0.0;
 static int sfrCloseHandoffBudget = 0;
 
@@ -411,9 +412,16 @@ static void sfrLogFolderChain(const char *phase, double fraction);
         else if (delta < -0.0005) thisTxnDirection = -1;
     }
     if (thisTxnDirection > 0 && fraction >= 0.999) {
+        UIView *openWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
         sfrCloseHandoffWrapper = nil;
         sfrCloseHandoffUntil = 0.0;
         sfrCloseHandoffBudget = 0;
+        if (openWrapper && [NSStringFromClass([openWrapper class]) containsString:@"SBFTouchPassThroughView"] &&
+            fabs(openWrapper.transform.a-1.1)<0.025 &&
+            fabs(openWrapper.bounds.size.width-50.0)<1.0 && fabs(openWrapper.bounds.size.height-50.0)<1.0) {
+            openWrapper.transform = CGAffineTransformIdentity;
+            sfrLogDirect("SFROPENRESET normalized retained close scale before open endpoint");
+        }
         sfrLogDirect("SFRTOKEN cleared at open fraction entry");
     } else if (thisTxnDirection < 0 && fraction <= 0.001) {
         // Bind before %orig: SnowBoard may invoke delayed layout setters
@@ -544,6 +552,7 @@ static BOOL sfrIsCloseHandoffCandidate(UIView *v) {
         CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
         %orig(kept);
         sfrCloseHandoffBudget = 0;
+        sfrLastHeldCloseWrapper = v;
         sfrCloseHandoffWrapper = nil;
         sfrCloseHandoffUntil = 0.0;
         sfrLogDirect("SFRTOKEN consumed: held active wrapper identity reset once");
@@ -686,9 +695,16 @@ static void sfrLogSnowState(const char *phase, id self) {
 }
 
 static void sfrAnimateInHook(id self, SEL _cmd) {
+    UIView *openWrapper = sfrLastHeldCloseWrapper;
+    sfrLastHeldCloseWrapper = nil;
     sfrCloseHandoffWrapper = nil;
     sfrCloseHandoffUntil = 0.0;
     sfrCloseHandoffBudget = 0;
+    if (openWrapper && [NSStringFromClass([openWrapper class]) containsString:@"SBFTouchPassThroughView"] &&
+        fabs(openWrapper.transform.a-1.1)<0.025) {
+        openWrapper.transform = CGAffineTransformIdentity;
+        sfrLogDirect("SFROPENRESET normalized held close wrapper before animateIn");
+    }
     sfrLogDirect("SFRTOKEN cleared at SnowBoard animateIn entry");
     sfrLogSnowState("animateIn.before", self);
     if (sfrOrigAnimateIn) sfrOrigAnimateIn(self, _cmd);
