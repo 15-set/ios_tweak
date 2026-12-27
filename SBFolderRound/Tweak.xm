@@ -449,6 +449,31 @@ static void sfrLogFolderChain(const char *phase, double fraction) {
     } @catch (NSException *e) {}
 }
 
+static int sfrSetterDiagCount = 0;
+static BOOL sfrIsActiveFolderWrapper(UIView *v) {
+    if (!v || !sfrActiveFolderIcon) return NO;
+    @try { return (v == sfrActiveFolderIcon.superview &&
+        [NSStringFromClass([v class]) containsString:@"SBFTouchPassThroughView"]); }
+    @catch (NSException *e) { return NO; }
+}
+static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView *v) {
+    if (!sfrIsActiveFolderWrapper(v) || sfrNow() >= sfrDiagUntil || sfrSetterDiagCount++ >= 80) return;
+    @try {
+        CGRect f=v.frame,b=v.bounds; CATransform3D t=v.layer.transform;
+        char line[420];
+        snprintf(line,sizeof(line),"SFRWRAPSET %s %s ptr=%p frame=(%.2f,%.2f,%.2f,%.2f) bounds=(%.2f,%.2f) center=(%.2f,%.2f) model=%.4f layerM11=%.4f dir=%+d frac=%.4f",
+                 selector,phase,v,f.origin.x,f.origin.y,f.size.width,f.size.height,b.size.width,b.size.height,
+                 v.center.x,v.center.y,v.transform.a,t.m11,sfrDir,sfrLastFraction);
+        sfrLogDirect(line);
+    } @catch (NSException *e) {}
+}
+
+%hook SBFTouchPassThroughView
+- (void)setFrame:(CGRect)f { UIView *v=(UIView *)self; sfrLogWrapperSetter("setFrame","before",v); %orig; sfrLogWrapperSetter("setFrame","after",v); }
+- (void)setBounds:(CGRect)b { UIView *v=(UIView *)self; sfrLogWrapperSetter("setBounds","before",v); %orig; sfrLogWrapperSetter("setBounds","after",v); }
+- (void)setTransform:(CGAffineTransform)t { UIView *v=(UIView *)self; sfrLogWrapperSetter("setTransform","before",v); %orig; sfrLogWrapperSetter("setTransform","after",v); }
+%end
+
 static int sfrIconLogCount = 0;
 static void sfrLogIconIdentity(const char *phase, UIView *v, const char *key,
                                double fromScale, double toScale) {
@@ -624,7 +649,7 @@ static BOOL sfrInstallSnowBoardHooks(void) {
         // animateIn or setAnimatedIconView: was found first.
         if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.16 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            sfrLogOnce(1 << 7, "SFR 2.2.17 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
                 sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
             else
