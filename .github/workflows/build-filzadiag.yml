@@ -80,7 +80,7 @@ jobs:
           strings "$T/FilzaFreezeDiag.dylib" | grep -q "DYLD_INSERT_LIBRARIES"
           grep -q "com.tigisoftware.Filza" "$T/FilzaFreezeDiag.plist"
           grep -q "com.15set.filzadiag" debian/control
-          grep -qi "Version: 0.1.1" debian/control
+          grep -qi "Version: 0.1.2" debian/control
           echo "layout OK"
 
       - name: Upload deb

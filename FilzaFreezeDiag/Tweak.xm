@@ -1,5 +1,5 @@
 /*
- * FilzaFreezeDiag 0.1.1 — 只注入 Filza (com.tigisoftware.Filza) 的只读诊断插件
+ * FilzaFreezeDiag 0.1.2 — 只注入 Filza (com.tigisoftware.Filza) 的只读诊断插件
  *
  * 目的：抓 Filza 从 Minis Pro 切回后“灰屏卡死”时主线程停在哪里。
  * 只读：只写自己的日志（默认 /var/mobile/Library/Caches/filzafreeze.log），
@@ -36,7 +36,7 @@
 extern uint32_t _dyld_image_count(void);
 extern const char *_dyld_get_image_name(uint32_t index);
 
-#define FFDIAG_VERSION "0.1.1"
+#define FFDIAG_VERSION "0.1.2"
 #define FFDIAG_MAX_LOG_BYTES (512 * 1024)
 
 static int gFd = -1;
@@ -222,7 +222,16 @@ static void ffLogBootInfo(void) {
 /* ---------- 打开日志文件 ---------- */
 
 static void ffOpenLog(void) {
+    char sandboxPath[1024];
+    NSString *home = NSHomeDirectory();
+    NSString *cacheDir = [home stringByAppendingPathComponent:@"Library/Caches"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    snprintf(sandboxPath, sizeof(sandboxPath), "%s/filzafreeze.log", [cacheDir fileSystemRepresentation]);
     const char *cands[] = {
+        sandboxPath,
         "/var/mobile/Library/Caches/filzafreeze.log",
         "/var/tmp/filzafreeze.log",
         "/tmp/filzafreeze.log",
