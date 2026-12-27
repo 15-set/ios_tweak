@@ -535,7 +535,7 @@ static void sfrScheduleSnowBoardHooks(int attempt) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING21 START unique=king21-handoff closeMaxDurationMs=1800 trackedSetters=read-only modelMatchedHosts=windows");
+    sfrLogDirect("SFR KING22 START unique=king22-ancestor closeMaxDurationMs=1800 modelMatchedHosts=ancestor-chain-window-scene setters=read-only");
     sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING19 loaded into SpringBoard");
     sfrLogOnce(1 << 6, "SFR KING19 read-only bounded CADisplayLink geometry, animation-key, setter and folder-grid samples");
 }
