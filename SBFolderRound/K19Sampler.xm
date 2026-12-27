@@ -1,6 +1,44 @@
 // king19: short-lived display-link sampler. Values are buffered on main and flushed once off-main.
 static __weak id sfrK19ActiveSampler = nil;
 static NSSet<NSValue *> *sfrK19TrackedViews = nil;
+
+// king21: keep the folder model identity and re-scan live SBIconView hosts.
+static id sfrK21KVC(id obj, NSString *key) {
+    if (!obj) return nil;
+    @try { return [obj valueForKey:key]; } @catch (NSException *e) { return nil; }
+}
+static id sfrK21IconModel(UIView *v) {
+    if (!v) return nil;
+    for (NSString *key in @[@"icon", @"representedIcon", @"folderIcon"]) {
+        id x = sfrK21KVC(v, key);
+        if (x && x != [NSNull null]) return x;
+    }
+    return nil;
+}
+static BOOL sfrK21SameModel(id a, id b) {
+    return a && b && a == b;
+}
+static void sfrK21LogHostSetter(UIView *v, const char *what, CGRect b, CGAffineTransform t);
+static CGRect sfrK21WindowRect(UIView *v) {
+    if (!v || !v.window) return CGRectNull;
+    @try {
+        CALayer *p=(CALayer *)v.layer.presentationLayer;
+        if (p) return [p convertRect:p.bounds toLayer:v.window.layer];
+        return [v convertRect:v.bounds toView:v.window];
+    } @catch (NSException *e) { return CGRectNull; }
+}
+static void sfrK21FindHosts(UIView *root, id model, NSMutableArray<UIView *> *out, int *budget) {
+    if (!root || !budget || *budget <= 0 || out.count >= 8) return;
+    (*budget)--;
+    const char *cn=object_getClassName(root) ?: "";
+    if (strstr(cn,"SBIconView") && !strstr(cn,"SBFolderIconImageView")) {
+        id m=sfrK21IconModel(root);
+        if (model && sfrK21SameModel(m,model)) {
+            if (![out containsObject:root]) [out addObject:root];
+        }
+    }
+    for (UIView *v in root.subviews) sfrK21FindHosts(v,model,out,budget);
+}
 static NSString *sfrK19T(CATransform3D t) { return [NSString stringWithFormat:@"%.5f,%.5f,%.5f,%.5f",t.m11,t.m22,t.m41,t.m42]; }
 static void sfrK19AsyncFlush(NSString *batch) {
     if (!batch.length) return;
@@ -12,6 +50,7 @@ static NSString *sfrK19AnimInfo(CAAnimation *a) {
     if(!a)return @"nil"; if([a isKindOfClass:[CAPropertyAnimation class]]){CAPropertyAnimation *p=(id)a; return [NSString stringWithFormat:@"class=%@ keyPath=%@ additive=%d cumulative=%d duration=%.4f begin=%.5f speed=%.4f offset=%.4f from=%@ to=%@ by=%@",NSStringFromClass(a.class),p.keyPath,p.additive,p.cumulative,a.duration,a.beginTime,a.speed,a.timeOffset,sfrK19AnimValue([p valueForKey:@"fromValue"]),sfrK19AnimValue([p valueForKey:@"toValue"]),sfrK19AnimValue([p valueForKey:@"byValue"])]; }
     return [NSString stringWithFormat:@"class=%@ duration=%.4f begin=%.5f speed=%.4f offset=%.4f",NSStringFromClass(a.class),a.duration,a.beginTime,a.speed,a.timeOffset];
 }
+static void sfrK21LogHostSetter(UIView *v, const char *what, CGRect b, CGAffineTransform t);
 @interface SFRKing19Sampler : NSObject
 @property(nonatomic,strong) CADisplayLink *link;
 @property(nonatomic,strong) NSMutableString *rows;
@@ -29,9 +68,21 @@ static NSString *sfrK19AnimInfo(CAAnimation *a) {
 @property(nonatomic,assign) BOOL watchClose;
 @property(nonatomic,assign) int stable;
 @property(nonatomic,assign) int count;
+@property(nonatomic,weak) UIView *hostView;
+@property(nonatomic,strong) id hostModel;
 - (void)tick:(CADisplayLink *)link;
 - (void)finish:(const char *)why;
+- (void)k21AppendHostSetter:(UIView *)v what:(NSString *)what bounds:(NSValue *)bounds transform:(NSValue *)transform;
 @end
+static void sfrK21LogHostSetter(UIView *v, const char *what, CGRect b, CGAffineTransform t) {
+    SFRKing19Sampler *sampler=(SFRKing19Sampler *)sfrK19ActiveSampler;
+    if (!sampler || ![NSThread isMainThread] || !v) return;
+    id model=sampler.hostModel; id vm=sfrK21IconModel(v);
+    if (!((model && vm && model == vm) || sampler.hostView == v)) return;
+    NSValue *bv=[NSValue value:&b withObjCType:@encode(CGRect)];
+    NSValue *tv=[NSValue value:&t withObjCType:@encode(CGAffineTransform)];
+    [sampler k21AppendHostSetter:v what:[NSString stringWithUTF8String:what ?: "?"] bounds:bv transform:tv];
+}
 static void sfrK19Collect(UIView *root, NSMutableArray<UIView *> *views, int *budget, BOOL inScroll) {
     if (!root || *budget <= 0 || views.count >= 22) return;
     (*budget)--;
@@ -51,6 +102,13 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
     return a;
 }
 @implementation SFRKing19Sampler
+- (void)k21AppendHostSetter:(UIView *)v what:(NSString *)what bounds:(NSValue *)bounds transform:(NSValue *)transform {
+    if (!v || !what.length) return;
+    CGRect b=CGRectZero; CGAffineTransform t=CGAffineTransformIdentity;
+    [bounds getValue:&b]; [transform getValue:&t];
+    [self.rows appendFormat:@"\nSFRK21SET event=%u t=%.6f cls=%@ ptr=%p model=%p setter=%@ requestedBounds=%@ requestedAffine=[%.4f,%.4f,%.4f,%.4f,%.3f,%.3f] afterFrame=%@ afterBounds=%@ afterCenter=%@ afterModelT=%@ parent=%p window=%d",
+      self.event,CACurrentMediaTime(),NSStringFromClass(v.class),(void *)v,(void *)sfrK21IconModel(v),what,NSStringFromCGRect(b),t.a,t.b,t.c,t.d,t.tx,t.ty,NSStringFromCGRect(v.frame),NSStringFromCGRect(v.bounds),NSStringFromCGPoint(v.center),sfrK19T(v.layer.transform),(void *)v.superview,v.window?1:0];
+}
 - (void)tick:(CADisplayLink *)dl {
     if (![NSThread isMainThread]) return;
     CFTimeInterval now=CACurrentMediaTime(), dt=self.last ? (now-self.last)*1000.0 : 0; self.last=now;
@@ -59,6 +117,29 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
     double x=ol?ol.transform.m11:self.outer.layer.transform.m11, y=ol?ol.transform.m22:self.outer.layer.transform.m22;
     [self.rows appendFormat:@"\nSFRK19FRAME event=%u n=%d t=%.6f msSinceExit=%.2f callbackGapMs=%.2f targetPeriodMs=%.2f outer=%p model=%@ p=%@ outerBounds=%@ outerPos=%@ outerKeys=%@ wrapper=%p wModel=%@ wP=%@ wBounds=%@ wPos=%@ wKeys=%@",
       self.event,++self.count,now,(now-self.start)*1000.0,dt,period,(void *)self.outer,sfrK19T(self.outer.layer.transform),ol?sfrK19T(ol.transform):@"nil",NSStringFromCGRect(self.outer.bounds),NSStringFromCGPoint(self.outer.layer.position),self.outer.layer.animationKeys ?: @[],(void *)self.wrapper,sfrK19T(self.wrapper.layer.transform),wl?sfrK19T(wl.transform):@"nil",NSStringFromCGRect(self.wrapper.bounds),NSStringFromCGPoint(self.wrapper.layer.position),self.wrapper.layer.animationKeys ?: @[]];
+
+    // king21: after the old transition host detaches, find any live SBIconView
+    // carrying the same icon model in SpringBoard windows. Read-only and bounded.
+    if (self.hostModel) {
+        id live=sfrK21IconModel(self.hostView);
+        if (!live || live != self.hostModel) self.hostModel=live;
+    }
+    if (self.count <= 40 || (self.count % 6) == 0) @try {
+        NSMutableArray<UIView *> *hosts=[NSMutableArray array];
+        if (self.hostView) [hosts addObject:self.hostView];
+        if (self.hostModel) {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                int budget=500; sfrK21FindHosts(w,self.hostModel,hosts,&budget);
+                if (hosts.count >= 8) break;
+            }
+        }
+        [self.rows appendFormat:@"\nSFRK21HOSTS event=%u n=%d model=%p count=%lu",self.event,self.count,(void *)self.hostModel,(unsigned long)hosts.count];
+        for (UIView *v in hosts) {
+            CALayer *vp=(CALayer *)v.layer.presentationLayer; CGRect wr=sfrK21WindowRect(v);
+            [self.rows appendFormat:@"\nSFRK21HOST event=%u n=%d role=folderModelMatch cls=%s ptr=%p model=%p parent=%p window=%d frame=%@ bounds=%@ center=%@ modelT=%@ pT=%@ pB=%@ pPos=%@ windowRect=%@ hidden=%d alpha=%.3f keys=%@",
+              self.event,self.count,object_getClassName(v) ?: "",(void *)v,(void *)sfrK21IconModel(v),(void *)v.superview,v.window?1:0,NSStringFromCGRect(v.frame),NSStringFromCGRect(v.bounds),NSStringFromCGPoint(v.center),sfrK19T(v.layer.transform),vp?sfrK19T(vp.transform):@"nil",vp?NSStringFromCGRect(vp.bounds):@"nil",vp?NSStringFromCGPoint(vp.position):@"nil",CGRectIsNull(wr)?@"null":NSStringFromCGRect(wr),v.hidden,v.alpha,v.layer.animationKeys ?: @[]];
+        }
+    } @catch (NSException *e) {}
     int grid=0;
     for(UIView *v in self.views){ CALayer *p=(CALayer *)v.layer.presentationLayer; const char *cn=object_getClassName(v) ?: "";
       BOOL isGrid=strstr(cn,"SBIconView") && !strstr(cn,"SBFolderIconImageView") && v!=self.wrapper.superview; if(isGrid && grid++>=9)continue;
@@ -82,7 +163,7 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
 static void sfrK19Start(unsigned int event,id animator,UIView *icon,UIView *wrapper,BOOL watchClose) {
     if(![NSThread isMainThread])return;
     SFRKing19Sampler *old=(SFRKing19Sampler *)sfrK19ActiveSampler; if(old)[old finish:"superseded"];
-    SFRKing19Sampler *s=[SFRKing19Sampler new]; s.event=event;s.watchClose=watchClose;s.animator=animator;s.icon=icon;s.wrapper=wrapper;s.outer=wrapper.superview.superview;s.start=CACurrentMediaTime();s.rows=[NSMutableString stringWithFormat:@"SFRK19BEGIN event=%u animator=%p icon=%p wrapper=%p outer=%p maxFrames=%d maxDurationMs=%d",event,animator,(void *)icon,(void *)wrapper,(void *)s.outer,watchClose?240:90,watchClose?1800:1500];s.views=sfrK19Views(icon,wrapper);
+    SFRKing19Sampler *s=[SFRKing19Sampler new]; s.event=event;s.watchClose=watchClose;s.animator=animator;s.icon=icon;s.wrapper=wrapper;s.outer=wrapper.superview.superview;s.start=CACurrentMediaTime();s.rows=[NSMutableString stringWithFormat:@"SFRK19BEGIN event=%u animator=%p icon=%p wrapper=%p outer=%p maxFrames=%d maxDurationMs=%d",event,animator,(void *)icon,(void *)wrapper,(void *)s.outer,watchClose?240:90,watchClose?1800:1500];s.views=sfrK19Views(icon,wrapper); s.hostView=wrapper.superview; s.hostModel=sfrK21IconModel(s.hostView); [s.rows appendFormat:@"\nSFRK21IDENTITY event=%u host=%p model=%p icon=%@",event,(void *)s.hostView,(void *)s.hostModel,sfrK21KVC(s.hostModel,@"displayName") ?: @"nil"];
     [s.rows appendFormat:@"\nSFRK19ANIM event=%u role=outer ptr=%p keys=%@",event,(void *)s.outer,s.outer.layer.animationKeys ?: @[]];
     for(NSString *key in s.outer.layer.animationKeys){CAAnimation *a=[s.outer.layer animationForKey:key];[s.rows appendFormat:@"\nSFRK19ANIMDETAIL event=%u role=outer key=%@ %@",event,key,sfrK19AnimInfo(a)];}
     [s.rows appendFormat:@"\nSFRK19ANIM event=%u role=wrapper ptr=%p keys=%@",event,(void *)wrapper,wrapper.layer.animationKeys ?: @[]];

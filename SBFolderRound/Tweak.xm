@@ -248,9 +248,14 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 // king19: short-lived display-link sampler. Values are buffered on main and flushed once off-main.
 #include "K19Sampler.xm"
 
-// ====================================================================
-// Hooks —— 全部 %orig 之后再改圆角，不吞掉系统/SnowBoard 原有逻辑。
-// ====================================================================
+// king21: read-only hooks for the model-matched desktop folder host.
+%hook SBIconView
+- (void)setTransform:(CGAffineTransform)t { %orig; sfrK21LogHostSetter((UIView *)self,"setTransform",((UIView *)self).bounds,t); }
+- (void)setBounds:(CGRect)b { %orig; sfrK21LogHostSetter((UIView *)self,"setBounds",b,((UIView *)self).transform); }
+- (void)setFrame:(CGRect)f { %orig; sfrK21LogHostSetter((UIView *)self,"setFrame",f,((UIView *)self).transform); }
+- (void)setCenter:(CGPoint)p { %orig; sfrK21LogHostSetter((UIView *)self,"setCenter",((UIView *)self).bounds,((UIView *)self).transform); }
+%end
+
 
 %hook SBFTouchPassThroughView
 - (void)setBounds:(CGRect)b { %orig; sfrK19Setter((UIView *)self,"setBounds",b,((UIView *)self).transform); }
@@ -530,7 +535,7 @@ static void sfrScheduleSnowBoardHooks(int attempt) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING19 START unique=king20-close-tail closeMaxDurationMs=1800 trackedSetters=read-only");
+    sfrLogDirect("SFR KING21 START unique=king21-handoff closeMaxDurationMs=1800 trackedSetters=read-only modelMatchedHosts=windows");
     sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING19 loaded into SpringBoard");
     sfrLogOnce(1 << 6, "SFR KING19 read-only bounded CADisplayLink geometry, animation-key, setter and folder-grid samples");
 }
