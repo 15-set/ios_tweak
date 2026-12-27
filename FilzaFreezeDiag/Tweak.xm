@@ -1,5 +1,5 @@
 /*
- * FilzaFreezeDiag 0.1.0 — 只注入 Filza (com.tigisoftware.Filza) 的只读诊断插件
+ * FilzaFreezeDiag 0.1.1 — 只注入 Filza (com.tigisoftware.Filza) 的只读诊断插件
  *
  * 目的：抓 Filza 从 Minis Pro 切回后“灰屏卡死”时主线程停在哪里。
  * 只读：只写自己的日志（默认 /var/mobile/Library/Caches/filzafreeze.log），
@@ -30,12 +30,13 @@
 #import <sys/stat.h>
 #import <sys/time.h>
 #import <time.h>
+#import <errno.h>
 
 /* iOS SDK 有时不声明这两个 dyld 查询函数，这里自行声明 */
 extern uint32_t _dyld_image_count(void);
 extern const char *_dyld_get_image_name(uint32_t index);
 
-#define FFDIAG_VERSION "0.1.0"
+#define FFDIAG_VERSION "0.1.1"
 #define FFDIAG_MAX_LOG_BYTES (512 * 1024)
 
 static int gFd = -1;
@@ -227,15 +228,22 @@ static void ffOpenLog(void) {
         "/tmp/filzafreeze.log",
         NULL
     };
+    int lastErr = 0;
     for (int i = 0; cands[i]; i++) {
         int fd = open(cands[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
             gFd = fd;
             snprintf(gLogPath, sizeof(gLogPath), "%s", cands[i]);
+            NSLog(@"[FilzaFreezeDiag] log opened: %s", gLogPath);
             break;
         }
+        lastErr = errno;
+        NSLog(@"[FilzaFreezeDiag] log open failed path=%s errno=%d (%s)", cands[i], lastErr, strerror(lastErr));
     }
-    if (gFd < 0) return;
+    if (gFd < 0) {
+        NSLog(@"[FilzaFreezeDiag] FATAL: all log paths failed, last errno=%d (%s)", lastErr, strerror(lastErr));
+        return;
+    }
 
     /* 简单轮转：过大时改名，开始新文件 */
     struct stat st;
