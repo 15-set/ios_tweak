@@ -1,0 +1,9 @@
+Package: com.15set.filzadiag
+Name: Filza 卡屏诊断
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: 只注入 Filza（com.tigisoftware.Filza）的只读诊断插件。记录前后台/窗口/Scene 通知、present/dismiss 的控制器类名、启动时已注入的插件列表；主线程看门狗在心跳停顿超过 1.5 秒时抓取主线程调用栈并写入 /var/mobile/Library/Caches/filzafreeze.log（不可写则退到 /var/tmp 或 /tmp）。不修改任何界面、动画或窗口状态。用于定位 Filza 从 Minis Pro 分享返回后灰屏卡死的位置。
+Maintainer: 15-set
+Author: 15-set
+Section: Tweaks
+Depends: firmware (>= 15.0), mobilesubstrate
