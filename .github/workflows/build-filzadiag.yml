@@ -60,6 +60,7 @@ jobs:
       - name: Validate package layout
         run: |
           set -euo pipefail
+          set -x
           export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
           LIPO=$(xcrun -f lipo)
           cd "$RUNNER_TEMP/debcheck"
@@ -71,12 +72,12 @@ jobs:
           test -f "$T/FilzaFreezeDiag.plist"
           "$LIPO" -info "$T/FilzaFreezeDiag.dylib" | grep -qw arm64
           "$LIPO" -info "$T/FilzaFreezeDiag.dylib" | grep -qw arm64e
-          strings "$T/FilzaFreezeDiag.dylib" | grep -q "FilzaFreezeDiag 0.1.0 loaded"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "FilzaFreezeDiag %s loaded"
           strings "$T/FilzaFreezeDiag.dylib" | grep -q "filzafreeze.log"
           strings "$T/FilzaFreezeDiag.dylib" | grep -q "MAIN HANG detected"
           strings "$T/FilzaFreezeDiag.dylib" | grep -q "MAIN THREAD BACKTRACE BEGIN"
           strings "$T/FilzaFreezeDiag.dylib" | grep -q "WATCHDOG"
-          strings "$T/FilzaFreezeDiag.dylib" | grep -q "UIWindowDidBecomeVisibleNotification"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "DYLD_INSERT_LIBRARIES"
           grep -q "com.tigisoftware.Filza" "$T/FilzaFreezeDiag.plist"
           grep -q "com.15set.filzadiag" debian/control
           grep -qi "Version: 0.1.0" debian/control
