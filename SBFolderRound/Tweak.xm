@@ -253,8 +253,8 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 // ====================================================================
 
 %hook SBFTouchPassThroughView
-- (void)setBounds:(CGRect)b { %orig; sfrK19Setter((UIView *)self,"setBounds",b,self.transform); }
-- (void)setTransform:(CGAffineTransform)t { %orig; sfrK19Setter((UIView *)self,"setTransform",self.bounds,t); }
+- (void)setBounds:(CGRect)b { %orig; sfrK19Setter((UIView *)self,"setBounds",b,((UIView *)self).transform); }
+- (void)setTransform:(CGAffineTransform)t { %orig; sfrK19Setter((UIView *)self,"setTransform",((UIView *)self).bounds,t); }
 %end
 
 %hook SBFloatyFolderView
@@ -264,7 +264,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     return inst;
 }
 - (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
-- (void)setBounds:(CGRect)bounds { %orig; sfrK19Setter((UIView *)self,"setBounds",bounds,self.transform); sfrApplyTree((UIView *)self); }
+- (void)setBounds:(CGRect)bounds { %orig; sfrK19Setter((UIView *)self,"setBounds",bounds,((UIView *)self).transform); sfrApplyTree((UIView *)self); }
 - (void)setFrame:(CGRect)frame { %orig; sfrApplyTree((UIView *)self); }
 - (void)setCornerRadius:(double)r { %orig; sfrApplyTree((UIView *)self); }
 %end
@@ -289,7 +289,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 %hook SBFloatyFolderBackgroundClipView
 - (void)layoutSubviews { %orig; sfrApplyTree((UIView *)self); }
-- (void)setBounds:(CGRect)bounds { %orig; sfrK19Setter((UIView *)self,"setBounds",bounds,self.transform); sfrApplyTree((UIView *)self); }
+- (void)setBounds:(CGRect)bounds { %orig; sfrK19Setter((UIView *)self,"setBounds",bounds,((UIView *)self).transform); sfrApplyTree((UIView *)self); }
 - (void)setCornerRadius:(double)r { %orig; sfrApplyTree((UIView *)self); }
 %end
 
@@ -301,7 +301,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 - (void)setBounds:(CGRect)bounds {
     %orig;
-    sfrK19Setter((UIView *)self,"setBounds",bounds,self.transform);
+    sfrK19Setter((UIView *)self,"setBounds",bounds,((UIView *)self).transform);
     UIView *me = (UIView *)self;
     if (sfrIsInsideFolder(me)) @try { sfrRoundOneLayer(me.layer, bounds); } @catch (NSException *e) {}
 }
