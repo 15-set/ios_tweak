@@ -1088,6 +1088,24 @@ Description: Zetsu 简体中文包(RootHide)。
 Name: Zetsu 简体中文包(RootHide)
 Author: 妖刀
 
+Package: com.ntonia.scrollshotcc
+Architecture: iphoneos-arm64e
+Version: 1.1.3
+Maintainer: Ntonia
+Installed-Size: 1092
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.ntonia.scrollshotcc_1.1.3_iphoneos-arm64e.deb
+Size: 244384
+MD5sum: c4b8bfa58f31331aaaad7c744b9a40e2
+SHA1: c777297c0cda5df988957ff83d27cea2506f086d
+SHA256: b39304eb14e52f5f32cae260a31d2e3234452d0821f67084dbdf7af245a3fa0e
+SHA512: 425c2dd7c5151ba094cc079b6c21dfb11292f421832ee1a2e11e9c0ee8c36c5fe1c93c924108c1193eda65f1b5d1a60811fd31624b48519d6df0385d48e9e290
+Section: 插件
+Description: 启动方式：URL链接、控制中心模块、实体按键。
+Name: 滚动长截图
+Icon: https://raw.githubusercontent.com/ytj291148207-design/changjietu-CC/main/icons/ScrollshotCC-F.png
+Author: Ntonia
+
 Package: com.opa334.libundirect
 Architecture: iphoneos-arm64e
 Version: 1.1.6
@@ -1195,21 +1213,3 @@ Author: HASHBANG Productions <support@hbang.ws>
 Icon: https://img.chariz.cloud/icon/cephei/icon@3x.png
 Depiction: https://chariz.com/get/cephei
 Support: https://hashbang.productions/support/
-
-Package: com.ntonia.scrollshotcc
-Architecture: iphoneos-arm64e
-Version: 1.1.2
-Maintainer: Ntonia
-Installed-Size: 34180
-Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/滚动长截图_1.1.2_RootHide.deb
-Size: 31638662
-MD5sum: 34306b9ba68fc71b6d97bcf2eab58164
-SHA1: 1b6c24b34c8ccb002505c6577bccb3af25ec9aeb
-SHA256: eda9b30ae65e49485118de1e6ffd43d8d0f0628372dc8acbdaaf4d80194f7f2c
-SHA512: 02a4d0cee15744619f4997fe878aaf7c5e6fc414754701af3a8c891df6079cce0a2aaf85dcbc5fd14e3b291ef509f8fc5e3f048f093f5ecdd193b50913e27a49
-Section: 插件
-Description: 启动方式：URL链接与控制中心模块，支持模块素材更换；内置picesw套壳素材204套
-Name: 滚动长截图
-Icon: https://raw.githubusercontent.com/ytj291148207-design/changjietu-CC/main/icons/ScrollshotCC-F.png
-Author: Ntonia
