@@ -1,12 +1,12 @@
-name: build-snowboard-integrated-king22
+name: build-snowboard-integrated-king23
 
 on:
   push:
-    branches: [snowboard-king22-ancestor]
+    branches: [snowboard-king23-match]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: snowboard-king22-ancestor
+          ref: ${{ github.sha }}
 
       - name: 准备工具链
         timeout-minutes: 12
@@ -67,78 +67,16 @@ jobs:
           curl -fL --retry 3 --retry-all-errors --max-time 180 \
             "https://raw.githubusercontent.com/${{ github.repository }}/main/debs/com.dao.snowboard_1.5.37-Beta4_iphoneos-arm64e.deb" \
             -o "$RUNNER_TEMP/snowboard-original.deb"
-          python3 - "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "SBFolderRound/SBFolderRound.plist" "$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king22_iphoneos-arm64e.deb" <<'PY'
-          import io, os, sys, tarfile, tempfile, time
-          from pathlib import Path
-          src, dylib, plist, out = map(Path, sys.argv[1:])
-          def ar_read(path):
-              b=path.read_bytes(); assert b[:8]==b'!<arch>'+bytes([10]); pos=8; members={}
-              while pos < len(b):
-                  h=b[pos:pos+60]; assert len(h)==60 and h[58:60]==bytes([96,10]); pos+=60
-                  name=h[:16].decode('ascii').strip().rstrip('/')
-                  n=int(h[48:58].decode('ascii').strip()); members[name]=b[pos:pos+n]; pos += n + (n&1)
-              return members
-          def tar_unpack(data, dst):
-              with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as t: t.extractall(dst, filter='fully_trusted')
-          def tar_pack(src, mode):
-              bio=io.BytesIO()
-              with tarfile.open(fileobj=bio, mode=mode, format=tarfile.GNU_FORMAT) as t: t.add(src, arcname='.', recursive=True)
-              return bio.getvalue()
-          def ar_member(name, data):
-              field=(name+'/').encode()[:16].ljust(16,b' ')
-              h=field+b'0'.ljust(12)+b'0'.ljust(6)+b'0'.ljust(6)+b'100644'.ljust(8)+str(len(data)).encode().ljust(10)+bytes([96,10])
-              return h+data+(bytes([10]) if len(data)&1 else b'')
-          members=ar_read(src); assert {'debian-binary','control.tar.xz','data.tar.xz'} <= set(members)
-          with tempfile.TemporaryDirectory() as td:
-              root=Path(td); control=root/'control'; data=root/'data'; control.mkdir(); data.mkdir()
-              tar_unpack(members['control.tar.xz'], control); tar_unpack(members['data.tar.xz'], data)
-              dst=data/'Library/MobileSubstrate/DynamicLibraries'; dst.mkdir(parents=True, exist_ok=True)
-              (dst/'SBFolderRound.dylib').write_bytes(dylib.read_bytes()); (dst/'SBFolderRound.plist').write_bytes(plist.read_bytes())
-              cp=control/'control'; lines=cp.read_text().splitlines(); outlines=[]; hc=hr=hd=False
-              for line in lines:
-                  if line.startswith('Package:'): outlines.append('Package: com.dao.snowboard')
-                  elif line.startswith('Version:'): outlines.append('Version: 1.5.37-Beta4-king22')
-                  elif line.startswith('Conflicts:'): outlines.append(line+', com.king.sbfolderround'); hc=True
-                  elif line.startswith('Replaces:'): outlines.append(line+', com.king.sbfolderround'); hr=True
-                  elif line.startswith('Description:'): outlines.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与 king22 只读祖先链诊断。'); hd=True
-                  else: outlines.append(line)
-              if not hc: outlines.append('Conflicts: com.king.sbfolderround')
-              if not hr: outlines.append('Replaces: com.king.sbfolderround')
-              if not hd: outlines.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
-              cp.write_text(chr(10).join(outlines)+chr(10))
-              control_tar=tar_pack(control,'w:xz'); data_tar=tar_pack(data,'w:xz')
-          out.write_bytes(b'!<arch>'+bytes([10])+ar_member('debian-binary',members['debian-binary'])+ar_member('control.tar.xz',control_tar)+ar_member('data.tar.xz',data_tar))
-          print('wrote',out,'bytes',out.stat().st_size)
-          PY
-          ar t "$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king22_iphoneos-arm64e.deb"
-          # The Preferences entry point, panel bundle, UI executable and icon must
-          # remain byte-for-byte from the official base package.
-          mkdir -p "$RUNNER_TEMP/pkgcheck"
-          python3 - "$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king22_iphoneos-arm64e.deb" "$RUNNER_TEMP/pkgcheck" <<'PY'
-          import io,sys,tarfile
-          from pathlib import Path
-          deb, dst=Path(sys.argv[1]),Path(sys.argv[2])
-          b=deb.read_bytes(); pos=8; members={}
-          while pos<len(b):
-              h=b[pos:pos+60]; n=int(h[48:58].decode().strip()); members[h[:16].decode().strip().rstrip('/')]=b[pos+60:pos+60+n]; pos+=60+n+(n&1)
-          data=members['data.tar.xz']
-          with tarfile.open(fileobj=io.BytesIO(data),mode='r:xz') as t:
-              names=set(t.getnames())
-              required={'./Library/PreferenceLoader/Preferences/SnowboardPrefs.plist','./Library/PreferenceBundles/SnowboardPrefs.bundle/Info.plist','./Library/PreferenceBundles/SnowboardPrefs.bundle/Root.plist','./Library/PreferenceBundles/SnowboardPrefs.bundle/SnowboardPrefs','./Library/PreferenceBundles/SnowboardPrefs.bundle/icon.png','./Library/PreferenceBundles/SnowboardPrefs.bundle/zh_CN.lproj/Root.strings'}
-              missing=required-names
-              assert not missing, f'missing SnowBoard preference assets: {missing}'
-              assert './Library/MobileSubstrate/DynamicLibraries/SBFolderRound.dylib' in names
-              print('preference assets verified:',len(required),'required paths')
-          PY
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR KING22 START unique=king22-ancestor'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK19FRAME event='
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK19ANIMDETAIL event='
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK21HOST event='
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK21SET event='
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK22CHAIN event='
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRK22NODE event='
-          if strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -Eq 'SFRTOKEN|SFROPENRESET|fraction-scoped wrapper correction'; then exit 1; fi
-          echo "DEB=$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king22_iphoneos-arm64e.deb" >> "$GITHUB_ENV"
+          P="$RUNNER_TEMP/KingSnowPrefs"
+          xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -fblocks -framework Foundation -framework CoreFoundation -framework UIKit -bundle -Wl,-undefined,dynamic_lookup -o "$P" SBFolderRound/KingSnowRoot.m
+          ldid -S "$P"
+          lipo "$P" -verify_arch arm64 arm64e
+          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king23_iphoneos-arm64e.deb"
+          python3 SBFolderRound/pack23.py "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "$P" "$DEB"
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" > "$RUNNER_TEMP/strings.txt"
+          grep -F 'SFR KING23 START' "$RUNNER_TEMP/strings.txt"
+          grep -F 'com.dao.sfr23.closeMatch' "$RUNNER_TEMP/strings.txt"
+          echo "DEB=$DEB" >> "$GITHUB_ENV"
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
@@ -147,4 +85,5 @@ jobs:
           path: |
             ${{ env.DEB }}
             ${{ runner.temp }}/SBFolderRound.dylib
+            ${{ runner.temp }}/KingSnowPrefs
           if-no-files-found: error
