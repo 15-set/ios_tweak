@@ -82,7 +82,7 @@ jobs:
               with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as t: t.extractall(dst, filter='fully_trusted')
           def tar_pack(src, mode):
               bio=io.BytesIO()
-              with tarfile.open(fileobj=bio, mode=mode, format=tarfile.PAX_FORMAT) as t: t.add(src, arcname='.', recursive=True)
+              with tarfile.open(fileobj=bio, mode=mode, format=tarfile.GNU_FORMAT) as t: t.add(src, arcname='.', recursive=True)
               return bio.getvalue()
           def ar_member(name, data):
               field=(name+'/').encode()[:16].ljust(16,b' ')
