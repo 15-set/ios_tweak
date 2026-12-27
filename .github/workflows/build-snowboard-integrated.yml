@@ -72,9 +72,9 @@ jobs:
           from pathlib import Path
           src, dylib, plist, out = map(Path, sys.argv[1:])
           def ar_read(path):
-              b=path.read_bytes(); assert b[:8]==b'!<arch>\\n'; pos=8; members={}
+              b=path.read_bytes(); assert b[:8]==b'!<arch>'+bytes([10]); pos=8; members={}
               while pos < len(b):
-                  h=b[pos:pos+60]; assert len(h)==60 and h[58:60]==b'`\\n'; pos+=60
+                  h=b[pos:pos+60]; assert len(h)==60 and h[58:60]==bytes([96,10]); pos+=60
                   name=h[:16].decode('ascii').strip().rstrip('/')
                   n=int(h[48:58].decode('ascii').strip()); members[name]=b[pos:pos+n]; pos += n + (n&1)
               return members
@@ -86,8 +86,8 @@ jobs:
               return bio.getvalue()
           def ar_member(name, data):
               field=(name+'/').encode()[:16].ljust(16,b' ')
-              h=field+b'0'.ljust(12)+b'0'.ljust(6)+b'0'.ljust(6)+b'100644'.ljust(8)+str(len(data)).encode().ljust(10)+b'`\\n'
-              return h+data+(b'\\n' if len(data)&1 else b'')
+              h=field+b'0'.ljust(12)+b'0'.ljust(6)+b'0'.ljust(6)+b'100644'.ljust(8)+str(len(data)).encode().ljust(10)+bytes([96,10])
+              return h+data+(bytes([10]) if len(data)&1 else b'')
           members=ar_read(src); assert {'debian-binary','control.tar.xz','data.tar.xz'} <= set(members)
           with tempfile.TemporaryDirectory() as td:
               root=Path(td); control=root/'control'; data=root/'data'; control.mkdir(); data.mkdir()
@@ -107,7 +107,7 @@ jobs:
               if not hd: outlines.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
               cp.write_text('\\n'.join(outlines)+'\\n')
               control_tar=tar_pack(control,'w:xz'); data_tar=tar_pack(data,'w:xz')
-          out.write_bytes(b'!<arch>\\n'+ar_member('debian-binary',members['debian-binary'])+ar_member('control.tar.xz',control_tar)+ar_member('data.tar.xz',data_tar))
+          out.write_bytes(b'!<arch>'+bytes([10])+ar_member('debian-binary',members['debian-binary'])+ar_member('control.tar.xz',control_tar)+ar_member('data.tar.xz',data_tar))
           print('wrote',out,'bytes',out.stat().st_size)
           PY
           ar t "$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king18_iphoneos-arm64e.deb"
