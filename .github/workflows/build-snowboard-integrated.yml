@@ -79,7 +79,7 @@ jobs:
                   n=int(h[48:58].decode('ascii').strip()); members[name]=b[pos:pos+n]; pos += n + (n&1)
               return members
           def tar_unpack(data, dst):
-              with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as t: t.extractall(dst)
+              with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as t: t.extractall(dst, filter='fully_trusted')
           def tar_pack(src, mode):
               bio=io.BytesIO()
               with tarfile.open(fileobj=bio, mode=mode, format=tarfile.PAX_FORMAT) as t: t.add(src, arcname='.', recursive=True)
