@@ -38,6 +38,7 @@ static char gLogPath[512] = "";
 static volatile sig_atomic_t gDumping = 0;
 static pthread_t gMainPthread = NULL;
 static volatile uint64_t gLastBeatMs = 0;
+static volatile int gWatchdogStarted = 0;
 
 static uint64_t ffNowMs(void) {
     struct timespec ts;
