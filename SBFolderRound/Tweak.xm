@@ -1,44 +1,6 @@
-// SBFolderRound 2.2.10 —— 恢复系统原生文件夹缩放动画 + 保留背景圆角连续跟随
-//
-// 【为什么从 2.2.7 回退到零 transform 干预（本次核心决策）】
-//   2.2.0~2.2.7 八版一直在 hook transform（CA addAnimation + SBIconView setTransform），
-//   试图消除"调大图标后开关文件夹图标缩放一下"。逐版实证结论：
-//     · iOS 原生文件夹展开动画，会给图标跑一对【互逆补偿动画】：
-//         transform   : from 1.040 -> to 1.000   （外层）
-//         transform-2 : from 0.962 -> to 1.000   （内层）
-//        1.040 × 0.962 ≈ 1.000 —— 两者相乘恒为 1，设计目的就是让图标视觉大小在
-//        文件夹从主屏放大到全屏的整个过程中【保持恒定】。这是正确且必要的原生动画。
-//     · 2.2.4 按"每层各自 model 稳态"锁（A=1.0 锁 1.0、B=1.04 锁 1.04），等于把
-//       1.04 放大态固化 → 失败。
-//     · 2.2.7 把所有 transform 动画 + model 一律钉死 1.000，把互逆对拆散 →
-//       文件夹展开变成"直接跳到全屏"的生硬直跳（真机视频实证，用户明确否决）。
-//   正解（本版）：不再写任何 transform 值，把缩放动画 100% 交还系统原生补偿对；
-//   本 tweak 只做它本分的事——文件夹背景圆角连续跟随。并用只读诊断日志实证
-//   原生补偿动画完整在跑、图标未被干预（SFRXFRM3/SFRANIM3/SFRTREE3）。
-//
-// 【2.2.9 已修：圆角方形↔圆形切换回归】
-//   2.2.8 退回 pre200(1.2.2) 老基线做零 transform 改造时，把早已废弃的
-//   SFR_GEOM_KEY 幂等缓存一起带了回来：只比 w/h/r，差值<0.5 就 return。
-//   文件夹动画期间系统会反复覆盖背景圆角/mask，缓存命中后我方跳过重画 →
-//   系统方形状态残留 → 背景方↔圆跳变（真机日志 SBFolderRound-9 实证）。
-//   2.2.9 删掉该缓存，恢复 2.2.7 的每帧强制写 cornerRadius + mask.path。
-//
-// 【2.2.10 本版：纯方向诊断，功能零改动】
-//   圆角修复、零 transform 写入全部沿用 2.2.9。仅补诊断：
-//   · SFRDIR  —— fraction 升降判定方向（+1 展开 / -1 关闭）
-//   · SFRANIM3 带 dir + keyPath + 修正后的 from/to（NSValue 也能解析）
-//   · SFRXFRM3 / SFRTREE3 带 dir
-//   目的：确认"关闭文件夹放大一下"那笔 a=1.040 到底发生在展开还是关闭。
-//
-// 只做一件事：文件夹打开/关闭动画过程中，背景圆角连续跟随 SnowBoard 的圆角设置，
-// 圆↔方无跳变、无回弹、无卡顿。绝不改 App 图标 / 九宫格 / 角标 / widget / 图标大小 / transform。
-//
-// 圆角真相源：com.spark.snowboardprefs（CustomCornerRadiusEnabled + CustomCornerRadius）。
-// CFPreferencesCopyAppValue + 真实 plist 文件回退（清缓存后仍可用）。设置变更时只监听通知。
-//
-// 铁律：纯 Objective-C 方法级 hook（MSHookMessageEx），不改 __TEXT/PAC/chained fixups/签名；
-// 零外部 tweak 依赖，不写别家 plist、不发别家通知；纯事件驱动无 timer 无轮询；
-// 不自动 respring；无显式锁、weak + 有界；RootHide arm64e 自包含。
+// SBFolderRound king17 — native transform handoff preserved; bounded, read-only interruption geometry.
+// King17 removes king16 token retention and active transform resets. Existing corner-radius and user-size logic stays intact.
+
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -95,51 +57,6 @@ static volatile BOOL sfrForceReload = NO;
 
 static double sfrNow(void) {
     return (double)CFAbsoluteTimeGetCurrent();
-}
-
-// 诊断窗口：开合动画期间限频采样，窗口外零开销
-static double sfrDiagUntil = 0.0;
-static double sfrDiagLastTree = 0.0;
-static int    sfrDiagAnimTick = 0;
-static int    sfrDiagXfrmTick = 0;
-static void sfrMarkDiag(void) {
-    double until = sfrNow() + 1.5;
-    if (until > sfrDiagUntil) sfrDiagUntil = until;
-}
-
-// ---- 2.2.11 动画事务方向（事务边界限定）----
-// 不使用全局 fraction 端点推断 setter 方向：每次 animator 调用在同步 %orig
-// 期间标记其调用方向，避免端点残留把稍后的“下一轮展开”误当关闭。
-static int sfrFractionTxnDirection = 0;
-static int sfrFractionTxnDepth = 0;
-static double sfrFractionTxnPrevious = -1.0;
-static __weak UIView *sfrCloseHandoffWrapper = nil;
-static __weak UIView *sfrLastHeldCloseWrapper = nil;
-static double sfrCloseHandoffUntil = 0.0;
-static int sfrCloseHandoffBudget = 0;
-
-// ---- 2.2.10 方向诊断（只读）----
-// 方向：+1 展开(fraction 上升) / -1 关闭(fraction 下降) / 0 未知。
-// 在 _performAnimationToFraction 里根据连续 fraction 的升降判定，
-// 然后在 setTransform / addAnimation 日志里带上 dir 标记，用来确认
-// "放大那一笔 a=1.040" 到底发生在展开还是关闭。
-static int    sfrDir = 0;
-static double sfrLastFraction = -1.0;
-static double sfrDirLastLog = 0.0;
-
-// 把 CA 动画的 from/to 值解析成 scale：NSNumber 直接取；NSValue(CATransform3D/CGAffineTransform) 取 m11/a。
-// 之前只读 NSNumber，导致 NSValue 一律落到 -999，看不到 1.040/0.962 真实值。
-static double sfrAnimScale(id v) {
-    if (!v) return -999.0;
-    if ([v isKindOfClass:[NSNumber class]]) return [v doubleValue];
-    if ([v isKindOfClass:[NSValue class]]) {
-        const char *ct = [(NSValue *)v objCType];
-        if (ct && strcmp(ct, @encode(CATransform3D)) == 0)
-            return [(NSValue *)v CATransform3DValue].m11;
-        if (ct && strcmp(ct, @encode(CGAffineTransform)) == 0)
-            return [(NSValue *)v CGAffineTransformValue].a;
-    }
-    return -999.0;
 }
 
 // 从 SnowBoard plist 文件读（真相源，清 cfprefsd 缓存后仍可用）；找不到再回退 CFPreferences。
@@ -294,25 +211,7 @@ static void sfrApplyTree(UIView *root) {
                 if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
             }
         }
-        // 只读诊断：开窗期间每 0.25s 记录一次 Icon 的 model vs presentation scale。
-        // 若原生互逆补偿在跑，pres 会在 0.962~1.040 之间平滑取值，model 恒为稳态。
-        double nd = sfrNow();
-        if (nd < sfrDiagUntil && (nd - sfrDiagLastTree) > 0.25) {
-            sfrDiagLastTree = nd;
-            int shown = 0;
-            for (UIView *v in queue) {
-                if (![v isKindOfClass:[UIView class]]) continue;
-                const char *cn = object_getClassName(v) ?: "";
-                if (!strstr(cn, "SBIconView")) continue;
-                double ma = v.transform.a;
-                CALayer *pl = v.layer.presentationLayer;
-                double pa = pl ? pl.transform.m11 : -999.0;
-                char db[220];
-                snprintf(db, sizeof(db), "SFRTREE3 cls=%s model=%.3f pres=%.3f dir=%+d", cn, ma, pa, sfrDir);
-                sfrLogDirect(db);
-                if (++shown >= 4) break;
-            }
-        }
+
     } @catch (NSException *e) {}
 }
 
@@ -337,8 +236,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 // ====================================================================
 // Hooks —— 全部 %orig 之后再改圆角，不吞掉系统/SnowBoard 原有逻辑。
-// 本版【不再 hook CALayer addAnimation、不再 hook SBIconView setTransform】，
-// 缩放动画完全交还系统原生互逆补偿对（transform 1.040→1.000 / transform-2 0.962→1.000）。
 // ====================================================================
 
 %hook SBFloatyFolderView
@@ -355,7 +252,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 %hook SBFolderIconImageView
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
-    sfrMarkDiag();
     %orig;
     sfrLogOnce(1 << 0, "SFR 2.2.10 active: setFloatyFolderCrossfadeFraction hook hit");
     sfrActiveFolderIcon = (UIView *)self;
@@ -365,7 +261,6 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     if (fv) sfrApplyTree(fv);
 }
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)view allowFolderInteraction:(BOOL)allow {
-    sfrMarkDiag();
     %orig;
     sfrActiveFolderIcon = (UIView *)self;
     if (view) { sfrActiveFolderView = (UIView *)view; sfrApplyTree((UIView *)view); }
@@ -392,243 +287,76 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 %end
 
-static int sfrFolderChainLogs = 0;
-static void sfrLogFolderChain(const char *phase, double fraction);
 
 // 缩放动画驱动点（只读诊断）：记录原生补偿动画的 from/to，绝不修改。
+// king17: bounded read-only snapshots, target fraction is NOT measured progress.
+// All view reads and event numbering are main-thread only. No display link/timer.
+static unsigned int sfrKing17Events = 0;
+static NSString *sfrKing17Transform(CATransform3D t) {
+    return [NSString stringWithFormat:@"[%.9g,%.9g,%.9g,%.9g;%.9g,%.9g,%.9g,%.9g;%.9g,%.9g,%.9g,%.9g;%.9g,%.9g,%.9g,%.9g]",
+        t.m11,t.m12,t.m13,t.m14,t.m21,t.m22,t.m23,t.m24,
+        t.m31,t.m32,t.m33,t.m34,t.m41,t.m42,t.m43,t.m44];
+}
+static void sfrKing17AppendView(NSMutableString *out, NSString *role, UIView *v) {
+    if (!v) { [out appendFormat:@"\n %@ nil", role]; return; }
+    CGAffineTransform a = v.transform;
+    CALayer *l = v.layer;
+    CALayer *p = (CALayer *)l.presentationLayer;
+    [out appendFormat:@"\n %@ %@<%p> parent=%@<%p> layer=%p frame=%@ bounds=%@ center=%@ affine=[%.9g,%.9g,%.9g,%.9g,%.9g,%.9g] modelT=%@ modelBounds=%@ modelPosition=%@ animationKeys=%@ presentation=%p",
+        role, NSStringFromClass(v.class), (void *)v,
+        v.superview ? NSStringFromClass(v.superview.class) : @"nil", (void *)v.superview,
+        (void *)l, NSStringFromCGRect(v.frame), NSStringFromCGRect(v.bounds), NSStringFromCGPoint(v.center),
+        a.a,a.b,a.c,a.d,a.tx,a.ty,sfrKing17Transform(l.transform),
+        NSStringFromCGRect(l.bounds),NSStringFromCGPoint(l.position),l.animationKeys ?: @[],(void *)p];
+    if (p) [out appendFormat:@" presentationT=%@ presentationBounds=%@ presentationPosition=%@ presentationKeys=%@",
+        sfrKing17Transform(p.transform),NSStringFromCGRect(p.bounds),NSStringFromCGPoint(p.position),p.animationKeys ?: @[]];
+}
+static void sfrKing17Snapshot(unsigned int event, const char *phase, uintptr_t animatorID,
+                              double target, BOOL already, double delay,
+                              UIView *entryIcon, UIView *entryWrapper) {
+    if (![NSThread isMainThread]) return;
+    @try {
+        NSMutableString *out = [NSMutableString stringWithFormat:
+            @"SFRKING17 event=%u phase=%s time=%.9f animator=0x%llx targetFraction=%.9g alreadyAnimating=%d delay=%.9g activeIcon=%p entryIcon=%p entryWrapper=%p READ_ONLY targetIsNotProgress=1",
+            event,phase,CACurrentMediaTime(),(unsigned long long)animatorID,target,already?1:0,delay,
+            (void *)sfrActiveFolderIcon,(void *)entryIcon,(void *)entryWrapper];
+        sfrKing17AppendView(out,@"entryIcon",entryIcon);
+        sfrKing17AppendView(out,@"entryWrapper",entryWrapper);
+        UIView *v = entryWrapper.superview;
+        for (int i=0; v && i<6; i++,v=v.superview)
+            sfrKing17AppendView(out,[NSString stringWithFormat:@"parent[%d]",i],v);
+        if (sfrActiveFolderIcon != entryIcon) {
+            sfrKing17AppendView(out,@"currentActiveIcon",sfrActiveFolderIcon);
+            sfrKing17AppendView(out,@"currentActiveWrapper",sfrActiveFolderIcon.superview);
+        }
+        sfrLogDirect(out.UTF8String); // One bounded write batch per phase, not per frame.
+    } @catch (NSException *e) {}
+}
+
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
-    sfrMarkDiag();
-    // 将方向只绑定到正在执行的原生 fraction setter；嵌套调用恢复外层状态。
-    int priorTxnDirection = sfrFractionTxnDirection;
-    double priorTxnPrevious = sfrFractionTxnPrevious;
-    double thisTxnPrevious = sfrLastFraction;
-    int thisTxnDirection = 0;
-    if (thisTxnPrevious < 0.0 && sfrFractionTxnDepth > 0)
-        thisTxnPrevious = sfrFractionTxnPrevious;
-    if (thisTxnPrevious >= 0.0) {
-        double delta = fraction - thisTxnPrevious;
-        if (delta > 0.0005) thisTxnDirection = 1;
-        else if (delta < -0.0005) thisTxnDirection = -1;
-    }
-    if (thisTxnDirection > 0 && fraction >= 0.999) {
-        UIView *openWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
-        sfrCloseHandoffWrapper = nil;
-        sfrCloseHandoffUntil = 0.0;
-        sfrCloseHandoffBudget = 0;
-        if (openWrapper && [NSStringFromClass([openWrapper class]) containsString:@"SBFTouchPassThroughView"] &&
-            fabs(openWrapper.transform.a-1.1)<0.025 &&
-            fabs(openWrapper.bounds.size.width-50.0)<1.0 && fabs(openWrapper.bounds.size.height-50.0)<1.0) {
-            openWrapper.transform = CGAffineTransformIdentity;
-            sfrLogDirect("SFROPENRESET normalized retained close scale before open endpoint");
-        }
-        sfrLogDirect("SFRTOKEN cleared at open fraction entry");
-    } else if (thisTxnDirection < 0 && fraction <= 0.001) {
-        // Bind before %orig: SnowBoard may invoke delayed layout setters
-        // synchronously while processing this close endpoint.
-        sfrCloseHandoffWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
-        sfrCloseHandoffUntil = sfrNow() + 2.0;
-        sfrCloseHandoffBudget = sfrCloseHandoffWrapper ? 1 : 0;
-        sfrLogDirect("SFRTOKEN armed at close fraction entry");
-    }
-    sfrFractionTxnDirection = thisTxnDirection;
-    sfrFractionTxnPrevious = thisTxnPrevious;
-    sfrFractionTxnDepth++;
+    UIView *entryIcon = sfrActiveFolderIcon;
+    __weak UIView *weakIcon = entryIcon;
+    __weak UIView *weakWrapper = entryIcon.superview;
+    unsigned int event = 0;
+    BOOL record = NO;
+    if ([NSThread isMainThread] && sfrKing17Events < 48) { event = ++sfrKing17Events; record = YES; }
+    if (record) sfrKing17Snapshot(event, "entry", (uintptr_t)self, fraction, alreadyAnimating, delay, entryIcon, weakWrapper);
     @try { %orig; }
     @finally {
-        sfrFractionTxnDepth--;
-        sfrFractionTxnDirection = priorTxnDirection;
-        sfrFractionTxnPrevious = priorTxnPrevious;
+        if (record) {
+            sfrKing17Snapshot(event, "exit", (uintptr_t)self, fraction, alreadyAnimating, delay, weakIcon, weakWrapper);
+            __weak id weakAnimator = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.0167 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    id animator = weakAnimator; UIView *icon = weakIcon; UIView *wrapper = weakWrapper;
+                    if (animator) sfrKing17Snapshot(event, "next-main-queue-frame", (uintptr_t)animator, fraction, alreadyAnimating, delay, icon, wrapper);
+                });
+            });
+        }
     }
-    sfrLogOnce(1 << 2, "SFR 2.2.11 active: fraction-scoped wrapper correction");
-    sfrLastFraction = fraction;
-    if ((fraction <= 0.001 || fraction >= 0.999) && sfrFolderChainLogs++ < 48)
-        sfrLogFolderChain("zoom-entry", fraction);
-    double nd = sfrNow();
-    if (nd < sfrDiagUntil && (nd - sfrDirLastLog) > 0.02) {
-        sfrDirLastLog = nd;
-        char buf[160];
-        snprintf(buf, sizeof(buf), "SFRDIR frac=%.4f dir=%+d (READ-ONLY)", fraction, sfrDir);
-        sfrLogDirect(buf);
-    }
+    sfrLogOnce(1 << 2, "SFR KING17 diagnostic hook active");
     if (sfrActiveFolderView) sfrApplyTree((UIView *)sfrActiveFolderView);
-}
-%end
-
-// 只读对象身份采样：把 transform 动画关联到具体 SBIconView 及父视图链。
-static void sfrLogFolderIcon(const char *phase) {
-    UIView *v = sfrActiveFolderIcon;
-    if (!v) return;
-    @try {
-        CGRect f=v.frame, b=v.bounds;
-        CATransform3D t=v.layer.transform;
-        UIView *parent = v.superview;
-        char line[600];
-        snprintf(line,sizeof(line),"SFRFOLDER %s ptr=%p cls=%s frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f layerM11=%.3f hidden=%d alpha=%.2f parent=%s@%p parentFrame=(%.1f,%.1f,%.1f,%.1f) parentBounds=(%.1f,%.1f) parentCenter=(%.1f,%.1f) parentModel=%.3f parentLayerM11=%.3f",
-                 phase,v,object_getClassName(v),f.origin.x,f.origin.y,f.size.width,f.size.height,
-                 b.size.width,b.size.height,v.center.x,v.center.y,v.transform.a,t.m11,v.hidden?1:0,v.alpha,
-                 parent?object_getClassName(parent):"nil",parent,
-                 parent?parent.frame.origin.x:0,parent?parent.frame.origin.y:0,parent?parent.frame.size.width:0,parent?parent.frame.size.height:0,
-                 parent?parent.bounds.size.width:0,parent?parent.bounds.size.height:0,parent?parent.center.x:0,parent?parent.center.y:0,
-                 parent?parent.transform.a:0,parent?parent.layer.transform.m11:0);
-        sfrLogDirect(line);
-    } @catch (NSException *e) {}
-}
-
-static void sfrLogFolderChain(const char *phase, double fraction) {
-    UIView *v = sfrActiveFolderIcon;
-    if (!v) return;
-    @try {
-        char line[1100];
-        int used = snprintf(line, sizeof(line), "SFRFOLDERCHAIN %s frac=%.4f active=%p", phase, fraction, v);
-        UIView *cur = v;
-        for (int i = 0; cur && i < 5 && used > 0 && used < (int)sizeof(line)-1; i++, cur = cur.superview) {
-            CGRect f = cur.frame, b = cur.bounds;
-            used += snprintf(line + used, sizeof(line) - (size_t)used,
-                " [%d]%s@%p f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) c=(%.1f,%.1f) m=%.3f lm=%.3f h=%d a=%.2f",
-                i, object_getClassName(cur), cur, f.origin.x, f.origin.y, f.size.width, f.size.height,
-                b.size.width, b.size.height, cur.center.x, cur.center.y, cur.transform.a,
-                cur.layer.transform.m11, cur.hidden ? 1 : 0, cur.alpha);
-        }
-        sfrLogDirect(line);
-    } @catch (NSException *e) {}
-}
-
-static int sfrSetterDiagCount = 0;
-static BOOL sfrIsActiveFolderWrapper(UIView *v) {
-    if (!v || !sfrActiveFolderIcon) return NO;
-    @try { return (v == sfrActiveFolderIcon.superview &&
-        [NSStringFromClass([v class]) containsString:@"SBFTouchPassThroughView"]); }
-    @catch (NSException *e) { return NO; }
-}
-static int sfrSetterStackCount = 0;
-static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView *v) {
-    if (!sfrIsActiveFolderWrapper(v) || sfrNow() >= sfrDiagUntil || sfrSetterDiagCount++ >= 80) return;
-    @try {
-        CGRect f=v.frame,b=v.bounds; CATransform3D t=v.layer.transform;
-        char line[460];
-        snprintf(line,sizeof(line),"SFRWRAPSET %s %s ptr=%p time=%.6f frame=(%.2f,%.2f,%.2f,%.2f) bounds=(%.2f,%.2f) center=(%.2f,%.2f) model=%.4f layerM11=%.4f dir=%+d frac=%.4f",
-                 selector,phase,v,sfrNow(),f.origin.x,f.origin.y,f.size.width,f.size.height,b.size.width,b.size.height,
-                 v.center.x,v.center.y,v.transform.a,t.m11,sfrDir,sfrLastFraction);
-        sfrLogDirect(line);
-        if (strcmp(selector,"setTransform")==0 && strcmp(phase,"before")==0 &&
-            fabs(v.transform.a-1.1)<0.025 && sfrDir==-1 && sfrSetterStackCount++<24) {
-            NSArray *frames=[NSThread callStackSymbols];
-            for (NSUInteger i=0;i<[frames count] && i<10;i++) {
-                const char *sym=[[frames objectAtIndex:i] UTF8String];
-                if (!sym) continue;
-                char stackLine[520];
-                snprintf(stackLine,sizeof(stackLine),"SFRWRAPSTACK ptr=%p idx=%lu %s",v,(unsigned long)i,sym);
-                sfrLogDirect(stackLine);
-            }
-        }
-    } @catch (NSException *e) {}
-}
-
-static BOOL sfrIsCloseHandoffCandidate(UIView *v) {
-    if (!v || !sfrCloseHandoffBudget || sfrNow() > sfrCloseHandoffUntil) return NO;
-    @try {
-        if (![NSStringFromClass([v class]) containsString:@"SBFTouchPassThroughView"]) return NO;
-        CGRect b = v.bounds;
-        return fabs(v.transform.a - 1.1) < 0.025 &&
-               fabs(b.size.width - 50.0) < 1.0 &&
-               fabs(b.size.height - 50.0) < 1.0;
-    } @catch (NSException *e) { return NO; }
-}
-
-%hook SBFTouchPassThroughView
-- (void)setFrame:(CGRect)f { UIView *v=(UIView *)self; sfrLogWrapperSetter("setFrame","before",v); %orig; sfrLogWrapperSetter("setFrame","after",v); }
-- (void)setBounds:(CGRect)b { UIView *v=(UIView *)self; sfrLogWrapperSetter("setBounds","before",v); %orig; sfrLogWrapperSetter("setBounds","after",v); }
-- (void)setTransform:(CGAffineTransform)t {
-    UIView *v=(UIView *)self;
-    sfrLogWrapperSetter("setTransform","before",v);
-    // Wrapper objects can be rebuilt between the close fraction endpoint and
-    // SnowBoard's identity setter. Match the live close candidate by class,
-    // 1.1 scale, and pre-handoff 50x50 bounds instead of pointer identity.
-    BOOL preserveScaleForClose = sfrIsCloseHandoffCandidate(v) &&
-        fabs(t.a-1.0)<0.001 && fabs(t.d-1.0)<0.001 &&
-        fabs(t.b)<0.001 && fabs(t.c)<0.001;
-    if (preserveScaleForClose) {
-        CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
-        %orig(kept);
-        sfrCloseHandoffBudget = 0;
-        sfrLastHeldCloseWrapper = v;
-        sfrCloseHandoffWrapper = nil;
-        sfrCloseHandoffUntil = 0.0;
-        sfrLogDirect("SFRTOKEN consumed: held active wrapper identity reset once");
-    } else {
-        %orig;
-    }
-    sfrLogWrapperSetter("setTransform","after",v);
-}
-%end
-
-static int sfrIconLogCount = 0;
-static void sfrLogIconIdentity(const char *phase, UIView *v, const char *key,
-                               double fromScale, double toScale) {
-    if (sfrIconLogCount++ >= 48) return;
-    if (!v) return;
-    @try {
-        CGRect f = v.frame, b = v.bounds;
-        CALayer *p = v.layer.presentationLayer;
-        char chain[180] = "";
-        UIView *cur = v.superview;
-        for (int i = 0; cur && i < 4; i++, cur = cur.superview) {
-            char part[48];
-            snprintf(part, sizeof(part), "%s%s@%p", i ? "/" : "", object_getClassName(cur), cur);
-            strlcat(chain, part, sizeof(chain));
-        }
-        char line[560];
-        snprintf(line, sizeof(line),
-                 "SFRICON %s ptr=%p key=%s from=%.3f to=%.3f dir=%+d frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f pres=%.3f hidden=%d alpha=%.2f activeFolderIcon=%p parents=%s",
-                 phase, v, key ?: "?", fromScale, toScale, sfrDir,
-                 f.origin.x, f.origin.y, f.size.width, f.size.height,
-                 b.size.width, b.size.height, v.center.x, v.center.y,
-                 v.transform.a, p ? p.transform.m11 : -999.0,
-                 v.hidden ? 1 : 0, v.alpha, sfrActiveFolderIcon, chain);
-        sfrLogDirect(line);
-    } @catch (NSException *e) {}
-}
-
-// 只读诊断：记录原生 transform 动画，确认互逆补偿对在跑（不改任何值）。
-%hook CALayer
-- (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
-    if (anim && key && sfrNow() < sfrDiagUntil && ((sfrDiagAnimTick++ % 32) == 0)) {
-        @try {
-            NSString *kp = [(id)anim keyPath];
-            if (kp && [kp rangeOfString:@"transform"].location != NSNotFound &&
-                [anim isKindOfClass:[CABasicAnimation class]]) {
-                CABasicAnimation *ba = (CABasicAnimation *)anim;
-                id d = [self delegate];
-                const char *ocn = d ? object_getClassName(d) : object_getClassName(self);
-                if (ocn && strstr(ocn, "SBIcon")) {
-                    double fs = sfrAnimScale([ba fromValue]);
-                    double ts = sfrAnimScale([ba toValue]);
-                    char buf[220];
-                    snprintf(buf, sizeof(buf), "SFRANIM4 owner=%s layer=%p key=%s from=%.3f to=%.3f dir=%+d kp=%s (READ-ONLY)",
-                             ocn, self, [key UTF8String] ?: "?", fs, ts, sfrDir, [kp UTF8String] ?: "?");
-                    sfrLogDirect(buf);
-                        sfrLogIconIdentity("animation", (UIView *)d, [key UTF8String], fs, ts);
-                    if (strstr(ocn, "SBIconView") &&
-                        ((sfrDir < 0 && fs > 1.01) || (sfrDir > 0 && fs < 0.99)))
-                        sfrLogFolderIcon("paired-animation");
-                }
-            }
-        } @catch (NSException *e) {}
-    }
-    %orig;
-}
-%end
-
-// 只读诊断：记录 SBIconView 原生 setTransform 写入（不改任何值）。
-%hook SBIconView
-- (void)setTransform:(CGAffineTransform)t {
-    if (sfrNow() < sfrDiagUntil && ((sfrDiagXfrmTick++ % 32) == 0)) {
-        char buf[180];
-        snprintf(buf, sizeof(buf), "SFRXFRM3 a=%.3f frac=%.4f dir=%+d (READ-ONLY)", t.a, sfrLastFraction, sfrDir);
-        sfrLogDirect(buf);
-    }
-    %orig;
 }
 %end
 
@@ -695,17 +423,6 @@ static void sfrLogSnowState(const char *phase, id self) {
 }
 
 static void sfrAnimateInHook(id self, SEL _cmd) {
-    UIView *openWrapper = sfrLastHeldCloseWrapper;
-    sfrLastHeldCloseWrapper = nil;
-    sfrCloseHandoffWrapper = nil;
-    sfrCloseHandoffUntil = 0.0;
-    sfrCloseHandoffBudget = 0;
-    if (openWrapper && [NSStringFromClass([openWrapper class]) containsString:@"SBFTouchPassThroughView"] &&
-        fabs(openWrapper.transform.a-1.1)<0.025) {
-        openWrapper.transform = CGAffineTransformIdentity;
-        sfrLogDirect("SFROPENRESET normalized held close wrapper before animateIn");
-    }
-    sfrLogDirect("SFRTOKEN cleared at SnowBoard animateIn entry");
     sfrLogSnowState("animateIn.before", self);
     if (sfrOrigAnimateIn) sfrOrigAnimateIn(self, _cmd);
     sfrLogSnowState("animateIn.after", self);
@@ -751,16 +468,16 @@ static BOOL sfrInstallSnowBoardHooks(void) {
             sfrSnowHooksInstalled = YES;
             sfrLogOnce(1 << 7, "SFR 2.2.17 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
-                sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
+                sfrLogOnce(1 << 8, "SFR KING17 SnowBoard open hook active: animateIn");
             else
-                sfrLogOnce(1 << 9, "SFR 2.2.12 SnowBoard open hook unavailable: animateIn");
+                sfrLogOnce(1 << 9, "SFR KING17 SnowBoard open hook unavailable: animateIn");
             if (sfrOrigSetAnimatedIconView)
-                sfrLogOnce(1 << 10, "SFR 2.2.12 SnowBoard view setter hook active: setAnimatedIconView:");
+                sfrLogOnce(1 << 10, "SFR KING17 SnowBoard view setter hook active: setAnimatedIconView:");
             return YES;
         }
         if (cls && !sfrSnowClassWaitLogged) {
             sfrSnowClassWaitLogged = YES;
-            sfrLogDirect("SFR 2.2.12 SnowBoard class found; close selector not registered yet, retrying");
+            sfrLogDirect("SFR KING17 SnowBoard class found; close selector not registered yet, retrying");
         }
     } @catch (NSException *e) {}
     return NO;
@@ -792,6 +509,7 @@ static void sfrScheduleSnowBoardHooks(int attempt) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound 2.2.10 loaded into SpringBoard");
-    sfrLogOnce(1 << 6, "SFR 2.2.10 DIAG-ONLY: ZERO transform writes, round-only (as 2.2.9); added SFRDIR fraction direction + SFRANIM3/SFRXFRM3/SFRTREE3 dir tags to locate the close-folder enlarge");
+    sfrLogDirect("SFR KING17 START unique=king17-readonly-geometry targetFractionIsNotProgress=1 limit=48-events");
+    sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING17 loaded into SpringBoard");
+    sfrLogOnce(1 << 6, "SFR KING17 read-only bounded interruption geometry snapshots; target fraction is not progress");
 }

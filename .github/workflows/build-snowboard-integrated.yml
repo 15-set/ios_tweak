@@ -78,7 +78,7 @@ jobs:
               if line.startswith('Package:'):
                   out.append('Package: com.dao.snowboard')
               elif line.startswith('Version:'):
-                  out.append('Version: 1.5.37-Beta4-king16')
+                  out.append('Version: 1.5.37-Beta4-king17')
               elif line.startswith('Conflicts:'):
                   out.append(line + ', com.king.sbfolderround')
               elif line.startswith('Replaces:'):
@@ -96,16 +96,14 @@ jobs:
               out.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
           open(p,'w').write('\n'.join(out)+'\n')
           PY
-          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king16_iphoneos-arm64e.deb"
+          OUT="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king17_iphoneos-arm64e.deb"
           dpkg-deb -b "$RUNNER_TEMP/sbwork" "$OUT"
           dpkg-deb -I "$OUT"
           dpkg-deb -c "$OUT" | grep -E 'SBFolderRound|SnowBoardBase|Snowboard.dylib'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRTOKEN armed at close fraction entry'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFROPENRESET normalized held close wrapper before animateIn'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRTOKEN consumed: held active wrapper identity reset once'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRTOKEN cleared at open fraction entry'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRWRAPSTACK'
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR 2.2.11 active: fraction-scoped wrapper correction'
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFR KING17 START unique=king17-readonly-geometry'
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'SFRKING17 event='
+          strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -q 'targetIsNotProgress=1'
+          if strings "$RUNNER_TEMP/SBFolderRound.dylib" | grep -Eq 'SFRTOKEN|SFROPENRESET|fraction-scoped wrapper correction'; then exit 1; fi
           echo "DEB=$OUT" >> "$GITHUB_ENV"
 
       - name: 上传产物
