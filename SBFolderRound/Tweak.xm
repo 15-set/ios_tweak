@@ -456,15 +456,27 @@ static BOOL sfrIsActiveFolderWrapper(UIView *v) {
         [NSStringFromClass([v class]) containsString:@"SBFTouchPassThroughView"]); }
     @catch (NSException *e) { return NO; }
 }
+static int sfrSetterStackCount = 0;
 static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView *v) {
     if (!sfrIsActiveFolderWrapper(v) || sfrNow() >= sfrDiagUntil || sfrSetterDiagCount++ >= 80) return;
     @try {
         CGRect f=v.frame,b=v.bounds; CATransform3D t=v.layer.transform;
-        char line[420];
-        snprintf(line,sizeof(line),"SFRWRAPSET %s %s ptr=%p frame=(%.2f,%.2f,%.2f,%.2f) bounds=(%.2f,%.2f) center=(%.2f,%.2f) model=%.4f layerM11=%.4f dir=%+d frac=%.4f",
-                 selector,phase,v,f.origin.x,f.origin.y,f.size.width,f.size.height,b.size.width,b.size.height,
+        char line[460];
+        snprintf(line,sizeof(line),"SFRWRAPSET %s %s ptr=%p time=%.6f frame=(%.2f,%.2f,%.2f,%.2f) bounds=(%.2f,%.2f) center=(%.2f,%.2f) model=%.4f layerM11=%.4f dir=%+d frac=%.4f",
+                 selector,phase,v,sfrNow(),f.origin.x,f.origin.y,f.size.width,f.size.height,b.size.width,b.size.height,
                  v.center.x,v.center.y,v.transform.a,t.m11,sfrDir,sfrLastFraction);
         sfrLogDirect(line);
+        if (strcmp(selector,"setTransform")==0 && strcmp(phase,"before")==0 &&
+            fabs(v.transform.a-1.1)<0.025 && sfrDir==-1 && sfrSetterStackCount++<24) {
+            NSArray *frames=[NSThread callStackSymbols];
+            for (NSUInteger i=0;i<[frames count] && i<10;i++) {
+                const char *sym=[[frames objectAtIndex:i] UTF8String];
+                if (!sym) continue;
+                char stackLine[520];
+                snprintf(stackLine,sizeof(stackLine),"SFRWRAPSTACK ptr=%p idx=%lu %s",v,(unsigned long)i,sym);
+                sfrLogDirect(stackLine);
+            }
+        }
     } @catch (NSException *e) {}
 }
 
