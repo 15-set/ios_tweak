@@ -410,6 +410,19 @@ static void sfrLogFolderChain(const char *phase, double fraction);
         if (delta > 0.0005) thisTxnDirection = 1;
         else if (delta < -0.0005) thisTxnDirection = -1;
     }
+    if (thisTxnDirection > 0 && fraction >= 0.999) {
+        sfrCloseHandoffWrapper = nil;
+        sfrCloseHandoffUntil = 0.0;
+        sfrCloseHandoffBudget = 0;
+        sfrLogDirect("SFRTOKEN cleared at open fraction entry");
+    } else if (thisTxnDirection < 0 && fraction <= 0.001) {
+        // Bind before %orig: SnowBoard may invoke delayed layout setters
+        // synchronously while processing this close endpoint.
+        sfrCloseHandoffWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
+        sfrCloseHandoffUntil = sfrNow() + 0.35;
+        sfrCloseHandoffBudget = sfrCloseHandoffWrapper ? 1 : 0;
+        sfrLogDirect("SFRTOKEN armed at close fraction entry");
+    }
     sfrFractionTxnDirection = thisTxnDirection;
     sfrFractionTxnPrevious = thisTxnPrevious;
     sfrFractionTxnDepth++;
@@ -420,8 +433,6 @@ static void sfrLogFolderChain(const char *phase, double fraction);
         sfrFractionTxnPrevious = priorTxnPrevious;
     }
     sfrLogOnce(1 << 2, "SFR 2.2.11 active: fraction-scoped wrapper correction");
-    // 持续方向仅用于只读日志，不参与 setter 修复判定。
-    if (thisTxnDirection != 0) sfrDir = thisTxnDirection;
     sfrLastFraction = fraction;
     if ((fraction <= 0.001 || fraction >= 0.999) && sfrFolderChainLogs++ < 48)
         sfrLogFolderChain("zoom-entry", fraction);
@@ -675,10 +686,6 @@ static void sfrAnimateInHook(id self, SEL _cmd) {
 }
 
 static void sfrAnimateOutDelayHook(id self, SEL _cmd, BOOL delay) {
-    sfrCloseHandoffWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
-    sfrCloseHandoffUntil = sfrNow() + 0.35;
-    sfrCloseHandoffBudget = sfrCloseHandoffWrapper ? 1 : 0;
-    sfrLogDirect("SFRTOKEN armed for active folder wrapper at close entry");
     char b[180];
     snprintf(b, sizeof(b), "SFRSNB performAnimateOutAnimationWithDelay enter delayFlag=%d", delay ? 1 : 0);
     sfrLogDirect(b);
