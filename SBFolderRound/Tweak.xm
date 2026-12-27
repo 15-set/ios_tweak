@@ -517,19 +517,29 @@ static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView 
     } @catch (NSException *e) {}
 }
 
+static BOOL sfrIsCloseHandoffCandidate(UIView *v) {
+    if (!v || !sfrCloseHandoffBudget || sfrNow() > sfrCloseHandoffUntil) return NO;
+    @try {
+        if (![NSStringFromClass([v class]) containsString:@"SBFTouchPassThroughView"]) return NO;
+        CGRect b = v.bounds;
+        return fabs(v.transform.a - 1.1) < 0.025 &&
+               fabs(b.size.width - 50.0) < 1.0 &&
+               fabs(b.size.height - 50.0) < 1.0;
+    } @catch (NSException *e) { return NO; }
+}
+
 %hook SBFTouchPassThroughView
 - (void)setFrame:(CGRect)f { UIView *v=(UIView *)self; sfrLogWrapperSetter("setFrame","before",v); %orig; sfrLogWrapperSetter("setFrame","after",v); }
 - (void)setBounds:(CGRect)b { UIView *v=(UIView *)self; sfrLogWrapperSetter("setBounds","before",v); %orig; sfrLogWrapperSetter("setBounds","after",v); }
 - (void)setTransform:(CGAffineTransform)t {
     UIView *v=(UIView *)self;
     sfrLogWrapperSetter("setTransform","before",v);
-    // One-shot token is bound to the active folder wrapper at close entry.
-    // It expires quickly and is cleared immediately when animateIn starts.
-    BOOL preserveScaleForClose = sfrIsActiveFolderWrapper(v) &&
-        sfrCloseHandoffWrapper == v && sfrCloseHandoffBudget == 1 &&
-        sfrNow() <= sfrCloseHandoffUntil &&
-        fabs(v.transform.a-1.1)<0.025 && fabs(t.a-1.0)<0.001 &&
-        fabs(t.d-1.0)<0.001 && fabs(t.b)<0.001 && fabs(t.c)<0.001;
+    // Wrapper objects can be rebuilt between the close fraction endpoint and
+    // SnowBoard's identity setter. Match the live close candidate by class,
+    // 1.1 scale, and pre-handoff 50x50 bounds instead of pointer identity.
+    BOOL preserveScaleForClose = sfrIsCloseHandoffCandidate(v) &&
+        fabs(t.a-1.0)<0.001 && fabs(t.d-1.0)<0.001 &&
+        fabs(t.b)<0.001 && fabs(t.c)<0.001;
     if (preserveScaleForClose) {
         CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
         %orig(kept);
