@@ -10,13 +10,14 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
           ref: snowboard-king18-diagnostic
 
       - name: 准备工具链
+        timeout-minutes: 12
         run: |
           set -e
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
@@ -27,10 +28,11 @@ jobs:
           chmod +x "$HOME/.local/bin/ldid"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           rm -rf "$HOME/theos"
-          git clone --depth 1 --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/roothide/theos.git "$HOME/theos"
           if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
 
       - name: 编译集成增强模块
+        timeout-minutes: 15
         run: |
           set -o pipefail
           export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
