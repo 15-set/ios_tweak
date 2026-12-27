@@ -406,6 +406,20 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %end
 
 // 只读对象身份采样：把 transform 动画关联到具体 SBIconView 及父视图链。
+static void sfrLogFolderIcon(const char *phase) {
+    UIView *v = sfrActiveFolderIcon;
+    if (!v) return;
+    @try {
+        CGRect f=v.frame, b=v.bounds;
+        CATransform3D t=v.layer.transform;
+        char line[360];
+        snprintf(line,sizeof(line),"SFRFOLDER %s ptr=%p cls=%s frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f layerM11=%.3f hidden=%d alpha=%.2f",
+                 phase,v,object_getClassName(v),f.origin.x,f.origin.y,f.size.width,f.size.height,
+                 b.size.width,b.size.height,v.center.x,v.center.y,v.transform.a,t.m11,v.hidden?1:0,v.alpha);
+        sfrLogDirect(line);
+    } @catch (NSException *e) {}
+}
+
 static int sfrIconLogCount = 0;
 static void sfrLogIconIdentity(const char *phase, UIView *v, const char *key,
                                double fromScale, double toScale) {
@@ -451,9 +465,10 @@ static void sfrLogIconIdentity(const char *phase, UIView *v, const char *key,
                     snprintf(buf, sizeof(buf), "SFRANIM4 owner=%s layer=%p key=%s from=%.3f to=%.3f dir=%+d kp=%s (READ-ONLY)",
                              ocn, self, [key UTF8String] ?: "?", fs, ts, sfrDir, [kp UTF8String] ?: "?");
                     sfrLogDirect(buf);
-                    if ([d isKindOfClass:[UIView class]] && strstr(ocn, "SBIconView") &&
-                        ((sfrDir < 0 && fs > 1.01) || (sfrDir > 0 && fs < 0.99)))
                         sfrLogIconIdentity("animation", (UIView *)d, [key UTF8String], fs, ts);
+                    if (strstr(ocn, "SBIconView") &&
+                        ((sfrDir < 0 && fs > 1.01) || (sfrDir > 0 && fs < 0.99)))
+                        sfrLogFolderIcon("paired-animation");
                 }
             }
         } @catch (NSException *e) {}
@@ -580,7 +595,7 @@ static BOOL sfrInstallSnowBoardHooks(void) {
         // animateIn or setAnimatedIconView: was found first.
         if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.13 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            sfrLogOnce(1 << 7, "SFR 2.2.14 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
                 sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
             else
