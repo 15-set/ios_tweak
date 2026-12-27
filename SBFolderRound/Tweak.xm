@@ -412,10 +412,15 @@ static void sfrLogFolderIcon(const char *phase) {
     @try {
         CGRect f=v.frame, b=v.bounds;
         CATransform3D t=v.layer.transform;
-        char line[360];
-        snprintf(line,sizeof(line),"SFRFOLDER %s ptr=%p cls=%s frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f layerM11=%.3f hidden=%d alpha=%.2f",
+        UIView *parent = v.superview;
+        char line[600];
+        snprintf(line,sizeof(line),"SFRFOLDER %s ptr=%p cls=%s frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f layerM11=%.3f hidden=%d alpha=%.2f parent=%s@%p parentFrame=(%.1f,%.1f,%.1f,%.1f) parentBounds=(%.1f,%.1f) parentCenter=(%.1f,%.1f) parentModel=%.3f parentLayerM11=%.3f",
                  phase,v,object_getClassName(v),f.origin.x,f.origin.y,f.size.width,f.size.height,
-                 b.size.width,b.size.height,v.center.x,v.center.y,v.transform.a,t.m11,v.hidden?1:0,v.alpha);
+                 b.size.width,b.size.height,v.center.x,v.center.y,v.transform.a,t.m11,v.hidden?1:0,v.alpha,
+                 parent?object_getClassName(parent):"nil",parent,
+                 parent?parent.frame.origin.x:0,parent?parent.frame.origin.y:0,parent?parent.frame.size.width:0,parent?parent.frame.size.height:0,
+                 parent?parent.bounds.size.width:0,parent?parent.bounds.size.height:0,parent?parent.center.x:0,parent?parent.center.y:0,
+                 parent?parent.transform.a:0,parent?parent.layer.transform.m11:0);
         sfrLogDirect(line);
     } @catch (NSException *e) {}
 }
@@ -595,7 +600,7 @@ static BOOL sfrInstallSnowBoardHooks(void) {
         // animateIn or setAnimatedIconView: was found first.
         if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.14 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            sfrLogOnce(1 << 7, "SFR 2.2.15 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
                 sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
             else
