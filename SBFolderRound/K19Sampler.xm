@@ -26,6 +26,7 @@ static NSString *sfrK19AnimInfo(CAAnimation *a) {
 @property(nonatomic,assign) CFTimeInterval lastTarget;
 @property(nonatomic,assign) double prevX;
 @property(nonatomic,assign) double prevY;
+@property(nonatomic,assign) BOOL watchClose;
 @property(nonatomic,assign) int stable;
 @property(nonatomic,assign) int count;
 - (void)tick:(CADisplayLink *)link;
@@ -68,9 +69,9 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
     BOOL anyKeys=self.outer.layer.animationKeys.count || self.wrapper.layer.animationKeys.count; for(UIView *v in self.views) if(v.layer.animationKeys.count){anyKeys=YES;break;}
     if(self.count>=3 && fabs(x-self.prevX)<0.002 && fabs(y-self.prevY)<0.002 && !anyKeys) self.stable++; else self.stable=0;
     self.prevX=x; self.prevY=y;
-    if(self.stable>=3)[self finish:"stable3"];
-    else if((now-self.start)>=1.5)[self finish:"timeout1p5s"];
-    else if(self.count>=90)[self finish:"max90"];
+    if(!self.watchClose && self.stable>=3)[self finish:"stable3"];
+    else if((now-self.start)>=(self.watchClose ? 1.8 : 1.5))[self finish:self.watchClose ? "closeTail1p8s" : "timeout1p5s"];
+    else if(self.count >= (self.watchClose ? 240 : 90))[self finish:self.watchClose ? "max240" : "max90"];
 }
 - (void)finish:(const char *)why {
     [self.link invalidate]; self.link=nil;
@@ -78,10 +79,10 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
     sfrK19AsyncFlush([self.rows copy]); if(sfrK19ActiveSampler==self){sfrK19ActiveSampler=nil;sfrK19TrackedViews=nil;}
 }
 @end
-static void sfrK19Start(unsigned int event,id animator,UIView *icon,UIView *wrapper) {
+static void sfrK19Start(unsigned int event,id animator,UIView *icon,UIView *wrapper,BOOL watchClose) {
     if(![NSThread isMainThread])return;
     SFRKing19Sampler *old=(SFRKing19Sampler *)sfrK19ActiveSampler; if(old)[old finish:"superseded"];
-    SFRKing19Sampler *s=[SFRKing19Sampler new]; s.event=event;s.animator=animator;s.icon=icon;s.wrapper=wrapper;s.outer=wrapper.superview.superview;s.start=CACurrentMediaTime();s.rows=[NSMutableString stringWithFormat:@"SFRK19BEGIN event=%u animator=%p icon=%p wrapper=%p outer=%p maxFrames=90 maxDurationMs=1500",event,animator,(void *)icon,(void *)wrapper,(void *)s.outer];s.views=sfrK19Views(icon,wrapper);
+    SFRKing19Sampler *s=[SFRKing19Sampler new]; s.event=event;s.watchClose=watchClose;s.animator=animator;s.icon=icon;s.wrapper=wrapper;s.outer=wrapper.superview.superview;s.start=CACurrentMediaTime();s.rows=[NSMutableString stringWithFormat:@"SFRK19BEGIN event=%u animator=%p icon=%p wrapper=%p outer=%p maxFrames=%d maxDurationMs=%d",event,animator,(void *)icon,(void *)wrapper,(void *)s.outer,watchClose?240:90,watchClose?1800:1500];s.views=sfrK19Views(icon,wrapper);
     [s.rows appendFormat:@"\nSFRK19ANIM event=%u role=outer ptr=%p keys=%@",event,(void *)s.outer,s.outer.layer.animationKeys ?: @[]];
     for(NSString *key in s.outer.layer.animationKeys){CAAnimation *a=[s.outer.layer animationForKey:key];[s.rows appendFormat:@"\nSFRK19ANIMDETAIL event=%u role=outer key=%@ %@",event,key,sfrK19AnimInfo(a)];}
     [s.rows appendFormat:@"\nSFRK19ANIM event=%u role=wrapper ptr=%p keys=%@",event,(void *)wrapper,wrapper.layer.animationKeys ?: @[]];

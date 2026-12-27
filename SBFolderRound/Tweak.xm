@@ -373,7 +373,7 @@ static void sfrKing17Snapshot(unsigned int event, const char *phase, uintptr_t a
                     if (animator) sfrKing17Snapshot(event, "next-main-queue-frame", (uintptr_t)animator, fraction, alreadyAnimating, delay, icon, wrapper);
                 });
             });
-            sfrK19Start(event,self,weakIcon,weakWrapper);
+            sfrK19Start(event,self,weakIcon,weakWrapper,fraction == 0.0);
         }
     }
     sfrLogOnce(1 << 2, "SFR KING19 diagnostic hook active; read-only display-link sampler");
@@ -530,7 +530,7 @@ static void sfrScheduleSnowBoardHooks(int attempt) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING19 START unique=king19-displaylink-grid-handoff maxFrames=90 maxDurationMs=1500 trackedSetters=read-only");
+    sfrLogDirect("SFR KING19 START unique=king20-close-tail closeMaxDurationMs=1800 trackedSetters=read-only");
     sfrLogOnce(1 << 3, "SFR ctor: SBFolderRound KING19 loaded into SpringBoard");
     sfrLogOnce(1 << 6, "SFR KING19 read-only bounded CADisplayLink geometry, animation-key, setter and folder-grid samples");
 }
