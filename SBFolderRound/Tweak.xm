@@ -405,6 +405,34 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 %end
 
+// 只读对象身份采样：把 transform 动画关联到具体 SBIconView 及父视图链。
+static int sfrIconLogCount = 0;
+static void sfrLogIconIdentity(const char *phase, UIView *v, const char *key,
+                               double fromScale, double toScale) {
+    if (sfrIconLogCount++ >= 48) return;
+    if (!v) return;
+    @try {
+        CGRect f = v.frame, b = v.bounds;
+        CALayer *p = v.layer.presentationLayer;
+        char chain[180] = "";
+        UIView *cur = v.superview;
+        for (int i = 0; cur && i < 4; i++, cur = cur.superview) {
+            char part[48];
+            snprintf(part, sizeof(part), "%s%s@%p", i ? "/" : "", object_getClassName(cur), cur);
+            strlcat(chain, part, sizeof(chain));
+        }
+        char line[560];
+        snprintf(line, sizeof(line),
+                 "SFRICON %s ptr=%p key=%s from=%.3f to=%.3f dir=%+d frame=(%.1f,%.1f,%.1f,%.1f) bounds=(%.1f,%.1f) center=(%.1f,%.1f) model=%.3f pres=%.3f hidden=%d alpha=%.2f activeFolderIcon=%p parents=%s",
+                 phase, v, key ?: "?", fromScale, toScale, sfrDir,
+                 f.origin.x, f.origin.y, f.size.width, f.size.height,
+                 b.size.width, b.size.height, v.center.x, v.center.y,
+                 v.transform.a, p ? p.transform.m11 : -999.0,
+                 v.hidden ? 1 : 0, v.alpha, sfrActiveFolderIcon, chain);
+        sfrLogDirect(line);
+    } @catch (NSException *e) {}
+}
+
 // 只读诊断：记录原生 transform 动画，确认互逆补偿对在跑（不改任何值）。
 %hook CALayer
 - (void)addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
@@ -420,9 +448,12 @@ static BOOL sfrIsInsideFolder(UIView *v) {
                     double fs = sfrAnimScale([ba fromValue]);
                     double ts = sfrAnimScale([ba toValue]);
                     char buf[220];
-                    snprintf(buf, sizeof(buf), "SFRANIM3 owner=%s key=%s from=%.3f to=%.3f dir=%+d kp=%s (READ-ONLY)",
-                             ocn, [key UTF8String] ?: "?", fs, ts, sfrDir, [kp UTF8String] ?: "?");
+                    snprintf(buf, sizeof(buf), "SFRANIM4 owner=%s layer=%p key=%s from=%.3f to=%.3f dir=%+d kp=%s (READ-ONLY)",
+                             ocn, self, [key UTF8String] ?: "?", fs, ts, sfrDir, [kp UTF8String] ?: "?");
                     sfrLogDirect(buf);
+                    if ([d isKindOfClass:[UIView class]] && strstr(ocn, "SBIconView") &&
+                        ((sfrDir < 0 && fs > 1.01) || (sfrDir > 0 && fs < 0.99)))
+                        sfrLogIconIdentity("animation", (UIView *)d, [key UTF8String], fs, ts);
                 }
             }
         } @catch (NSException *e) {}
@@ -549,7 +580,7 @@ static BOOL sfrInstallSnowBoardHooks(void) {
         // animateIn or setAnimatedIconView: was found first.
         if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.12 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            sfrLogOnce(1 << 7, "SFR 2.2.13 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
                 sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
             else
