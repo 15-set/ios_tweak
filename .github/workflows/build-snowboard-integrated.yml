@@ -1,8 +1,8 @@
-name: build-snowboard-integrated-king24-innerdiag
+name: build-snowboard-integrated-king25-layertrace
 
 on:
   push:
-    branches: [snowboard-king24-innerdiag]
+    branches: [snowboard-king25-layertrace]
   workflow_dispatch:
 
 permissions:
@@ -71,12 +71,12 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -fblocks -framework Foundation -framework CoreFoundation -framework UIKit -bundle -Wl,-undefined,dynamic_lookup -o "$P" SBFolderRound/KingSnowRoot.m
           ldid -S "$P"
           lipo "$P" -verify_arch arm64 arm64e
-          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king24_iphoneos-arm64e.deb"
+          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king25_iphoneos-arm64e.deb"
           python3 SBFolderRound/pack23.py "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "$P" "$DEB"
           python3 SBFolderRound/verify23.py "$RUNNER_TEMP/snowboard-original.deb" "$DEB" "$RUNNER_TEMP/SBFolderRound.dylib" "$P"
           strings "$RUNNER_TEMP/SBFolderRound.dylib" > "$RUNNER_TEMP/strings.txt"
-          grep -F 'SFR KING24 START' "$RUNNER_TEMP/strings.txt"
-          grep -F 'SFR24 inner sample=' "$RUNNER_TEMP/strings.txt"
+          grep -F 'SFR KING25 START' "$RUNNER_TEMP/strings.txt"
+          grep -F 'SFR25 frame event=' "$RUNNER_TEMP/strings.txt"
           echo "DEB=$DEB" >> "$GITHUB_ENV"
 
       - name: 上传产物

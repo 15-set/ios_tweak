@@ -311,11 +311,19 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     if (![NSThread isMainThread]) { %orig; return; }
     UIView *icon=sfrActiveFolderIcon;
+    unsigned ev=++k25epoch;
+    BOOL trace=fraction==0.0 && k25count<4;
+    double t=CACurrentMediaTime();
+    if(trace) {
+        ++k25count;
+        k25Frame(ev,-1,t,sfrActiveFolderView,icon,nil,alreadyAnimating);
+    }
     sfrClearMatch();
     %orig;
     if (fraction==0.0 && delay==0.0 && icon && icon==sfrActiveFolderIcon) {
-        @try { sfrCloseMatch(icon,alreadyAnimating); sfrScheduleInnerSnapshots(); } @catch (NSException *e) {}
+        @try { sfrCloseMatch(icon,alreadyAnimating); } @catch (NSException *e) {}
     }
+    if(trace && ev==k25epoch) k25Follow(ev,t,alreadyAnimating,sfrActiveFolderIcon ?: icon);
     if (sfrActiveFolderView) sfrApplyTree(sfrActiveFolderView);
 }
 %end
@@ -336,5 +344,5 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING24 START unique=inner-icon-sampling");
+    sfrLogDirect("SFR KING25 START unique=layertrace");
 }

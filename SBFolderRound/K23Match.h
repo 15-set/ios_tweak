@@ -31,35 +31,7 @@ static UIView *sfrImage(UIView *v, int depth, int *budget) {
     }
     return nil;
 }
-static void sfrInnerSnapshot(UIView *root, int sample) {
-    if (!root || ![NSThread isMainThread]) return;
-    @try {
-        NSMutableArray *q=[NSMutableArray arrayWithObject:root];
-        NSMutableArray *rows=[NSMutableArray array];
-        for (NSUInteger i=0; i<q.count && i<900 && rows.count<12; i++) {
-            UIView *v=q[i];
-            if (v!=root && [v isKindOfClass:NSClassFromString(@"SBIconView")]) {
-                CALayer *l=v.layer, *p=l.presentationLayer;
-                CATransform3D mt=l.transform, pt=p ? p.transform : mt;
-                [rows addObject:[NSString stringWithFormat:@"icon=%p cls=%s frame=%@ bounds=%@ model=%.3f,%.3f pres=%.3f,%.3f alpha=%.2f",v,object_getClassName(v),NSStringFromCGRect(v.frame),NSStringFromCGRect(v.bounds),mt.m11,mt.m22,pt.m11,pt.m22,v.alpha]];
-            }
-            for (UIView *c in v.subviews) if (q.count<900) [q addObject:c];
-        }
-        NSString *line=[NSString stringWithFormat:@"SFR24 inner sample=%d count=%lu root=%p\n%@",sample,(unsigned long)rows.count,root,[rows componentsJoinedByString:@"\n"]];
-        sfrLogDirect(line.UTF8String);
-    } @catch (NSException *e) {}
-}
-static void sfrScheduleInnerSnapshots(void) {
-    __weak UIView *weakRoot=sfrActiveFolderView;
-    const double delays[]={0.0,0.08,0.16,0.32,0.50,0.80};
-    for (int i=0;i<6;i++) {
-        int sample=i;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delays[i]*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIView *root=weakRoot;
-            if (root) sfrInnerSnapshot(root,sample);
-        });
-    }
-}
+#include "K25Trace.h"
 static void sfrClearMatch(void) {
     UIView *old=sfrMatchedWrapper;
     sfrMatchedWrapper=nil;
