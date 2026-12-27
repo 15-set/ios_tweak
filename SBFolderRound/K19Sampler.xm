@@ -128,8 +128,12 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
         NSMutableArray<UIView *> *hosts=[NSMutableArray array];
         if (self.hostView) [hosts addObject:self.hostView];
         if (self.hostModel) {
-            for (UIWindow *w in [UIApplication sharedApplication].windows) {
-                int budget=500; sfrK21FindHosts(w,self.hostModel,hosts,&budget);
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                    int budget=500; sfrK21FindHosts(w,self.hostModel,hosts,&budget);
+                    if (hosts.count >= 8) break;
+                }
                 if (hosts.count >= 8) break;
             }
         }
