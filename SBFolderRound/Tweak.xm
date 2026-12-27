@@ -314,7 +314,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     sfrClearMatch();
     %orig;
     if (fraction==0.0 && delay==0.0 && icon && icon==sfrActiveFolderIcon) {
-        @try { sfrCloseMatch(icon,alreadyAnimating); } @catch (NSException *e) {}
+        @try { sfrCloseMatch(icon,alreadyAnimating); sfrScheduleInnerSnapshots(); } @catch (NSException *e) {}
     }
     if (sfrActiveFolderView) sfrApplyTree(sfrActiveFolderView);
 }
@@ -336,5 +336,5 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING23 START unique=king23-match");
+    sfrLogDirect("SFR KING24 START unique=inner-icon-sampling");
 }
