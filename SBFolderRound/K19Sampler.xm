@@ -60,12 +60,13 @@ static NSArray<UIView *> *sfrK19Views(UIView *icon, UIView *wrapper) {
       self.event,++self.count,now,(now-self.start)*1000.0,dt,period,(void *)self.outer,sfrK19T(self.outer.layer.transform),ol?sfrK19T(ol.transform):@"nil",NSStringFromCGRect(self.outer.bounds),NSStringFromCGPoint(self.outer.layer.position),self.outer.layer.animationKeys ?: @[],(void *)self.wrapper,sfrK19T(self.wrapper.layer.transform),wl?sfrK19T(wl.transform):@"nil",NSStringFromCGRect(self.wrapper.bounds),NSStringFromCGPoint(self.wrapper.layer.position),self.wrapper.layer.animationKeys ?: @[]];
     int grid=0;
     for(UIView *v in self.views){ CALayer *p=(CALayer *)v.layer.presentationLayer; const char *cn=object_getClassName(v) ?: "";
-      BOOL isGrid=strstr(cn,"SBIconView") && !strstr(cn,"SBFolderIconImageView"); if(isGrid && grid++>=9)continue;
+      BOOL isGrid=strstr(cn,"SBIconView") && !strstr(cn,"SBFolderIconImageView") && v!=self.wrapper.superview; if(isGrid && grid++>=9)continue;
       CGRect rect=CGRectNull; @try { if(v.window){ CALayer *wl=(CALayer *)v.layer.presentationLayer; rect=wl?[wl convertRect:wl.bounds toLayer:v.window.layer]:[v convertRect:v.bounds toView:v.window]; } } @catch(NSException *e){}
       [self.rows appendFormat:@"\nSFRK19VIEW event=%u n=%d role=%@ cls=%s ptr=%p parent=%p modelB=%@ modelC=%@ modelT=%@ pT=%@ pB=%@ pPos=%@ windowRect=%@ hidden=%d alpha=%.3f corner=%.3f mask=%@ contentsRect=%@",
        self.event,self.count,isGrid?@"gridCandidate":@"backgroundCandidate",cn,(void *)v,(void *)v.superview,NSStringFromCGRect(v.bounds),NSStringFromCGPoint(v.center),sfrK19T(v.layer.transform),p?sfrK19T(p.transform):@"nil",p?NSStringFromCGRect(p.bounds):@"nil",p?NSStringFromCGPoint(p.position):@"nil",CGRectIsNull(rect)?@"null":NSStringFromCGRect(rect),v.hidden,v.alpha,v.layer.cornerRadius,v.layer.mask?NSStringFromCGRect(v.layer.mask.bounds):@"nil",NSStringFromCGRect(v.layer.contentsRect)];
     }
-    if(self.count>=3 && fabs(x-self.prevX)<0.002 && fabs(y-self.prevY)<0.002 && (!ol || !ol.animationKeys.count)) self.stable++; else self.stable=0;
+    BOOL anyKeys=self.outer.layer.animationKeys.count || self.wrapper.layer.animationKeys.count; for(UIView *v in self.views) if(v.layer.animationKeys.count){anyKeys=YES;break;}
+    if(self.count>=3 && fabs(x-self.prevX)<0.002 && fabs(y-self.prevY)<0.002 && !anyKeys) self.stable++; else self.stable=0;
     self.prevX=x; self.prevY=y;
     if(self.stable>=3)[self finish:"stable3"];
     else if((now-self.start)>=1.5)[self finish:"timeout1p5s"];
