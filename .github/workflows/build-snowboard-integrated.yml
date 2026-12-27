@@ -105,7 +105,7 @@ jobs:
               if not hc: outlines.append('Conflicts: com.king.sbfolderround')
               if not hr: outlines.append('Replaces: com.king.sbfolderround')
               if not hd: outlines.append('Description: SnowBoard RootHide 集成版：内置文件夹圆角动态跟随与动画诊断。')
-              cp.write_text('\\n'.join(outlines)+'\\n')
+              cp.write_text(chr(10).join(outlines)+chr(10))
               control_tar=tar_pack(control,'w:xz'); data_tar=tar_pack(data,'w:xz')
           out.write_bytes(b'!<arch>'+bytes([10])+ar_member('debian-binary',members['debian-binary'])+ar_member('control.tar.xz',control_tar)+ar_member('data.tar.xz',data_tar))
           print('wrote',out,'bytes',out.stat().st_size)
