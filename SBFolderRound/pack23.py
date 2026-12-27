@@ -18,6 +18,8 @@ for name in ['control.tar.xz','data.tar.xz']:
             if data is None: info.type=tarfile.DIRTYPE
             else: info.size=len(data)
             dst.addfile(info,io.BytesIO(data) if data else None)
+        def addlink(path,target):
+            info=tarfile.TarInfo(path); info.type=tarfile.SYMTYPE; info.linkname=target; info.uname='root'; info.gname='wheel'; info.mode=0o777; dst.addfile(info)
         for item in src.getmembers():
             data=src.extractfile(item).read() if item.isfile() else None
             if item.name in ('./control','control'):
@@ -37,6 +39,7 @@ for name in ['control.tar.xz','data.tar.xz']:
             add(lib+'.plist',Path('SBFolderRound/SBFolderRound.plist').read_bytes())
             add(new,mode=0o755)
             add(new+'KingSnowPrefs',panel.read_bytes(),0o755)
+            addlink(new+'KingSnowPrefs.roothidepatch','/usr/lib/DynamicPatches/AutoPatches.dylib')
             add(new+'Info.plist',pl(dict(CFBundleExecutable='KingSnowPrefs',CFBundleIdentifier='com.dao.kingsnowprefs',CFBundleName='KingSnowPrefs',CFBundleVersion='23',CFBundlePackageType='BNDL',NSPrincipalClass='KingSnowRoot')))
             for i in ['icon.png','icon@2x.png','icon@3x.png']:add(new+i,src.extractfile(old+i).read())
             options={d['key']:d for d in plistlib.loads(src.extractfile(old+'IconOptions.plist').read())['items'] if 'key' in d}

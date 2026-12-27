@@ -63,7 +63,7 @@ static void sfrCloseMatch(UIView *icon, BOOL reversing) {
     // If the desktop image isn't instantiated yet, use only a verified custom preference.
     if (s==0 && [sfrPrefValue(@"CustomIconSizeEnabled") boolValue]) s=[sfrPrefValue(@"CustomIconSize") doubleValue];
     if (!isfinite(s) || s<.299 || s>1.501 || (fabs(s-1)<.002 && fabs(a.a-1)<.002)) return;
-    CGFloat start=reversing?a.a:1.0;
+    CGFloat start=a.a;
     if (fabs(start-s)<.002 && fabs(a.a-s)<.002) return;
     // Normalize the expanded start, then blend to the actual desktop scale while the
     // system's outer spring is still shrinking. No model writes or completion changes.
@@ -73,7 +73,7 @@ static void sfrCloseMatch(UIView *icon, BOOL reversing) {
     match.values=@[from,to,to]; match.keyTimes=@[@0,@0.25,@1];
     match.timingFunctions=@[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
                             [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear]];
-    match.duration=.80;
+    match.duration=.80; match.removedOnCompletion=NO; match.fillMode=kCAFillModeForwards;
     [w.layer addAnimation:match forKey:kMatch];
     sfrMatchedWrapper=w;
     static unsigned int count=0;

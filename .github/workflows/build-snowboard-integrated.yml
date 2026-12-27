@@ -73,6 +73,7 @@ jobs:
           lipo "$P" -verify_arch arm64 arm64e
           DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king23_iphoneos-arm64e.deb"
           python3 SBFolderRound/pack23.py "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "$P" "$DEB"
+          python3 SBFolderRound/verify23.py "$RUNNER_TEMP/snowboard-original.deb" "$DEB" "$RUNNER_TEMP/SBFolderRound.dylib" "$P"
           strings "$RUNNER_TEMP/SBFolderRound.dylib" > "$RUNNER_TEMP/strings.txt"
           grep -F 'SFR KING23 START' "$RUNNER_TEMP/strings.txt"
           grep -F 'com.dao.sfr23.closeMatch' "$RUNNER_TEMP/strings.txt"

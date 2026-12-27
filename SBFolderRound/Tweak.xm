@@ -245,6 +245,13 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 #include "K23Match.h"
 
+%hook SBFTouchPassThroughView
+- (void)didMoveToWindow {
+    %orig;
+    if (self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
+}
+%end
+
 %hook SBFloatyFolderView
 - (id)initWithConfiguration:(id)cfg {
     id inst = %orig;
@@ -260,7 +267,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconImageView
 - (void)didMoveToWindow {
     %orig;
-    if (sfrMatchedWrapper && !sfrMatchedWrapper.window) sfrClearMatch();
+    if (self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
 }
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
