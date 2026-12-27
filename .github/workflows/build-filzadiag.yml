@@ -1,0 +1,91 @@
+name: build-filzadiag
+
+on:
+  push:
+    branches: [filzadiag-src]
+    paths:
+      - 'FilzaFreezeDiag/**'
+      - '.github/workflows/build-filzadiag.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filzadiag-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: FilzaFreezeDiag
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Xcode and roothide Theos
+        run: |
+          set -euo pipefail
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fL --retry 3 --connect-timeout 20 -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build roothide deb
+        id: build
+        run: |
+          set -euo pipefail
+          export THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make package FINALPACKAGE=1
+          DEB=$(find packages -type f -name '*.deb' -print -quit)
+          test -n "$DEB"
+          ar -t "$DEB"
+          mkdir -p "$RUNNER_TEMP/debcheck"
+          (cd "$RUNNER_TEMP/debcheck" && ar -x "$GITHUB_WORKSPACE/FilzaFreezeDiag/$DEB")
+          for archive in "$RUNNER_TEMP"/debcheck/*.tar.*; do test -f "$archive"; tar -tf "$archive"; done
+          echo "deb=$DEB" >> "$GITHUB_OUTPUT"
+
+      - name: Validate package layout
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/theos/bin:$PATH"
+          LIPO=$(xcrun -f lipo)
+          cd "$RUNNER_TEMP/debcheck"
+          mkdir -p root debian
+          for archive in data.tar.*; do tar -xf "$archive" -C root; done
+          for archive in control.tar.*; do tar -xf "$archive" -C debian; done
+          T=root/Library/MobileSubstrate/DynamicLibraries
+          test -f "$T/FilzaFreezeDiag.dylib"
+          test -f "$T/FilzaFreezeDiag.plist"
+          "$LIPO" -info "$T/FilzaFreezeDiag.dylib" | grep -qw arm64
+          "$LIPO" -info "$T/FilzaFreezeDiag.dylib" | grep -qw arm64e
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "FilzaFreezeDiag 0.1.0 loaded"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "filzafreeze.log"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "MAIN HANG detected"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "MAIN THREAD BACKTRACE BEGIN"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "WATCHDOG"
+          strings "$T/FilzaFreezeDiag.dylib" | grep -q "UIWindowDidBecomeVisibleNotification"
+          grep -q "com.tigisoftware.Filza" "$T/FilzaFreezeDiag.plist"
+          grep -q "com.15set.filzadiag" debian/control
+          grep -qi "Version: 0.1.0" debian/control
+          echo "layout OK"
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: FilzaFreezeDiag-roothide-deb
+          path: FilzaFreezeDiag/${{ steps.build.outputs.deb }}
+          if-no-files-found: error
+          retention-days: 14
