@@ -381,6 +381,9 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 %end
 
+static int sfrFolderChainLogs = 0;
+static void sfrLogFolderChain(const char *phase, double fraction);
+
 // 缩放动画驱动点（只读诊断）：记录原生补偿动画的 from/to，绝不修改。
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
@@ -394,6 +397,8 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         else if (df < -0.0005) sfrDir = -1;
     }
     sfrLastFraction = fraction;
+    if ((fraction <= 0.001 || fraction >= 0.999) && sfrFolderChainLogs++ < 48)
+        sfrLogFolderChain("zoom-entry", fraction);
     double nd = sfrNow();
     if (nd < sfrDiagUntil && (nd - sfrDirLastLog) > 0.02) {
         sfrDirLastLog = nd;
@@ -421,6 +426,25 @@ static void sfrLogFolderIcon(const char *phase) {
                  parent?parent.frame.origin.x:0,parent?parent.frame.origin.y:0,parent?parent.frame.size.width:0,parent?parent.frame.size.height:0,
                  parent?parent.bounds.size.width:0,parent?parent.bounds.size.height:0,parent?parent.center.x:0,parent?parent.center.y:0,
                  parent?parent.transform.a:0,parent?parent.layer.transform.m11:0);
+        sfrLogDirect(line);
+    } @catch (NSException *e) {}
+}
+
+static void sfrLogFolderChain(const char *phase, double fraction) {
+    UIView *v = sfrActiveFolderIcon;
+    if (!v) return;
+    @try {
+        char line[1100];
+        int used = snprintf(line, sizeof(line), "SFRFOLDERCHAIN %s frac=%.4f active=%p", phase, fraction, v);
+        UIView *cur = v;
+        for (int i = 0; cur && i < 5 && used > 0 && used < (int)sizeof(line)-1; i++, cur = cur.superview) {
+            CGRect f = cur.frame, b = cur.bounds;
+            used += snprintf(line + used, sizeof(line) - (size_t)used,
+                " [%d]%s@%p f=(%.1f,%.1f,%.1f,%.1f) b=(%.1f,%.1f) c=(%.1f,%.1f) m=%.3f lm=%.3f h=%d a=%.2f",
+                i, object_getClassName(cur), cur, f.origin.x, f.origin.y, f.size.width, f.size.height,
+                b.size.width, b.size.height, cur.center.x, cur.center.y, cur.transform.a,
+                cur.layer.transform.m11, cur.hidden ? 1 : 0, cur.alpha);
+        }
         sfrLogDirect(line);
     } @catch (NSException *e) {}
 }
@@ -600,7 +624,7 @@ static BOOL sfrInstallSnowBoardHooks(void) {
         // animateIn or setAnimatedIconView: was found first.
         if (sfrOrigAnimateOutDelay) {
             sfrSnowHooksInstalled = YES;
-            sfrLogOnce(1 << 7, "SFR 2.2.15 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
+            sfrLogOnce(1 << 7, "SFR 2.2.16 SnowBoard close hook active: performAnimateOutAnimationWithDelay:");
             if (sfrOrigAnimateIn)
                 sfrLogOnce(1 << 8, "SFR 2.2.12 SnowBoard open hook active: animateIn");
             else
