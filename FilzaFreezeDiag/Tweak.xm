@@ -26,9 +26,14 @@
 #import <signal.h>
 #import <pthread.h>
 #import <mach/mach.h>
+#import <mach-o/dyld.h>
 #import <sys/stat.h>
 #import <sys/time.h>
 #import <time.h>
+
+/* iOS SDK 有时不声明这两个 dyld 查询函数，这里自行声明 */
+extern uint32_t _dyld_image_count(void);
+extern const char *_dyld_get_image_name(uint32_t index);
 
 #define FFDIAG_VERSION "0.1.0"
 #define FFDIAG_MAX_LOG_BYTES (512 * 1024)
