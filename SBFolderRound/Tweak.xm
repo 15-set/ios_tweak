@@ -248,7 +248,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFTouchPassThroughView
 - (void)didMoveToWindow {
     %orig;
-    if (self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
+    if ((UIView *)self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
 }
 %end
 
@@ -267,7 +267,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconImageView
 - (void)didMoveToWindow {
     %orig;
-    if (self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
+    if ((UIView *)self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
 }
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
