@@ -419,7 +419,7 @@ static void sfrLogFolderChain(const char *phase, double fraction);
         // Bind before %orig: SnowBoard may invoke delayed layout setters
         // synchronously while processing this close endpoint.
         sfrCloseHandoffWrapper = sfrActiveFolderIcon ? sfrActiveFolderIcon.superview : nil;
-        sfrCloseHandoffUntil = sfrNow() + 0.35;
+        sfrCloseHandoffUntil = sfrNow() + 2.0;
         sfrCloseHandoffBudget = sfrCloseHandoffWrapper ? 1 : 0;
         sfrLogDirect("SFRTOKEN armed at close fraction entry");
     }
