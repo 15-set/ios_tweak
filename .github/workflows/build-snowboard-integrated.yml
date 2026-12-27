@@ -28,7 +28,15 @@ jobs:
           chmod +x "$HOME/.local/bin/ldid"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           rm -rf "$HOME/theos"
-          git clone --depth 1 --recursive --shallow-submodules https://github.com/roothide/theos.git "$HOME/theos"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_HTTP_LOW_SPEED_LIMIT=1000
+          export GIT_HTTP_LOW_SPEED_TIME=60
+          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --filter=blob:none --sparse https://github.com/roothide/theos.git "$HOME/theos"
+          cd "$HOME/theos"
+          git sparse-checkout set --no-cone '/*' '!vendor'
+          git submodule update --init --depth 1 --jobs 4
+          test -e "$HOME/theos/bin/dm.pl"
+          cd "$GITHUB_WORKSPACE"
           if ! command -v dpkg-deb >/dev/null 2>&1; then brew install dpkg; fi
 
       - name: 编译集成增强模块
