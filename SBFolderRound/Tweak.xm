@@ -107,7 +107,14 @@ static void sfrMarkDiag(void) {
     if (until > sfrDiagUntil) sfrDiagUntil = until;
 }
 
-// ---- 2.2.10 方向诊断（纯只读）----
+// ---- 2.2.11 动画事务方向（事务边界限定）----
+// 不使用全局 fraction 端点推断 setter 方向：每次 animator 调用在同步 %orig
+// 期间标记其调用方向，避免端点残留把稍后的“下一轮展开”误当关闭。
+static int sfrFractionTxnDirection = 0;
+static int sfrFractionTxnDepth = 0;
+static double sfrFractionTxnPrevious = -1.0;
+
+// ---- 2.2.10 方向诊断（只读）----
 // 方向：+1 展开(fraction 上升) / -1 关闭(fraction 下降) / 0 未知。
 // 在 _performAnimationToFraction 里根据连续 fraction 的升降判定，
 // 然后在 setTransform / addAnimation 日志里带上 dir 标记，用来确认
@@ -388,14 +395,30 @@ static void sfrLogFolderChain(const char *phase, double fraction);
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     sfrMarkDiag();
-    %orig;
-    sfrLogOnce(1 << 2, "SFR 2.2.10 active: zoom animator hook hit (transform untouched)");
-    // 方向判定：连续 fraction 上升=展开(+1)，下降=关闭(-1)
-    if (sfrLastFraction >= 0.0) {
-        double df = fraction - sfrLastFraction;
-        if (df > 0.0005) sfrDir = 1;
-        else if (df < -0.0005) sfrDir = -1;
+    // 将方向只绑定到正在执行的原生 fraction setter；嵌套调用恢复外层状态。
+    int priorTxnDirection = sfrFractionTxnDirection;
+    double priorTxnPrevious = sfrFractionTxnPrevious;
+    double thisTxnPrevious = sfrLastFraction;
+    int thisTxnDirection = 0;
+    if (thisTxnPrevious < 0.0 && sfrFractionTxnDepth > 0)
+        thisTxnPrevious = sfrFractionTxnPrevious;
+    if (thisTxnPrevious >= 0.0) {
+        double delta = fraction - thisTxnPrevious;
+        if (delta > 0.0005) thisTxnDirection = 1;
+        else if (delta < -0.0005) thisTxnDirection = -1;
     }
+    sfrFractionTxnDirection = thisTxnDirection;
+    sfrFractionTxnPrevious = thisTxnPrevious;
+    sfrFractionTxnDepth++;
+    @try { %orig; }
+    @finally {
+        sfrFractionTxnDepth--;
+        sfrFractionTxnDirection = priorTxnDirection;
+        sfrFractionTxnPrevious = priorTxnPrevious;
+    }
+    sfrLogOnce(1 << 2, "SFR 2.2.11 active: fraction-scoped wrapper correction");
+    // 持续方向仅用于只读日志，不参与 setter 修复判定。
+    if (thisTxnDirection != 0) sfrDir = thisTxnDirection;
     sfrLastFraction = fraction;
     if ((fraction <= 0.001 || fraction >= 0.999) && sfrFolderChainLogs++ < 48)
         sfrLogFolderChain("zoom-entry", fraction);
@@ -486,14 +509,18 @@ static void sfrLogWrapperSetter(const char *selector, const char *phase, UIView 
 - (void)setTransform:(CGAffineTransform)t {
     UIView *v=(UIView *)self;
     sfrLogWrapperSetter("setTransform","before",v);
-    BOOL keepCloseScale = sfrIsActiveFolderWrapper(v) && sfrDir < 0 &&
-        sfrLastFraction >= 0.0 && sfrLastFraction <= 0.001 &&
+    // FindIconSizeNoScale + 64684 实际返回在 SnowBoardBase 另一 selector/cache
+    // helper 内，并非 FindIconSizeNoScale 本体。日志中的 identity 写入发生于
+    // folder-close handoff；但旧的全局端点状态会泄漏至下一次 open。只在当前
+    // 同步 fraction setter 正在执行、方向明确为关闭时保留已存在 scale。
+    BOOL preserveScaleForClose = sfrIsActiveFolderWrapper(v) &&
+        sfrFractionTxnDepth > 0 && sfrFractionTxnDirection < 0 &&
         fabs(v.transform.a-1.1)<0.025 && fabs(t.a-1.0)<0.001 &&
         fabs(t.d-1.0)<0.001 && fabs(t.b)<0.001 && fabs(t.c)<0.001;
-    if (keepCloseScale) {
+    if (preserveScaleForClose) {
         CGAffineTransform kept = CGAffineTransformMakeScale(v.transform.a, v.transform.d);
         %orig(kept);
-        sfrLogDirect("SFRCLOSEKEEP applied active wrapper identity reset held at existing scale");
+        sfrLogDirect("SFRBIDIR close-only scoped identity held existing active wrapper scale");
     } else {
         %orig;
     }
