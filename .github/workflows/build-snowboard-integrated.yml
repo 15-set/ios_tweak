@@ -31,11 +31,9 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           export GIT_HTTP_LOW_SPEED_LIMIT=1000
           export GIT_HTTP_LOW_SPEED_TIME=60
-          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --filter=blob:none --sparse https://github.com/roothide/theos.git "$HOME/theos"
-          cd "$HOME/theos"
-          git sparse-checkout set --no-cone '/*' '!vendor'
-          git submodule update --init --depth 1 --jobs 4
+          git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --recursive https://github.com/roothide/theos.git "$HOME/theos"
           test -e "$HOME/theos/bin/dm.pl"
+          test -e "$HOME/theos/makefiles/package/roothide.mk" || { echo 'missing roothide package scheme'; exit 1; }
           cd "$GITHUB_WORKSPACE"
           command -v ar
           command -v tar
