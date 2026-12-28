@@ -14,8 +14,6 @@ static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
 static NSString * const kAVBuild = @"0.4.26-respringlock";
-static NSTimeInterval const kAVFailCooldown = 180.0;
-static NSUInteger const kAVMaxFailCache = 16;
 
 /* NEVPNStatus */
 enum {
