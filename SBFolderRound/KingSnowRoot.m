@@ -2,14 +2,16 @@
 #import <Foundation/Foundation.h>
 #include <stdio.h>
 #include <string.h>
-@interface PSListController : UIViewController
-- (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
-- (void)reloadSpecifiers;
+// Use the inherited Preferences ivar, shared by grouping, reload and lookup.
+@interface PSListController : UIViewController {
+    NSMutableArray *_specifiers;
+}
+- (NSMutableArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (UITableView *)tableView;
 - (void)setSpecifier:(id)obj;
 - (id)specifier;
 @end
 @interface KingSnowRoot : PSListController
-@property(nonatomic,strong) NSArray *kingRows;
 @end
 static void ksLog(NSString *message) {
     @try {
@@ -21,22 +23,29 @@ static void ksLog(NSString *message) {
     } @catch (NSException *e) {}
 }
 @implementation KingSnowRoot
-- (NSArray *)specifiers {
-    static NSUInteger calls=0;
-    if (++calls<=12) {
-        NSBundle *b=[NSBundle bundleForClass:KingSnowRoot.class];
-        ksLog([NSString stringWithFormat:@"specifiers begin call=%lu bundle=%@ root=%@ rootExists=%d",(unsigned long)calls,b.bundleURL.path,b.resourcePath,[b pathForResource:@"Root" ofType:@"plist"]!=nil]);
-    }
-    if (!_kingRows) {
+- (NSMutableArray *)specifiers {
+    if (!_specifiers) {
         @try {
-            _kingRows=[self loadSpecifiersFromPlistName:@"Root" target:self];
-            if (calls<=12) ksLog([NSString stringWithFormat:@"specifiers loaded count=%lu nil=%d",(unsigned long)_kingRows.count,_kingRows==nil]);
+            _specifiers=[self loadSpecifiersFromPlistName:@"Root" target:self];
+            ksLog([NSString stringWithFormat:@"panelfix3 specifiers loaded count=%lu nil=%d",(unsigned long)_specifiers.count,_specifiers==nil]);
         } @catch (NSException *e) {
-            if (calls<=12) ksLog([NSString stringWithFormat:@"specifiers exception=%@ reason=%@",e.name,e.reason ?: @"-"]);
+            ksLog([NSString stringWithFormat:@"panelfix3 specifiers exception=%@ reason=%@",e.name,e.reason ?: @"-"]);
             @throw;
         }
     }
-    return _kingRows;
+    return _specifiers;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    @try {
+        UITableView *table=[self respondsToSelector:@selector(tableView)] ? self.tableView : nil;
+        if (!table && [self.view isKindOfClass:UITableView.class]) table=(UITableView *)self.view;
+        NSInteger sections=table.numberOfSections, rows=0;
+        for (NSInteger i=0;i<sections;i++) rows+=[table numberOfRowsInSection:i];
+        ksLog([NSString stringWithFormat:@"panelfix3 appeared specs=%lu table=%d sections=%ld rows=%ld visible=%lu window=%d hidden=%d height=%.0f", (unsigned long)_specifiers.count, table!=nil, (long)sections, (long)rows, (unsigned long)table.visibleCells.count, table.window!=nil, table.hidden, table.bounds.size.height]);
+    } @catch (NSException *e) {
+        ksLog([NSString stringWithFormat:@"panelfix3 table exception=%@",e.name]);
+    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
