@@ -41,7 +41,7 @@ arches=mach_slices(panel.read_bytes())
 arm64=next(v for (cpu,sub),v in arches.items() if cpu==0x0100000c and sub&0x00ffffff==0)
 arm64e=next(v for (cpu,sub),v in arches.items() if cpu==0x0100000c and sub&0x00ffffff==2)
 assert arm64e[0] and 0x80000034 in arm64e[1], 'arm64e panel must use chained fixups'
-assert struct.unpack_from('<I',arm64e[0],12)[0]&0x80000000, 'arm64e new ABI capability missing'
+assert struct.unpack_from('<I',arm64e[0],8)[0]&0x80000000, 'arm64e new ABI capability missing'
 assert b'SFRPREF %s' in panel.read_bytes() and b'panelfix3 specifiers loaded count=' in panel.read_bytes()
 assert b'panelfix3 appeared specs=' in panel.read_bytes() and b'_kingRows' not in panel.read_bytes()
 assert b'PSListController._specifiers' in panel.read_bytes()
