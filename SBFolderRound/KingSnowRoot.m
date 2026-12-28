@@ -16,7 +16,6 @@
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.title=@"SnowBoard";
-    if (_kingRows) { _kingRows=nil; [self reloadSpecifiers]; }
 }
 - (void)openOriginal {
     NSString *reason=nil;
