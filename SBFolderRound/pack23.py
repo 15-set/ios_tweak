@@ -25,7 +25,7 @@ for name in ['control.tar.xz','data.tar.xz']:
             if item.name in ('./control','control'):
                 lines=[]
                 for line in data.decode().splitlines():
-                    if line.startswith('Version:'): line='Version: 1.5.37-Beta4-king25'
+                    if line.startswith('Version:'): line='Version: 1.5.37-Beta4-king25-paneldiag1'
                     if line.startswith(('Conflicts:','Replaces:')): line+=', com.king.sbfolderround'
                     if line.startswith('Description:'): line='Description: SnowBoard RootHide · 文件夹关闭尺寸匹配与独立设置页'
                     lines.append(line)

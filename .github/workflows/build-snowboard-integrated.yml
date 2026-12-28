@@ -71,7 +71,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -fblocks -framework Foundation -framework CoreFoundation -framework UIKit -bundle -Wl,-undefined,dynamic_lookup -o "$P" SBFolderRound/KingSnowRoot.m
           ldid -S "$P"
           lipo "$P" -verify_arch arm64 arm64e
-          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king25_iphoneos-arm64e.deb"
+          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king25-paneldiag1_iphoneos-arm64e.deb"
           python3 SBFolderRound/pack23.py "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "$P" "$DEB"
           python3 SBFolderRound/verify23.py "$RUNNER_TEMP/snowboard-original.deb" "$DEB" "$RUNNER_TEMP/SBFolderRound.dylib" "$P"
           strings "$RUNNER_TEMP/SBFolderRound.dylib" > "$RUNNER_TEMP/strings.txt"
