@@ -233,6 +233,10 @@ static BOOL sfrIsInsideFolder(UIView *v) {
                [(id)owner backgroundView] == v;
     } @catch (NSException *exception) { return NO; }
 }
+static BOOL sfrG2PaintView(const char *name, BOOL material) {
+    return name && strcmp(name,"SBFloatyFolderBackgroundClipView") != 0 &&
+           (sfrBackground(name) || material);
+}
 static void sfrApplyTree(UIView *root) {
     if (!sfrEnabled || ![root isKindOfClass:[UIView class]]) return;
     @try {
@@ -244,7 +248,7 @@ static void sfrApplyTree(UIView *root) {
             BOOL bg=sfrBackground(cn);
             BOOL material=strstr(cn,"MTMaterialView")!=NULL;
             if (material && !sfrIsInsideFolder(v)) continue;
-            if (bg || material) sfrRoundOneLayer(v.layer,v.bounds);
+            if (sfrG2PaintView(cn,material)) sfrRoundOneLayer(v.layer,v.bounds);
             if (bg || material || !strcmp(cn,"SBFloatyFolderView")) {
                 // Inspect only the owner's own named layers, not child views.
                 for (CALayer *l in v.layer.sublayers) {
@@ -380,5 +384,5 @@ static void sfrApplyTree(UIView *root) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING29 START unique=sync");
+    sfrLogDirect("SFR KING29 START Guard2 nativeClip");
 }

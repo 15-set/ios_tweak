@@ -60,7 +60,7 @@ static void k27Paint(UIView *v, CGFloat ratio) {
         [CATransaction begin];
         @try {
             [CATransaction setDisableActions:YES];
-            k27Paint(small,ratio); k27Paint(clip,ratio);
+            k27Paint(small,ratio); // clip is only a measurement source; leave its native mask intact.
             k27Paint(bg,ratio); k27Paint(material,ratio);
         } @finally { [CATransaction commit]; }
         unsigned n=self.frames++;
