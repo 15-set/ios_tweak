@@ -419,8 +419,6 @@ static void AVScanActiveVPNManagers(void) {
     NSMutableArray *details = [NSMutableArray array];
     NSString *edgeName = nil;
     long edgeFrom = -1, edgeTo = -1;
-    NSString *best = nil;
-    long bestRank = 0;
     for (NSString *name in sVPNNames) {
         id connection = [name isEqualToString:sConnectionName] ? sConnection : sConnectionCache[name];
         if (!connection) {
@@ -439,8 +437,6 @@ static void AVScanActiveVPNManagers(void) {
                 edgeName = name; edgeFrom = prev; edgeTo = status;
             }
         }
-        long rank = status == kAVStatusConnected ? 3 : (status == kAVStatusReasserting ? 2 : (status == kAVStatusConnecting ? 1 : 0));
-        if (rank > bestRank) { bestRank = rank; best = name; }
     }
     if (sScanStatusByName.count > 32) {
         NSMutableArray *stale = [NSMutableArray array];
