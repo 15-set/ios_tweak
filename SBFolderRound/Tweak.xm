@@ -61,6 +61,8 @@ static UIView *__weak sfrActiveFolderIcon = nil;
 // ---- 偏好（事件驱动重读，0.25s 节流；通知到达可强制重读）----
 static BOOL     sfrEnabled = NO;
 static CGFloat  sfrCorner  = 13.0;
+static CGFloat k27Size=1.0;
+static unsigned k27Refresh;
 static double   sfrLastReloadTime = -1000.0;
 static volatile BOOL sfrForceReload = NO;
 
@@ -107,7 +109,15 @@ static void sfrReloadPrefs(BOOL force) {
         CGFloat r = [rv isKindOfClass:[NSNumber class]] ? [rv doubleValue] : 13.0;
         if (r < 0) r = 0;
         if (r > 30) r = 30;
+        if (!isfinite(r)) r=13;
+        BOOL custom=[sfrPrefValue(@"CustomIconSizeEnabled") boolValue];
+        CGFloat scale=custom ? [sfrPrefValue(@"CustomIconSize") doubleValue] : 1;
+        if (!isfinite(scale) || scale<.299 || scale>1.501) scale=1;
         sfrCorner = r;
+        k27Size=scale;
+        static NSString *last=nil;
+        NSString *msg27=[NSString stringWithFormat:@"SFR27 prefs enabled=%d corner=%.2f custom=%d size=%.3f",sfrEnabled,r,custom,scale];
+        if (![last isEqualToString:msg27]) { last=msg27; sfrLogDirect(msg27.UTF8String); }
         char msg[200];
         snprintf(msg, sizeof(msg), "SFR 2.2.10 PREFS enabled=%d corner=%.1f (domain=%s)",
                  sfrEnabled ? 1 : 0, sfrCorner, [SFR_DOMAIN UTF8String]);
@@ -118,8 +128,12 @@ static void sfrReloadPrefs(BOOL force) {
 // SnowBoard 设置刷新通知 —— 只监听，不发、不写别家 plist。
 static void sfrNotify(CFNotificationCenterRef center, void *observer,
                       CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    sfrForceReload = YES;
-    sfrReloadPrefs(YES);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        unsigned ticket=++k27Refresh;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if (ticket==k27Refresh) sfrReloadPrefs(YES);
+        });
+    });
 }
 
 // ---- 连续半径：短边 60→288pt 单调线性插值，全程无阶跃、无回落 ----
@@ -130,7 +144,7 @@ static CGFloat sfrRadiusForBounds(CGRect b) {
     if (rSmall < 0) rSmall = 0;
     if (rSmall > 60.0 * 0.5) rSmall = 60.0 * 0.5;
     CGFloat rLarge = sfrCorner * 2.9;
-    if (rLarge < 8) rLarge = 8;
+    if (rLarge < 0) rLarge = 0;
     if (rLarge > 288.0 * 0.42) rLarge = 288.0 * 0.42;
     if (side <= 60.0) return rSmall;
     if (side >= 288.0) return rLarge;
@@ -150,7 +164,7 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
         CGFloat w = bounds.size.width, h = bounds.size.height;
         if (w <= 0 || h <= 0) return;
         CGFloat rad = sfrRadiusForBounds(bounds);
-        if (rad <= 0) return;
+        if (!isfinite(rad) || rad < 0) return;
 
         [CATransaction begin];
         @try {
@@ -162,7 +176,7 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
             CALayer *m = layer.mask;
             if (m && [m isKindOfClass:[CAShapeLayer class]]) {
                 CGFloat mr = MIN(rad, MIN(w, h) / 2.0);
-                if (mr < 1) mr = 1;
+                // Explicit zero clears a previous rounded mask.
                 ((CAShapeLayer *)m).path = [UIBezierPath bezierPathWithRoundedRect:
                                             CGRectMake(0, 0, w, h) cornerRadius:mr].CGPath;
             }
@@ -245,6 +259,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 
 #include "K23Match.h"
 #include "K26Mini.h"
+#include "K27Radius.h"
 
 %hook SBFTouchPassThroughView
 - (void)didMoveToWindow {
@@ -315,6 +330,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     if (![NSThread isMainThread]) { %orig; return; }
+    sfrReloadPrefs(NO);
     UIView *icon=sfrActiveFolderIcon;
     unsigned ev=++k25epoch;
     BOOL trace=fraction==0.0 && k25count<4;
@@ -332,6 +348,10 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     if (fraction==0.0 && ev==k25epoch) {
         @try { k26Close(sfrActiveFolderIcon ?: icon,ev); }
         @catch (NSException *e) { k26Clear(); sfrLogOnce(1<<11,"SFR26 close error"); }
+    }
+    if (ev==k25epoch && (fraction==0 || fraction==1)) {
+        @try { k27Start(sfrActiveFolderIcon ?: icon,ev,fraction==0); }
+        @catch(NSException *e) { sfrLogOnce(1<<12,"SFR27 start error"); }
     }
     if(trace && ev==k25epoch) k25Follow(ev,t,alreadyAnimating,sfrActiveFolderIcon ?: icon);
     if (sfrActiveFolderView) sfrApplyTree(sfrActiveFolderView);
@@ -354,5 +374,5 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING26 START unique=mini");
+    sfrLogDirect("SFR KING27 START unique=radius");
 }

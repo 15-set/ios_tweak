@@ -25,7 +25,7 @@ for name in ['control.tar.xz','data.tar.xz']:
             if item.name in ('./control','control'):
                 lines=[]
                 for line in data.decode().splitlines():
-                    if line.startswith('Version:'): line='Version: 1.5.37-Beta4-king26-mini'
+                    if line.startswith('Version:'): line='Version: 1.5.37-Beta4-king27-radius'
                     if line.startswith(('Conflicts:','Replaces:')): line+=', com.king.sbfolderround'
                     if line.startswith('Description:'): line='Description: SnowBoard RootHide · 文件夹关闭尺寸匹配与独立设置页'
                     lines.append(line)
@@ -43,7 +43,7 @@ for name in ['control.tar.xz','data.tar.xz']:
             add(new+'Info.plist',pl(dict(CFBundleExecutable='KingSnowPrefs',CFBundleIdentifier='com.dao.kingsnowprefs',CFBundleName='KingSnowPrefs',CFBundleVersion='25',CFBundlePackageType='BNDL',NSPrincipalClass='KingSnowRoot')))
             for i in ['icon.png','icon@2x.png','icon@3x.png']:add(new+i,src.extractfile(old+i).read())
             options={d['key']:d for d in plistlib.loads(src.extractfile(old+'IconOptions.plist').read())['items'] if 'key' in d}
-            rows=[dict(cell='PSGroupCell',label='SnowBoard  ·  king26'),dict(cell='PSButtonCell',label='原版主题与完整设置',action='openOriginal')]
+            rows=[dict(cell='PSGroupCell',label='SnowBoard  ·  king27'),dict(cell='PSButtonCell',label='原版主题与完整设置',action='openOriginal')]
             for key,label in [('CustomIconSizeEnabled','自定义图标大小'),('CustomIconSize',''),('CustomIconSizeBadgesEnabled','同步缩放角标'),('CustomCornerRadiusEnabled','自定义圆角'),('CustomCornerRadius','')]:
                 r=options[key]; r['PostNotification']='com.spark.snowboard.refresh'
                 if label:r['label']=label
