@@ -168,6 +168,12 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
     return @"尚未获取（等待 SpringBoard 上报）";
 }
 
+- (id)readSelectedVPN:(PSSpecifier *)specifier {
+    (void)specifier;
+    NSString *selected = [self stringPreference:@"lastConnectedVPN"];
+    return selected.length ? selected : @"未选择（默认 LightXtreme VPN）";
+}
+
 - (id)readSSID:(PSSpecifier *)specifier {
     (void)specifier;
     CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("currentSSID"), (__bridge CFStringRef)kAVPrefDomain);

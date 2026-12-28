@@ -2,6 +2,12 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.26-fixedvpn1 changes
+
+- VPN selection is now explicit and fixed in the VPN list. External VPN connection state no longer overwrites the selected profile.
+- Failed connections never fall back to another enabled VPN.
+- Respring restoration waits for SpringBoard startup and retries the same selected VPN up to 8 times at 3-second intervals; errors are logged and the selection is retained.
+
 ## What 0.4.8 changes
 
 - Recent VPN detection now checks `NEVPNManager.loadedManagers` and each manager connection status (connected/connecting/reasserting), rather than treating `isEnabled` as current connection. Keeps enterprise configuration fallback.

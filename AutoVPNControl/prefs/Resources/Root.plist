@@ -5,11 +5,11 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.24：只保留「自动匹配最近连接的 VPN」且始终开启——在系统中用 VPN App 或设置连接/断开后，打开需要 VPN 的 App 时会自动匹配最近操作过的 VPN。「本机已配置 VPN」仅供查看，不参与选择。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.26：固定使用手动选择的 VPN 配置；系统连接其他 VPN 不会改变选择。注销恢复在系统管理器初始化期间对该配置最多重试 8 次，每次间隔 3 秒，不切换其他配置。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
-        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>本机已配置 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
-        <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>自动匹配最近连接的 VPN</string><key>id</key><string>autoMatchRow</string></dict>
+        <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>选择固定 VPN 配置</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
+        <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前固定配置</string><key>id</key><string>autoMatchRow</string><key>get</key><string>readSelectedVPN:</string></dict>
 
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>App 列表</string><key>footerText</key><string>两张列表都可多选；同一条规则同时命中时，“需要 VPN”优先。</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>需要 VPN 的 App</string><key>action</key><string>openNeedList</string></dict>

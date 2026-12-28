@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.25+king4";
+static NSString * const kAVBuild = @"0.4.26-fixedvpn1";
 static NSTimeInterval const kAVFailCooldown = 180.0;
 static NSUInteger const kAVMaxFailCache = 16;
 
@@ -51,7 +51,6 @@ static NSMutableDictionary *sFailedVPNs = nil;
 static NSMutableDictionary *sConfigIDsByName = nil;
 static NSMutableDictionary *sSessionRequestedAt = nil;
 static NSMutableDictionary *sAltSessionTried = nil;
-static BOOL sInFailoverRetry = NO;
 static NSMutableDictionary *sManagerByName = nil;
 static NSTimeInterval sManagerCollectAt = 0;
 static NSMutableDictionary *sScanStatusByName = nil;
@@ -64,6 +63,8 @@ static dispatch_source_t sTimerKeepAlive = nil;
 static BOOL sWasConnectedBeforeRespring = NO;
 static NSString *sPriorOwnedVPN = nil;
 static BOOL sStartupStateDecided = NO;
+static BOOL sRespringRetryScheduled = NO;
+static NSUInteger sRespringRetryAttempt = 0;
 static long sLastObservedStatus = -1;
 static NSTimeInterval sLastManagerScanAt = 0;
 static NSTimeInterval sLastManagerScanLogAt = 0;
@@ -72,6 +73,7 @@ static NSTimeInterval sLastSSIDRefreshAt = 0;
 static NSTimeInterval sFastUntil = 0;
 static NSTimeInterval sLastForegroundEventAt = 0;
 static void AVApplyTickSchedule(void);
+static void AVAttemptRespringRestore(void);
 
 static void AVLog(NSString *line) {
     /* 0.4.22: 复用时间戳格式化器，避免每条日志创建 NSDateFormatter（全在主队列调用）。 */
@@ -131,38 +133,24 @@ static NSString *AVRecentConnectedVPN(void) {
     return nil;
 }
 
-/* 0.4.21: 不再有「手动选择」；只按时间序跟随最近在系统中连接/断开过的 VPN。 */
+
+/* fixedvpn1: 仅采用用户在 VPN 列表中明确选择的配置；其他 VPN 的连接状态不覆盖选择。 */
 static NSString *AVSelectedVPN(void) {
     NSString *recent = AVRecentConnectedVPN();
     return recent.length ? recent : kAVDefaultVPN;
 }
 
-/* 0.4.22: 自动匹配已无开关且始终开启；只写 lastConnectedVPN，值变化才落盘。 */
+/* 仅连接成功时更新已选配置的最近成功记录，不从外部状态自动改选。 */
 static void AVWriteRecentVPN(NSString *name, NSString *reason) {
     if (![name isKindOfClass:[NSString class]] || !name.length) return;
-    NSString *recent = AVRecentConnectedVPN();
-    if ([name isEqualToString:recent ?: @""]) return;
-    AVWritePref(@"lastConnectedVPN", name);
-    AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (%@, previous=%@)",
-           name, reason, recent ?: @"(none)"]);
+    NSString *selected = AVSelectedVPN();
+    AVWritePref(@"lastSuccessfulVPN", name);
+    AVLog([NSString stringWithFormat:@"fixed-vpn success name=%@ reason=%@ selected=%@",
+           name, reason, selected]);
 }
 
-/* srcfix1: 从内存日志尾倒序找最近一次真实连接成功的配置名。 */
-static NSString *AVRecentSuccessFromLogTail(void) {
-    NSArray *tail = sLogTail;
-    for (NSInteger i = (NSInteger)tail.count - 1; i >= 0; i--) {
-        NSString *line = tail[(NSUInteger)i];
-        if (![line isKindOfClass:[NSString class]]) continue;
-        NSRange r = [line rangeOfString:@"connect name="];
-        if (r.location == NSNotFound) continue;
-        NSString *rest = [line substringFromIndex:NSMaxRange(r)];
-        NSRange r2 = [rest rangeOfString:@" result=1"];
-        if (r2.location == NSNotFound) continue;
-        NSString *candidate = [rest substringToIndex:r2.location];
-        if (candidate.length) return candidate;
-    }
-    return nil;
-}
+/* 自动选择已关闭；保留符号以兼容旧调用点，不再从日志推断配置。 */
+static NSString *AVRecentSuccessFromLogTail(void) { return nil; }
 
 /* srcfix2: 记录连接失败的配置，短时冷却，避免自动匹配反复撞已失效配置。 */
 static void AVMarkVPNFailed(NSString *name, long errorCode) {
@@ -230,16 +218,8 @@ static NSString *AVPickUsableEnabledVPN(void) {
    否则每 8 秒的 fallback 会把它抹回 LightXtreme VPN / eVPN。
    返回 YES 表示 lastConnectedVPN 发生了变化。 */
 static BOOL AVApplyEnabledVPNFallback(NSString *reason) {
-    NSArray *enabled = sEnabledVPNNames;
-    if (!enabled.count) return NO;
-    NSString *recent = AVRecentConnectedVPN();
-    if (recent.length && !AVIsVPNCooling(recent)) return NO;
-    NSString *chosen = AVPickUsableEnabledVPN();
-    if (!chosen.length) return NO;
-    NSString *before = AVRecentConnectedVPN();
-    AVWriteRecentVPN(chosen, reason);
-    NSString *after = AVRecentConnectedVPN();
-    return after.length && ![after isEqualToString:before ?: @""];
+    (void)reason;
+    return NO;
 }
 
 static id AVSend(id receiver, NSString *selectorName) {
@@ -541,13 +521,13 @@ static void AVScanActiveVPNManagers(void) {
                [details componentsJoinedByString:@", "]]);
     }
     if (edgeName.length) {
-        AVLog([NSString stringWithFormat:@"system vpn edge name=%@ from=%ld to=%ld",
+        AVLog([NSString stringWithFormat:@"system vpn edge name=%@ from=%ld to=%ld (fixed selection retained)",
                edgeName, edgeFrom, edgeTo]);
         if (sFailedVPNs) [sFailedVPNs removeObjectForKey:edgeName];
-        AVWriteRecentVPN(edgeName,
-            [NSString stringWithFormat:@"system vpn status %ld->%ld", edgeFrom, edgeTo]);
-    } else if (!best.length) {
-        AVApplyEnabledVPNFallback(@"enabled config fallback");
+        if ([edgeName isEqualToString:AVSelectedVPN()] && AVStatusActive(edgeTo)) {
+            sWasConnectedBeforeRespring = NO;
+            sStartupStateDecided = YES;
+        }
     }
 }
 
@@ -665,36 +645,54 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
             }
         });
     } else {
-        AVMarkVPNFailed(name, (long)error.code);
+        if (![reason isEqualToString:@"respring"]) AVMarkVPNFailed(name, (long)error.code);
         AVLogConnDiag(name, connection, (long)error.code);
     }
     AVFinish();
-    BOOL didFailover = NO;
     BOOL didSessionRetry = NO;
-    if (!ok) {
-        AVRefreshVPNList();
-        if (!sInFailoverRetry && (long)error.code == 1 &&
-            AVInitHeadlessSession(connection, name, YES).length) {
-            didSessionRetry = YES;
-        } else if (!sInFailoverRetry) {
-            didFailover = AVApplyEnabledVPNFallback(@"connect failed failover");
-        }
+    if (!ok && (long)error.code == 1 &&
+        AVInitHeadlessSession(connection, name, YES).length) {
+        didSessionRetry = YES;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AVObserveStatus();
     });
     if (didSessionRetry) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            sInFailoverRetry = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             AVConnect(reason, YES);
-            sInFailoverRetry = NO;
         });
-    } else if (didFailover) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            sInFailoverRetry = YES;
-            AVConnect(reason, YES);
-            sInFailoverRetry = NO;
+    }
+}
+
+static void AVAttemptRespringRestore(void) {
+    if (!sWasConnectedBeforeRespring || !AVEnabled() || !AVFlag(@"turnOnAfterRespring")) return;
+    NSString *name = AVSelectedVPN();
+    id connection = AVEnsureConnection();
+    long status = AVConnectionStatus(connection);
+    if (AVStatusActive(status)) {
+        AVLog([NSString stringWithFormat:@"respring-restore already-active name=%@ state=%@", name, AVStatusLabel(status)]);
+        sStartupStateDecided = YES;
+        return;
+    }
+    if (sRespringRetryAttempt >= 8) {
+        AVLog([NSString stringWithFormat:@"respring-restore stopped name=%@ attempts=%lu state=%@; fixed selection retained",
+               name, (unsigned long)sRespringRetryAttempt, AVStatusLabel(status)]);
+        sStartupStateDecided = YES;
+        return;
+    }
+    sRespringRetryAttempt++;
+    AVLog([NSString stringWithFormat:@"respring-restore attempt=%lu name=%@ state=%@",
+           (unsigned long)sRespringRetryAttempt, name, AVStatusLabel(status)]);
+    AVConnect(@"respring", YES);
+    if (sRespringRetryAttempt < 8 && !sRespringRetryScheduled) {
+        sRespringRetryScheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            sRespringRetryScheduled = NO;
+            if (sWasConnectedBeforeRespring && !AVStatusActive(AVConnectionStatus(AVEnsureConnection())))
+                AVAttemptRespringRestore();
         });
+    } else if (sRespringRetryAttempt >= 8) {
+        sStartupStateDecided = YES;
     }
 }
 
@@ -1057,7 +1055,9 @@ static void AVRefreshVPNList(void) {
             AVLog([NSString stringWithFormat:@"vpn config ids=%@", [idItems componentsJoinedByString:@", "]]);
             AVLogLoadedManagers();
         }
-        AVApplyEnabledVPNFallback(@"vpn-list enabled");
+        NSString *selected = AVSelectedVPN();
+        AVLog([NSString stringWithFormat:@"fixed-vpn list refreshed selected=%@ available=%d",
+               selected, [names containsObject:selected] ? 1 : 0]);
     });
 }
 
@@ -1322,11 +1322,9 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
             }
             AVLog([NSString stringWithFormat:@"status-notify name=%@ state=%ld(%@)",
                    changedName ?: @"(unknown)", changedStatus, AVStatusLabel(changedStatus)]);
-            if ([changedName isKindOfClass:[NSString class]] && changedName.length && AVStatusActive(changedStatus)) {
-                if (![changedName isEqualToString:AVRecentConnectedVPN() ?: @""]) {
-                    AVWritePref(@"lastConnectedVPN", changedName);
-                    AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (from notify)", changedName]);
-                }
+            if ([changedName isKindOfClass:[NSString class]] && changedName.length && AVStatusActive(changedStatus) &&
+                [changedName isEqualToString:AVSelectedVPN()]) {
+                AVLog([NSString stringWithFormat:@"fixed-vpn active name=%@ (from notify)", changedName]);
             }
             AVObserveStatus();
         }
@@ -1350,24 +1348,24 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         @autoreleasepool {
-            sStartupStateDecided = YES;
             id connection = AVEnsureConnection();
             long status = AVConnectionStatus(connection);
-            BOOL active = AVStatusActive(status);
-            if (active) {
+            if (AVStatusActive(status)) {
                 if (sConnectionName.length && [sConnectionName isEqualToString:sPriorOwnedVPN]) sConnectedByUs = YES;
                 AVRecordConnectionState(status);
+                sStartupStateDecided = YES;
                 AVLog([NSString stringWithFormat:@"respring-restore skipped already-active state=%@", AVStatusLabel(status)]);
                 return;
             }
             if (!AVEnabled() || !AVFlag(@"turnOnAfterRespring") || !sWasConnectedBeforeRespring) {
+                sStartupStateDecided = YES;
                 AVRecordConnectionState(status);
                 AVLog([NSString stringWithFormat:@"respring-restore skipped enabled=%d switch=%d wasConnected=%d",
                        AVEnabled() ? 1 : 0, AVFlag(@"turnOnAfterRespring") ? 1 : 0, sWasConnectedBeforeRespring ? 1 : 0]);
                 return;
             }
-            AVLog(@"auto respring connect (vpn was connected before respring)");
-            AVConnect(@"respring", YES);
+            AVLog(@"auto respring connect (fixed VPN; retry while manager initializes)");
+            AVAttemptRespringRestore();
         }
     });
 }
