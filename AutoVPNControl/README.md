@@ -2,11 +2,12 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
-## What 0.4.26-fixedvpn1 changes
+## What 0.4.26-respringlock changes
 
-- VPN selection is now explicit and fixed in the VPN list. External VPN connection state no longer overwrites the selected profile.
-- Failed connections never fall back to another enabled VPN.
-- Respring restoration waits for SpringBoard startup and retries the same selected VPN up to 8 times at 3-second intervals; errors are logged and the selection is retained.
+- Keeps automatic matching of the most recently connected VPN during normal use.
+- On respring, snapshots and locks the pre-respring VPN name. Retries only that same configuration up to 8 times, 3 seconds apart, while SpringBoard and the VPN manager initialize.
+- Ignores other VPN status changes during the recovery window; matching resumes normally after successful recovery or the retry limit.
+- Connection failure does not trigger fallback to a different enabled VPN.
 
 ## What 0.4.8 changes
 

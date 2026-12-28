@@ -12,20 +12,18 @@ static id AVReadPrefObject(NSString *key) {
     return result;
 }
 
-#pragma mark - Fixed VPN selection
+#pragma mark - VPN observation list (read-only)
 
 @interface AVVPNListController : UITableViewController
 @property (nonatomic, strong) NSArray *names;
-@property (nonatomic, copy) NSString *selectedName;
 @end
 
 @implementation AVVPNListController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"手动选择 VPN";
+    self.title = @"本机已配置 VPN";
     self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.selectedName = AVReadPrefObject(@"lastConnectedVPN");
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                                                                              target:self
                                                                              action:@selector(refreshList)];
@@ -78,7 +76,7 @@ static id AVReadPrefObject(NSString *key) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.names.count)
         return @"未读取到 VPN 配置。请确认系统“设置 → VPN”中已有配置，然后返回桌面等待几秒，再回来点右上角刷新。";
-    return @"点选一个配置作为固定目标；自动连接、注销恢复和手动连接都只使用此配置，不会因失败自动切换。";
+    return @"仅用于查看本机已配置的 VPN，点击不会选择或连接。自动匹配跟随最近在系统中连接过的 VPN。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -90,22 +88,13 @@ static id AVReadPrefObject(NSString *key) {
     }
     NSString *name = indexPath.row < (NSInteger)self.names.count ? self.names[indexPath.row] : @"";
     cell.textLabel.text = name;
-    BOOL selected = [name isEqualToString:self.selectedName ?: @""];
-    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:NO];
-    if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.names.count) return;
-    NSString *name = self.names[(NSUInteger)indexPath.row];
-    self.selectedName = name;
-    CFPreferencesSetAppValue(CFSTR("lastConnectedVPN"), (__bridge CFStringRef)name, CFSTR("com.15set.autovpncontrol"));
-    CFPreferencesAppSynchronize(CFSTR("com.15set.autovpncontrol"));
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-        CFSTR("com.15set.autovpncontrol.refreshvpns"), NULL, NULL, true);
-    [tableView reloadData];
 }
 
 @end
