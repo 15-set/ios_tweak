@@ -2,7 +2,7 @@ name: build-autovpn-control
 
 on:
   push:
-    branches: [autovpn-control-src]
+    branches: [autovpn-control-src, avpn-fixed-retry]
     paths:
       - 'AutoVPNControl/**'
       - '.github/workflows/build-autovpn-control.yml'
