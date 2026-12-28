@@ -244,10 +244,15 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 }
 
 #include "K23Match.h"
+#include "K26Mini.h"
 
 %hook SBFTouchPassThroughView
 - (void)didMoveToWindow {
     %orig;
+    if (k26Targets && !((UIView *)self).window && [k26Targets containsObject:(UIView *)self]) {
+        [((UIView *)self).layer removeAnimationForKey:k26Key];
+        [k26Targets removeObject:(UIView *)self];
+    }
     if ((UIView *)self==sfrMatchedWrapper && !((UIView *)self).window) sfrClearMatch();
 }
 %end
@@ -318,10 +323,15 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         ++k25count;
         k25Frame(ev,-1,t,sfrActiveFolderView,icon,nil,alreadyAnimating);
     }
+    k26Clear();
     sfrClearMatch();
     %orig;
     if (fraction==0.0 && delay==0.0 && icon && icon==sfrActiveFolderIcon) {
         @try { sfrCloseMatch(icon,alreadyAnimating); } @catch (NSException *e) {}
+    }
+    if (fraction==0.0 && ev==k25epoch) {
+        @try { k26Close(sfrActiveFolderIcon ?: icon,ev); }
+        @catch (NSException *e) { k26Clear(); sfrLogOnce(1<<11,"SFR26 close error"); }
     }
     if(trace && ev==k25epoch) k25Follow(ev,t,alreadyAnimating,sfrActiveFolderIcon ?: icon);
     if (sfrActiveFolderView) sfrApplyTree(sfrActiveFolderView);
@@ -344,5 +354,5 @@ static BOOL sfrIsInsideFolder(UIView *v) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING25 START unique=layertrace");
+    sfrLogDirect("SFR KING26 START unique=mini");
 }
