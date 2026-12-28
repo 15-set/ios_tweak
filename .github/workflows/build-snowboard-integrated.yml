@@ -1,8 +1,8 @@
-name: build-snowboard-integrated-king27-radius
+name: build-snowboard-integrated-king29-sync
 
 on:
   push:
-    branches: [snowboard-king27-radius]
+    branches: [snowboard-king29-sync]
   workflow_dispatch:
 
 permissions:
@@ -60,31 +60,8 @@ jobs:
           grep -qw arm64 "$RUNNER_TEMP/lipo.txt"
           grep -qw arm64e "$RUNNER_TEMP/lipo.txt"
 
-      - name: 合入 SnowBoard RootHide 安装包
-        timeout-minutes: 8
-        run: |
-          set -e
-          curl -fL --retry 3 --retry-all-errors --max-time 180 \
-            "https://raw.githubusercontent.com/${{ github.repository }}/main/debs/com.dao.snowboard_1.5.37-Beta4_iphoneos-arm64e.deb" \
-            -o "$RUNNER_TEMP/snowboard-original.deb"
-          P="$RUNNER_TEMP/KingSnowPrefs"
-          xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -miphoneos-version-min=15.0 -fobjc-arc -fblocks -framework Foundation -framework CoreFoundation -framework UIKit -bundle -Wl,-undefined,dynamic_lookup -o "$P" SBFolderRound/KingSnowRoot.m
-          ldid -S "$P"
-          lipo "$P" -verify_arch arm64 arm64e
-          DEB="$RUNNER_TEMP/com.dao.snowboard_1.5.37-Beta4-king27-radius_iphoneos-arm64e.deb"
-          python3 SBFolderRound/pack23.py "$RUNNER_TEMP/snowboard-original.deb" "$RUNNER_TEMP/SBFolderRound.dylib" "$P" "$DEB"
-          python3 SBFolderRound/verify23.py "$RUNNER_TEMP/snowboard-original.deb" "$DEB" "$RUNNER_TEMP/SBFolderRound.dylib" "$P"
-          strings "$RUNNER_TEMP/SBFolderRound.dylib" > "$RUNNER_TEMP/strings.txt"
-          grep -F 'SFR KING27 START' "$RUNNER_TEMP/strings.txt"
-          grep -F 'SFR25 frame event=' "$RUNNER_TEMP/strings.txt"
-          echo "DEB=$DEB" >> "$GITHUB_ENV"
-
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: snowboard-integrated
-          path: |
-            ${{ env.DEB }}
-            ${{ runner.temp }}/SBFolderRound.dylib
-            ${{ runner.temp }}/KingSnowPrefs
+          name: king29-sync
+          path: ${{ runner.temp }}/SBFolderRound.dylib
           if-no-files-found: error

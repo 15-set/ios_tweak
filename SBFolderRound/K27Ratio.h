@@ -7,3 +7,8 @@ static double k27Ratio(double visible,double small,double large,double radius) {
     double ratio=(1-t)*closed+t*opened;
     return ratio<0?0:(ratio>.5?.5:ratio);
 }
+
+static double k29Scale(int closing,double measured,double pref) {
+    if (closing && measured>=.299 && measured<=1.501) return measured;
+    return pref>=.299 && pref<=1.501 ? pref : 1.0;
+}

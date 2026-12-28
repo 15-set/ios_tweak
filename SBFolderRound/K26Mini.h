@@ -6,7 +6,7 @@ static void k26Clear(void) {
     k26Targets=nil;
     for (UIView *v in old.allObjects) [v.layer removeAnimationForKey:k26Key];
 }
-static void k26Close(UIView *root, unsigned ev) {
+static void k26Close(UIView *root, unsigned ev, CGFloat *measured) {
     UIView *shell=root.superview;
     if (!root.window || ![root isKindOfClass:NSClassFromString(@"SBFolderIconImageView")] ||
         ![shell isKindOfClass:NSClassFromString(@"SBFTouchPassThroughView")] ||
@@ -21,7 +21,9 @@ static void k26Close(UIView *root, unsigned ev) {
         NSValue *end=((CAKeyframeAnimation *)anim).values.lastObject;
         s=end.CATransform3DValue.m11;
     }
-    if (!isfinite(s) || s<.299 || s>1.501 || fabs(s-1)<.002) return;
+    if (!isfinite(s) || s<.299 || s>1.501) return;
+    *measured=s;
+    if (fabs(s-1)<.002) return;
     NSMutableArray<UIView *> *targets=[NSMutableArray array];
     unsigned seen=0, busy=0;
     for (UIView *container in root.subviews) for (UIView *clip in container.subviews) {
@@ -62,7 +64,7 @@ static void k26Close(UIView *root, unsigned ev) {
         }
     }
     static unsigned logged=0;
-    if (logged++<24) {
+    if (logged++<80) {
         NSString *msg=[NSString stringWithFormat:@"SFR26 close event=%u scale=%.4f seen=%u applied=%lu busy=%u",ev,s,seen,(unsigned long)targets.count,busy];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{ sfrLogDirect(msg.UTF8String); });
     }

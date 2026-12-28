@@ -24,6 +24,7 @@ static void k27Paint(UIView *v, CGFloat ratio) {
 @property(nonatomic) double start;
 @property(nonatomic) unsigned frames;
 @property(nonatomic) CGFloat scale;
+@property(nonatomic) CGFloat radius;
 @end
 @implementation SFR27BackgroundSync
 - (void)tick:(CADisplayLink *)link {
@@ -55,7 +56,7 @@ static void k27Paint(UIView *v, CGFloat ratio) {
         CGFloat expanded=MIN(clip.bounds.size.width,clip.bounds.size.height);
         CGFloat closed=MIN(small.bounds.size.width,small.bounds.size.height)*self.scale;
         if (!isfinite(side+expanded+closed) || side<=0 || closed<=0 || expanded<=closed) return;
-        CGFloat ratio=k27Ratio(side,closed,expanded,sfrCorner);
+        CGFloat ratio=k27Ratio(side,closed,expanded,self.radius);
         [CATransaction begin];
         @try {
             [CATransaction setDisableActions:YES];
@@ -63,26 +64,22 @@ static void k27Paint(UIView *v, CGFloat ratio) {
             k27Paint(bg,ratio); k27Paint(material,ratio);
         } @finally { [CATransaction commit]; }
         unsigned n=self.frames++;
-        if (self.epoch<=80 && (n==0 || n==6 || n==16 || n==26)) {
-            NSString *line=[NSString stringWithFormat:@"SFR27 frame event=%u close=%d n=%u size=%.3f corner=%.2f side=%.2f target=%.4f small=%.2f clip=%.2f prevSmall=%.2f prevClip=%.2f",self.epoch,self.closing,n,self.scale,sfrCorner,side,ratio,small.layer.cornerRadius,clip.layer.cornerRadius,p.cornerRadius,clip.layer.presentationLayer.cornerRadius];
+        if (self.epoch<=160 && (n==0 || n==6 || n==16 || n==26)) {
+            NSString *line=[NSString stringWithFormat:@"SFR29 frame event=%u close=%d n=%u size=%.3f corner=%.2f side=%.2f target=%.4f small=%.2f clip=%.2f prevSmall=%.2f prevClip=%.2f",self.epoch,self.closing,n,self.scale,self.radius,side,ratio,small.layer.cornerRadius,clip.layer.cornerRadius,p.cornerRadius,clip.layer.presentationLayer.cornerRadius];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{sfrLogDirect(line.UTF8String);});
         }
     } @catch(NSException *e) { [link invalidate]; sfrLogOnce(1<<13,"SFR27 tick error"); }
 }
 @end
-static void k27Start(UIView *root,unsigned ev,BOOL closing) {
+static void k27Start(UIView *root,unsigned ev,BOOL closing, CGFloat measured) {
     if (!sfrEnabled || ![root isKindOfClass:NSClassFromString(@"SBFolderIconImageView")]) return;
     SFR27BackgroundSync *job=[SFR27BackgroundSync new];
     job.root=root; job.epoch=ev; job.start=CACurrentMediaTime(); job.closing=closing;
-    job.scale=k27Size;
-    UIView *shell=root.superview;
-    if (closing && shell && shell==sfrMatchedWrapper) {
-        CAAnimation *match=[shell.layer animationForKey:kMatch];
-        if ([match isKindOfClass:CAKeyframeAnimation.class]) {
-            NSValue *end=((CAKeyframeAnimation *)match).values.lastObject;
-            CGFloat measured=end.CATransform3DValue.m11;
-            if (measured>=.299 && measured<=1.501) job.scale=measured;
-        }
+    job.radius=sfrCorner;
+    job.scale=k29Scale(closing, measured, k27Size);
+    if (ev<=160) {
+        NSString *line=[NSString stringWithFormat:@"SFR29 sync event=%u close=%d pref=%.3f measured=%.3f size=%.3f corner=%.2f t=%.3f",ev,closing,k27Size,measured,job.scale,job.radius,job.start];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{sfrLogDirect(line.UTF8String);});
     }
     CADisplayLink *link=[CADisplayLink displayLinkWithTarget:job selector:@selector(tick:)];
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];

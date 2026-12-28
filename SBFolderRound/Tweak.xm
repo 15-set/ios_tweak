@@ -84,21 +84,37 @@ static id sfrPrefFromFiles(NSString *key) {
     return nil;
 }
 
-static id sfrPrefValue(NSString *key) {
-    id v = sfrPrefFromFiles(key);
-    if (v) return v;
-    CFPropertyListRef p = CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)key, (__bridge CFStringRef)SFR_DOMAIN);
-    if (p) return CFBridgingRelease(p);
-    return nil;
+@protocol K29ReadOnlyPrefs
++ (id)getPrefForKey:(NSString *)key;
+@end
+static Class<K29ReadOnlyPrefs> k29Reader(void) {
+    Class c=NSClassFromString(@"SnowBoardPreferencesManager");
+    Method m=class_getClassMethod(c,@selector(getPrefForKey:));
+    char type[8]={0};
+    if (!m || method_getNumberOfArguments(m)!=3) return Nil;
+    method_getReturnType(m,type,sizeof(type));
+    if(type[0]!='@') return Nil;
+    method_getArgumentType(m,2,type,sizeof(type));
+    return type[0]=='@' ? (Class<K29ReadOnlyPrefs>)c : Nil;
 }
-
+static unsigned k29Sources;
+static id sfrPrefValue(NSString *key) {
+    @try {
+        id n=[k29Reader() getPrefForKey:key];
+        if ([n isKindOfClass:NSNumber.class]) { k29Sources|=1; return n; }
+    } @catch(NSException *e) {}
+    id cf=CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,(__bridge CFStringRef)SFR_DOMAIN));
+    if ([cf isKindOfClass:NSNumber.class]) { k29Sources|=2; return cf; }
+    k29Sources|=4;
+    return sfrPrefFromFiles(key);
+}
 static void sfrReloadPrefs(BOOL force) {
     double now = sfrNow();
     if (!force && !sfrForceReload && (now - sfrLastReloadTime) < 0.25) return;
     sfrLastReloadTime = now;
     sfrForceReload = NO;
     @try {
+        k29Sources=0;
         id ev = sfrPrefValue(SFR_KEY_ENABLE);
         BOOL enableOn = [ev isKindOfClass:[NSNumber class]] ? [ev boolValue] : NO;
         id fv = sfrPrefValue(SFR_KEY_FORCE);
@@ -116,7 +132,7 @@ static void sfrReloadPrefs(BOOL force) {
         sfrCorner = r;
         k27Size=scale;
         static NSString *last=nil;
-        NSString *msg27=[NSString stringWithFormat:@"SFR27 prefs enabled=%d corner=%.2f custom=%d size=%.3f",sfrEnabled,r,custom,scale];
+        NSString *msg27=[NSString stringWithFormat:@"SFR29 prefs sources=%u enabled=%d corner=%.2f custom=%d size=%.3f",k29Sources,sfrEnabled,r,custom,scale];
         if (![last isEqualToString:msg27]) { last=msg27; sfrLogDirect(msg27.UTF8String); }
         char msg[200];
         snprintf(msg, sizeof(msg), "SFR 2.2.10 PREFS enabled=%d corner=%.1f (domain=%s)",
@@ -330,7 +346,7 @@ static BOOL sfrIsInsideFolder(UIView *v) {
 %hook SBFolderIconZoomAnimator
 - (void)_performAnimationToFraction:(double)fraction withCentralAnimationSettings:(id)settings delay:(double)delay alreadyAnimating:(BOOL)alreadyAnimating sharedCompletion:(id)completion {
     if (![NSThread isMainThread]) { %orig; return; }
-    sfrReloadPrefs(NO);
+    if(fraction==0 || fraction==1) sfrReloadPrefs(YES); else sfrReloadPrefs(NO);
     UIView *icon=sfrActiveFolderIcon;
     unsigned ev=++k25epoch;
     BOOL trace=fraction==0.0 && k25count<4;
@@ -345,12 +361,13 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     if (fraction==0.0 && delay==0.0 && icon && icon==sfrActiveFolderIcon) {
         @try { sfrCloseMatch(icon,alreadyAnimating); } @catch (NSException *e) {}
     }
+    CGFloat k29Measured=0;
     if (fraction==0.0 && ev==k25epoch) {
-        @try { k26Close(sfrActiveFolderIcon ?: icon,ev); }
+        @try { k26Close(sfrActiveFolderIcon ?: icon,ev,&k29Measured); }
         @catch (NSException *e) { k26Clear(); sfrLogOnce(1<<11,"SFR26 close error"); }
     }
     if (ev==k25epoch && (fraction==0 || fraction==1)) {
-        @try { k27Start(sfrActiveFolderIcon ?: icon,ev,fraction==0); }
+        @try { k27Start(sfrActiveFolderIcon ?: icon,ev,fraction==0,k29Measured); }
         @catch(NSException *e) { sfrLogOnce(1<<12,"SFR27 start error"); }
     }
     if(trace && ev==k25epoch) k25Follow(ev,t,alreadyAnimating,sfrActiveFolderIcon ?: icon);
@@ -368,11 +385,13 @@ static BOOL sfrIsInsideFolder(UIView *v) {
     CFNotificationCenterRef nc = CFNotificationCenterGetDarwinNotifyCenter();
     if (nc) {
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
+            CFSTR("com.spark.snowboard.refreshNow"), NULL, CFNotificationSuspensionBehaviorCoalesce);
+        CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refresh"), NULL, CFNotificationSuspensionBehaviorCoalesce);
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshAllIcons"), NULL, CFNotificationSuspensionBehaviorCoalesce);
         CFNotificationCenterAddObserver(nc, NULL, sfrNotify,
             CFSTR("com.spark.snowboard.refreshComplete"), NULL, CFNotificationSuspensionBehaviorCoalesce);
     }
-    sfrLogDirect("SFR KING27 START unique=radius");
+    sfrLogDirect("SFR KING29 START unique=sync");
 }
