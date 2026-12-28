@@ -2,7 +2,7 @@ name: build-snowboard-integrated-king29-sync
 
 on:
   push:
-    branches: [snowboard-king29-sync]
+    branches: [snowboard-king29-guard1]
   workflow_dispatch:
 
 permissions:

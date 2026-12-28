@@ -202,75 +202,62 @@ static void sfrRoundOneLayer(CALayer *layer, CGRect bounds) {
     } @catch (NSException *e) {}
 }
 
-// ---- 白名单：只改文件夹【背景视觉层】，绝不碰图标/文字/角标/九宫格容器 ----
-static BOOL sfrIsFolderVisual(const char *cn, BOOL isRoot, CALayer *layer) {
-    (void)layer;
-    if (!cn) return NO;
-    if (strstr(cn, "SBIcon")) return NO;
-    if (strstr(cn, "SBFolderIcon")) return NO;
-    if (strstr(cn, "SBFTouchPassThrough")) return NO;
-    if (strstr(cn, "Legibility") || strstr(cn, "Label") || strstr(cn, "Text")) return NO;
-    if (strstr(cn, "PageControl") || strstr(cn, "Badge") || strstr(cn, "GridWrapper")) return NO;
-    if (strstr(cn, "SBFloatyFolderBackgroundClipView")) return YES;
-    if (strstr(cn, "SBFolderBackgroundView")) return YES;
-    if (strstr(cn, "sparkFolderBackgroundLayer")) return YES;
-    if (strstr(cn, "sb_folderBackgroundLayer")) return YES;
-    if (strstr(cn, "SBFloatyFolderView")) return isRoot ? NO : YES;
-    if (strstr(cn, "MTMaterialView")) return YES;
-    return NO;
+// A skipped view must also fence off its descendants. Do not treat
+// an entire folder window as a background or recurse into UIView layers.
+static BOOL sfrContent(const char *n) {
+    return !n || strstr(n,"SBIcon") || strstr(n,"SBFolderIcon") ||
+           strstr(n,"CloseBox") || strstr(n,"Badge") || strstr(n,"Button") ||
+           strstr(n,"Accessory") || strstr(n,"Widget") || strstr(n,"Delete") ||
+           strstr(n,"Remove") || strstr(n,"GridWrapper") || strstr(n,"ScrollView") ||
+           strstr(n,"Label") || strstr(n,"TextField") || strstr(n,"PageControl");
 }
-
-// ---- 递归处理 CALayer 子树 ----
-static void sfrFixLayerTree(CALayer *layer, BOOL isRoot, int depth) {
-    if (!layer || depth > 12) return;
+static BOOL sfrBackground(const char *n) {
+    return n && (!strcmp(n,"SBFolderBackgroundView") ||
+                 !strcmp(n,"SBFloatyFolderBackgroundClipView"));
+}
+static BOOL sfrNamedLayer(const char *n) {
+    return n && (!strcmp(n,"sparkFolderBackgroundLayer") ||
+                 !strcmp(n,"sb_folderBackgroundLayer"));
+}
+// Positive ownership, not just an ancestor somewhere in the window.
+static BOOL sfrMaterialOwner(const char *n) {
+    return sfrBackground(n) || (n && !strcmp(n,"SBFolderIconImageView"));
+}
+static BOOL sfrIsInsideFolder(UIView *v) {
+    if (!sfrEnabled || !v) return NO;
     @try {
-        const char *cn = object_getClassName(layer) ?: "";
-        if (sfrIsFolderVisual(cn, isRoot, layer)) sfrRoundOneLayer(layer, layer.bounds);
-        NSArray *subs = layer.sublayers ?: @[];
-        for (NSUInteger i = 0; i < subs.count; i++) {
-            CALayer *sub = [subs objectAtIndex:i];
-            if ([sub isKindOfClass:[CALayer class]]) sfrFixLayerTree(sub, NO, depth + 1);
-        }
-    } @catch (NSException *e) {}
+        UIView *owner=v.superview;
+        if (!owner || !sfrMaterialOwner(object_getClassName(owner))) return NO;
+        if (sfrBackground(object_getClassName(owner))) return YES;
+        return [owner respondsToSelector:@selector(backgroundView)] &&
+               [(id)owner backgroundView] == v;
+    } @catch (NSException *exception) { return NO; }
 }
-
-// ---- 遍历 UIView 树：全树直接写；每个 layer 由 sfrRoundOneLayer 幂等去重 ----
 static void sfrApplyTree(UIView *root) {
-    if (!sfrEnabled || !root || ![root isKindOfClass:[UIView class]]) return;
+    if (!sfrEnabled || ![root isKindOfClass:[UIView class]]) return;
     @try {
-        NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
-        NSInteger budget = 200;
-        for (NSUInteger i = 0; i < queue.count && budget-- > 0; i++) {
-            UIView *v = [queue objectAtIndex:i];
-            if (![v isKindOfClass:[UIView class]]) continue;
-            const char *cn = object_getClassName(v) ?: "";
-            if (sfrIsFolderVisual(cn, (v == root), v.layer)) sfrRoundOneLayer(v.layer, v.bounds);
-            sfrFixLayerTree(v.layer, NO, 0);
-            for (UIView *s in [v subviews]) {
-                if ([s isKindOfClass:[UIView class]]) [queue addObject:s];
+        NSMutableArray *queue=[NSMutableArray arrayWithObject:root];
+        for (NSUInteger i=0; i<queue.count && i<200; i++) {
+            UIView *v=queue[i];
+            const char *cn=object_getClassName(v);
+            if (sfrContent(cn)) continue;
+            BOOL bg=sfrBackground(cn);
+            BOOL material=strstr(cn,"MTMaterialView")!=NULL;
+            if (material && !sfrIsInsideFolder(v)) continue;
+            if (bg || material) sfrRoundOneLayer(v.layer,v.bounds);
+            if (bg || material || !strcmp(cn,"SBFloatyFolderView")) {
+                // Inspect only the owner's own named layers, not child views.
+                for (CALayer *l in v.layer.sublayers) {
+                    if (sfrNamedLayer(object_getClassName(l))) sfrRoundOneLayer(l,l.bounds);
+                }
+            }
+            if (material) continue;
+            for (UIView *child in v.subviews) {
+                if (queue.count>=200) break;
+                [queue addObject:child];
             }
         }
-
-    } @catch (NSException *e) {}
-}
-
-static BOOL sfrIsInsideFolder(UIView *v) {
-    UIView *cur = v;
-    int depth = 0;
-    BOOL sawFolder = NO;
-    @try {
-        while (cur != nil && depth++ < 12) {
-            const char *cn = object_getClassName(cur) ?: "";
-            if (strstr(cn, "SBIcon") || strstr(cn, "SBFolderIcon") ||
-                strstr(cn, "SBFloatyFolderScrollView") ||
-                strstr(cn, "Legibility") || strstr(cn, "Label")) return NO;
-            if (strstr(cn, "SBFloatyFolderBackgroundClipView") ||
-                strstr(cn, "SBFolderBackgroundView") ||
-                strstr(cn, "SBFloatyFolderView")) sawFolder = YES;
-            cur = cur.superview;
-        }
-    } @catch (NSException *e) {}
-    return sawFolder;
+    } @catch (NSException *exception) {}
 }
 
 #include "K23Match.h"
