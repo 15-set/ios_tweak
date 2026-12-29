@@ -35,9 +35,9 @@ def load_plist(rel):
 
 filt = load_plist("JianChang.plist")
 bundles = filt.get("Filter", {}).get("Bundles", [])
-if bundles != ["com.apple.SpringBoard"] or set(filt.get("Filter", {}).keys()) != {"Bundles"}:
-    fail("filter scope must be Bundles=[com.apple.SpringBoard] only: %r" % filt)
-print("2) injection scope OK (Bundles=com.apple.SpringBoard, no Classes)")
+if bundles != ["com.apple.springboard"] or set(filt.get("Filter", {}).keys()) != {"Bundles"}:
+    fail("filter scope must be Bundles=[com.apple.springboard] only: %r" % filt)
+print("2) injection scope OK (Bundles=com.apple.springboard, no Classes)")
 
 root_pl = load_plist("prefs/Resources/Root.plist")
 cells = root_pl["items"]
@@ -59,17 +59,17 @@ print("3) settings plists OK (3 switches, 2 defaults off, reset button, PS entry
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.3"), ("Architecture", "iphoneos-arm64e"),
+             ("Version", "1.0.5"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate, preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
-if "firmware" in control or "com.apple.SpringBoard" in control:
+if "firmware" in control or "com.apple.springboard" in control:
     fail("control must not contain firmware or filter strings")
 mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
 if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
     fail("Makefile roothide/arm64+arm64e/iOS15/prefs config mismatch")
 assert "ARCHS = arm64 arm64e" in open("prefs/Makefile").read()
-assert info["CFBundleVersion"] == "1.0.3"
+assert info["CFBundleVersion"] == "1.0.5"
 print("4) control & Makefile OK")
 
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()
@@ -88,6 +88,8 @@ if "@synchronized" in tweak or "OSSpinLock" in tweak or "os_unfair_lock" in twea
 assert tweak.count("becomeFirstResponder")==1 and "dispatch_once(" in tweak
 assert entry["icon"]=="icon.png" and all(os.path.isfile("prefs/Resources/icon"+suffix+".png") for suffix in ("","@2x","@3x"))
 assert "JCWarmOnce\"),NO" in tweak and "showResult:" in open("prefs/JianChangPrefs.xm").read()
+assert 'bundleIdentifier isEqualToString:@"com.apple.springboard"' in tweak
+assert bundles==['com.apple.springboard'] and 'com.apple.SpringBoard' not in tweak
 print("5) Tweak.xm static safety OK (no timers/keepalive/global injection/locks/bad paths)")
 
 for script in ["postinst", "prerm"]:

@@ -10,7 +10,7 @@
 			<key>footerText</key>
 			<string>开启后请注销。解锁并停在桌面，当前键盘会短暂弹出一次。预热期间请勿输入。</string>
 			<key>label</key>
-			<string>键畅 1.0.3 · 实验版</string>
+			<string>键畅 1.0.5 · 实验版</string>
 		</dict>
 		<dict>
 			<key>cell</key>

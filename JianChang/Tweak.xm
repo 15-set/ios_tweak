@@ -24,7 +24,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.3] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.5] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -43,17 +43,42 @@ static JCScreen screenJC(void){
   return JCHome;
  }@catch(NSException *ex){return JCUnknown;}
 }
-static UIWindow *homeWindow(void){
- for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
-  if(![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive)continue;
-  UIWindowScene *ws=(UIWindowScene *)scene;
-  if(ws.screen!=UIScreen.mainScreen)continue;
-  for(UIWindow *w in ws.windows){
-   if(w.isKeyWindow && !w.hidden && w.alpha>.9 && w.windowLevel==UIWindowLevelNormal && w.rootViewController && !w.rootViewController.presentedViewController)return w;
-  }
+// UIKit still supports SpringBoard windows not associated with a scene on iOS 15.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static UIWindow *homeWindow(NSString **detail){
+ UIApplication *app=UIApplication.sharedApplication;
+ NSMutableOrderedSet<UIWindow *> *pool=[NSMutableOrderedSet orderedSet];
+ NSUInteger active=0,visible=0,keys=0;
+ for(UIScene *sc in app.connectedScenes){
+  if(![sc isKindOfClass:UIWindowScene.class] || sc.activationState!=UISceneActivationStateForegroundActive)continue;
+  UIWindowScene *ws=(UIWindowScene *)sc;
+  if(ws.screen==UIScreen.mainScreen){active++;[pool addObjectsFromArray:ws.windows];}
  }
- return nil;
+ if(app.keyWindow)[pool addObject:app.keyWindow];
+ [pool addObjectsFromArray:app.windows];
+ NSString *reason=@"没有可见主窗口";
+ UIWindow *chosen=nil;
+ for(UIWindow *w in pool){
+  if(w.screen!=UIScreen.mainScreen || w.hidden || w.alpha<0.9 || !w.userInteractionEnabled || CGRectIsEmpty(w.bounds))continue;
+  visible++;
+  if(!w.isKeyWindow)continue;
+  keys++;
+  NSString *name=NSStringFromClass(w.class);
+  NSString *kind=name.lowercaseString;
+  reason=[NSString stringWithFormat:@"%@ 层级%.0f",name,(double)w.windowLevel];
+  if(w.windowScene && w.windowScene.activationState!=UISceneActivationStateForegroundActive){reason=[reason stringByAppendingString:@" 非前台"];continue;}
+  if(w.rootViewController.presentedViewController){reason=[reason stringByAppendingString:@" 有弹层"];continue;}
+  BOOL home=[kind containsString:@"homescreen"] || [kind containsString:@"iconwindow"] || [NSStringFromClass(w.rootViewController.class).lowercaseString containsString:@"homescreen"];
+  if([kind containsString:@"alert"] || [kind containsString:@"lockscreen"] || [kind containsString:@"cover"] || [kind containsString:@"keyboard"] || [kind containsString:@"texteffects"] || [kind containsString:@"overlay"] || [kind containsString:@"statusbar"])continue;
+  if(!home && (w.windowLevel!=UIWindowLevelNormal || !w.rootViewController))continue;
+  if(CGRectGetWidth(w.bounds)<UIScreen.mainScreen.bounds.size.width*0.85 || CGRectGetHeight(w.bounds)<UIScreen.mainScreen.bounds.size.height*0.85)continue;
+  if(!chosen || home)chosen=w;
+ }
+ if(detail)*detail=[NSString stringWithFormat:@"前台场景%lu，窗口%lu，可见%lu，主窗口%lu。%@",(unsigned long)active,(unsigned long)pool.count,(unsigned long)visible,(unsigned long)keys,reason];
+ return chosen;
 }
+#pragma clang diagnostic pop
 static BOOL hasEditor(UIView *v){
  if(v.isFirstResponder && [v conformsToProtocol:@protocol(UIKeyInput)])return YES;
  for(UIView *child in v.subviews)if(hasEditor(child))return YES;
@@ -133,8 +158,12 @@ static JCOnce *session;
    }
   }else if(s!=JCHome){[self finish:@"已取消：离开桌面或重新锁屏"];return;}
   if(phase==JCDelay && t-firstHome>=delay){
-   UIWindow *w=homeWindow();
-   if(!w){[self finish:@"已跳过：没有可用的桌面主窗口"];return;}
+   NSString *detail=nil;
+   UIWindow *w=homeWindow(&detail);
+   if(!w){
+    if(t-firstHome<delay+1.5){afterJC(0.15,^{[session tick];});return;}
+    [self finish:[@"未请求键盘：" stringByAppendingString:detail]];return;
+   }
    [self request:w];
   }else if(phase==JCRequested){
    if(!host.isKeyWindow || !field.isFirstResponder){[self finish:@"已中止：焦点已改变"];return;}
@@ -178,7 +207,7 @@ static void installJC(void){
 }
 %ctor {
  @autoreleasepool {
-  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SpringBoard"])return;
+  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   dispatch_async(dispatch_get_main_queue(),^{
    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){installJC();return;}
    __block id observer=nil;
