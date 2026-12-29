@@ -4,12 +4,13 @@ ARCHS = arm64
 
 include $(THEOS)/makefiles/common.mk
 
-PREFS_NAME = JianChangPrefs
+BUNDLE_NAME = JianChangPrefs
 JianChangPrefs_FILES = JianChangPrefs.xm
 JianChangPrefs_FRAMEWORKS = Foundation UIKit
 # Preferences 是私有框架，Xcode SDK 不含；用 stubs/ 下的头与 stub dylib 编译链接，
 # install_name 指向真机真实路径，运行时由系统 Preferences.framework 提供实现。
 JianChangPrefs_CFLAGS = -fobjc-arc -Wno-unused-parameter -I../stubs
 JianChangPrefs_LDFLAGS += -F../stubs -framework Preferences
+JianChangPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
-include $(THEOS_MAKE_PATH)/preference_bundle.mk
+include $(THEOS_MAKE_PATH)/bundle.mk
