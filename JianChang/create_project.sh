@@ -8,10 +8,10 @@ mkdir -p "$DEST/prefs/Resources" "$DEST/stubs/Preferences"
 cat > "$DEST/Makefile" <<'JC_EOF'
 # JianChang / 键畅 — Theos rootless Makefile
 # 目标：iPhone 13 Pro Max / iOS 15.3.1 / Dopamine 2.4.9.25 / RootHide / ElleKit
-# 只编 arm64（rootless），最低目标 iOS 15.0，不依赖任何第三方引擎
+# 双架构 arm64 + arm64e（rootless），最低目标 iOS 15.0，不依赖任何第三方引擎
 
 TARGET := iphone:clang:latest:15.0
-ARCHS = arm64
+ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
@@ -35,8 +35,8 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.0
-Architecture: iphoneos-arm64
+Version: 1.0.1
+Architecture: iphoneos-arm64e
 Description: 键畅 — 缓解 respring 后第三方输入法首次弹出卡顿的保守优化。仅注入 SpringBoard，启动稳定 15 秒后记录一次轻量状态，不保活、不主动拉起键盘。
 Maintainer: King
 Author: King
@@ -74,14 +74,8 @@ cat > "$DEST/Tweak.xm" <<'JC_EOF'
 @end
 
 static NSString *const kJCDomain  = @"com.local.jianchang";
-// RootHide 兼容软链 + 设备真实隐根路径（绝不拼接软链下的 var/mobile 路径）
 static NSString *const kJCPathLink = @"/var/jb/Library/Preferences/com.local.jianchang.plist";
-static NSString *const kJCPathReal = @"/var/containers/Bundle/Application/.jbroot-68F6BD9E326342AE/Library/Preferences/com.local.jianchang.plist";
 static const NSTimeInterval kJCIdleDelay = 15.0;
-
-static char kJCLoadTimeKey;
-static char kJCAppearTimeKey;
-static char kJCLayoutStateKey;
 
 // 偏好真相源：cfprefsd 域优先；清缓存/沙盒读不到时回退真实 plist 文件
 static id JCPrefValue(NSString *key, id fallback) {
@@ -92,12 +86,8 @@ static id JCPrefValue(NSString *key, id fallback) {
         value = CFBridgingRelease(CFPreferencesCopyAppValue(cfKey, domain));
     }
     if (value == nil) {
-        NSArray<NSString *> *paths = @[kJCPathLink, kJCPathReal];
-        for (NSString *path in paths) {
-            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
-            value = dict[key];
-            if (value != nil) break;
-        }
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kJCPathLink];
+        value = dict[key];
     }
     return value ?: fallback;
 }
@@ -146,103 +136,11 @@ static void JCLogLine(NSString *fmt, ...) {
 %end
 %end
 
-// 键盘生命周期代码保留：独立分组，仅在非 SpringBoard 进程才 %init。
-// 当前 filter 只注入 SpringBoard，本节在真机上完全不注册 swizzle。
-// 等确认具体第三方键盘扩展 Bundle ID 后，单独建过滤 plist 再启用，禁止编造 Bundle ID。
-%group JCKeyboardLifecycle
-%hook UIInputViewController
-- (void)viewDidLoad {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        objc_setAssociatedObject(self, &kJCLoadTimeKey, @(start), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"viewDidLoad %.2f ms", (CFAbsoluteTimeGetCurrent() - start) * 1000.0);
-    }
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        NSNumber *load = objc_getAssociatedObject(self, &kJCLoadTimeKey);
-        double sinceLoad = load ? (start - load.doubleValue) * 1000.0 : -1.0;
-        objc_setAssociatedObject(self, &kJCAppearTimeKey, @(start), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"viewWillAppear %.2f ms (since viewDidLoad %.2f ms)",
-                  (CFAbsoluteTimeGetCurrent() - start) * 1000.0, sinceLoad);
-    }
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        NSNumber *appear = objc_getAssociatedObject(self, &kJCAppearTimeKey);
-        double sinceAppear = appear ? (start - appear.doubleValue) * 1000.0 : -1.0;
-        JCLogLine(@"viewDidAppear %.2f ms (since viewWillAppear %.2f ms)",
-                  (CFAbsoluteTimeGetCurrent() - start) * 1000.0, sinceAppear);
-    }
-}
-
-// 合并重复布局（实验，默认关）：仅在极短时间内几何完全一致的冗余回调时最多跳过 2 次，
-// 首次回调必执行 %orig；任何几何变化立即恢复 %orig，绝不改写 UIKit 布局参数。
-- (void)viewDidLayoutSubviews {
-    BOOL merge = JCEnabled() && JCMergeLayout();
-    if (!merge) {
-        %orig;
-        return;
-    }
-    UIView *view = self.view;
-    if (view == nil) {
-        %orig;
-        return;
-    }
-    NSString *boundsKey = NSStringFromCGRect(view.bounds);
-    NSString *frameKey  = NSStringFromCGRect(view.frame);
-    NSString *safeKey   = NSStringFromUIEdgeInsets(view.safeAreaInsets);
-    NSInteger traitKey  = (NSInteger)self.traitCollection.hash;
-    CFAbsoluteTime now  = CFAbsoluteTimeGetCurrent();
-
-    NSDictionary *last = objc_getAssociatedObject(view, &kJCLayoutStateKey);
-    BOOL sameGeom = NO;
-    NSInteger skips = 0;
-    BOOL duplicate = NO;
-    if (last != nil) {
-        sameGeom = [boundsKey isEqualToString:last[@"b"]] &&
-                   [frameKey  isEqualToString:last[@"f"]] &&
-                   [safeKey   isEqualToString:last[@"s"]] &&
-                   (traitKey == [last[@"t"] integerValue]);
-        skips = [last[@"k"] integerValue];
-        if (sameGeom && (now - [last[@"ts"] doubleValue]) < 0.05 && skips < 2) {
-            duplicate = YES;
-        }
-    }
-    if (duplicate) {
-        NSMutableDictionary *state = [last mutableCopy];
-        state[@"k"]  = @(skips + 1);
-        state[@"ts"] = @(now);
-        objc_setAssociatedObject(view, &kJCLayoutStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"merge: skip redundant layout #%ld", (long)(skips + 1));
-        return;
-    }
-    %orig;
-    objc_setAssociatedObject(view, &kJCLayoutStateKey,
-        @{@"b": boundsKey, @"f": frameKey, @"s": safeKey,
-          @"t": @(traitKey), @"ts": @(now), @"k": @(sameGeom ? skips + 1 : 0)},
-        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-%end
-%end
-
 %ctor {
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
-    if ([bundleID isEqualToString:@"com.apple.SpringBoard"]) {
-        %init(JCPrimary);
-    } else {
-        %init(JCKeyboardLifecycle);
-    }
+    if (![bundleID isEqualToString:@"com.apple.SpringBoard"]) return;
+    if (!JCEnabled()) return;
+    %init(JCPrimary);
 }
 JC_EOF
 
@@ -264,7 +162,7 @@ JC_EOF
 cat > "$DEST/prefs/Makefile" <<'JC_EOF'
 # JianChangPrefs — PreferenceLoader 原生 PS 设置页
 TARGET := iphone:clang:latest:15.0
-ARCHS = arm64
+ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 

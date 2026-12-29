@@ -59,15 +59,15 @@ print("3) settings plists OK (4 switches, 2 defaults off, reset button, PS entry
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.0"), ("Architecture", "iphoneos-arm64"),
+             ("Version", "1.0.1"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate"), ("Recommends", "preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
 if "firmware" in control or "com.apple.SpringBoard" in control:
     fail("control must not contain firmware or filter strings")
 mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
-if "ARCHS = arm64" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
-    fail("Makefile rootless/arm64/iOS15/prefs config mismatch")
+if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
+    fail("Makefile rootless/arm64+arm64e/iOS15/prefs config mismatch")
 print("4) control & Makefile OK")
 
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()
@@ -78,12 +78,8 @@ for bad in ["/var/jb/var/mobile", "NSTimer", "dispatch_source", "UIKeyboardInput
             "becomeFirstResponder", "jetsam", "AMFI", "PAC", "setCurrentInputMode"]:
     if bad in tweak:
         fail("Tweak.xm contains forbidden token: " + bad)
-for good in ["dispatch_after", "15.0", "CFPreferencesCopyAppValue",
-             ".jbroot-68F6BD9E326342AE", "viewDidLoad", "viewWillAppear", "viewDidAppear",
-             "viewDidLayoutSubviews", "@synchronized", "objc_setAssociatedObject",
-             "%group JCPrimary", "%group JCKeyboardLifecycle", "%ctor",
-             "%init(JCPrimary)", "%init(JCKeyboardLifecycle)"]:
-    if good != "@synchronized" and good not in tweak:
+for good in ["dispatch_after", "15.0", "CFPreferencesCopyAppValue", "%group JCPrimary", "%ctor", "%init(JCPrimary)"]:
+    if good not in tweak:
         fail("Tweak.xm missing expected token: " + good)
 if "@synchronized" in tweak or "OSSpinLock" in tweak or "os_unfair_lock" in tweak:
     fail("Tweak.xm must not use locks")

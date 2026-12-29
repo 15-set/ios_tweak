@@ -44,7 +44,7 @@ jobs:
           mkdir -p stubs/Preferences.framework
           rm -f stubs/Preferences.framework/Preferences
           "$CLANG" -isysroot "$SDK" -I stubs -miphoneos-version-min=15.0 \
-            -arch arm64 -fobjc-arc -dynamiclib \
+            -arch arm64 -arch arm64e -fobjc-arc -dynamiclib \
             -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
             -framework Foundation -framework UIKit
@@ -83,6 +83,12 @@ jobs:
           plutil -p "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
           otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
           otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
+          for bin in "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib" "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"; do
+            archs="$(xcrun -f lipo) -info "$bin""
+            echo "$archs"
+            echo "$archs" | grep -q arm64 || { echo "arm64 missing: $bin"; exit 1; }
+            echo "$archs" | grep -q arm64e || { echo "arm64e missing: $bin"; exit 1; }
+          done
 
       - name: Upload deb artifact
         uses: actions/upload-artifact@v4

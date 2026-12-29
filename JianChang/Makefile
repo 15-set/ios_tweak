@@ -1,9 +1,9 @@
 # JianChang / 键畅 — Theos rootless Makefile
 # 目标：iPhone 13 Pro Max / iOS 15.3.1 / Dopamine 2.4.9.25 / RootHide / ElleKit
-# 只编 arm64（rootless），最低目标 iOS 15.0，不依赖任何第三方引擎
+# 双架构 arm64 + arm64e（rootless），最低目标 iOS 15.0，不依赖任何第三方引擎
 
 TARGET := iphone:clang:latest:15.0
-ARCHS = arm64
+ARCHS = arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
