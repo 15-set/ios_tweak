@@ -730,6 +730,28 @@ Name: Picsew-cc模块
 Icon: https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/a7/79/05/a7790535-af8f-e78e-1c0f-c9836af852f2/AppIcon-0-0-1x_U007epad-0-1-0-85-220.jpeg/512x512bb.jpg
 Author: Ntonia
 
+Package: com.15set.snowboard
+Architecture: iphoneos-arm64e
+Version: 1.5.37-Beta4-king29-sync+icon13+guard2+grid1+fix1+slider1+persist1+folder1+core1+ui11
+Maintainer: Spark
+Provides: anemoneteam.anemone, com.anemonetheming.anemone, winterboard, com.spark.snowboard (= 2.0.6-3)
+Pre-Depends: rootless-compat(>= 0.9)
+Depends: mobilesubstrate (>= 0.9.5000), preferenceloader, com.opa334.altlist
+Conflicts: cn.zqbb.orzfolder, anemoneteam.anemone, com.anemonetheming.anemone, winterboard, com.king.sbfolderround
+Replaces: anemoneteam.anemone, com.anemonetheming.anemone, winterboard, com.king.sbfolderround
+Filename: debs/SnowBoard-Pro-core1-ui11_iphoneos-arm64e.deb
+Size: 2202276
+MD5sum: 06ca5117dacbe3db93f7ad09e3618bce
+SHA1: 0e89b10176448da3246cb54d22da960be692628c
+SHA256: 694c25b2039d9cd307ed264ff5ab91102e860af147f1de3010c4f8f7ff2ed82b
+SHA512: d1249a0293009a5ed2f55e7ef1c52a453008cfb0e55dff48741a87bd029c1b93bed46eeee58c0e59ccbd3fc135dc549ae2f8797afa28c248321f5c9bb6e7711c
+Section: 插件
+Description: SnowBoard 主题美化与桌面自定义。
+ 整合 King29 文件夹动画、图标随意摆放与位置记忆，以及 11 项文件夹设置。
+ 文件夹功能来自 Hello Folder（zqbb）。
+Name: SnowBoard Pro (RootHide)
+Author: Spark & Dennis D. Bednarz, King
+
 Package: byg.iosios.net.events
 Architecture: iphoneos-arm64
 Version: 1.0
