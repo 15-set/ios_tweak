@@ -1,15 +1,16 @@
 #!/bin/bash
-# 一键重建「键畅 / JianChang」完整 Theos rootless 工程
+# 一键重建「键畅 / JianChang」完整 Theos roothide 工程
 # 用法: bash create_project.sh [目标目录]   默认写到脚本所在目录
 set -e
 DEST="${1:-$(cd "$(dirname "$0")" && pwd)}"
 mkdir -p "$DEST/prefs/Resources" "$DEST/stubs/Preferences"
 
 cat > "$DEST/Makefile" <<'JC_EOF'
-# JianChang / 键畅 — Theos rootless Makefile
+# JianChang / 键畅 — Theos roothide Makefile
 # 目标：iPhone 13 Pro Max / iOS 15.3.1 / Dopamine 2.4.9.25 / RootHide / ElleKit
-# 双架构 arm64 + arm64e（rootless），最低目标 iOS 15.0，不依赖任何第三方引擎
+# 双架构 arm64 + arm64e（roothide），最低目标 iOS 15.0，不依赖任何第三方引擎
 
+THEOS_PACKAGE_SCHEME = roothide
 TARGET := iphone:clang:latest:15.0
 ARCHS = arm64 arm64e
 
@@ -41,8 +42,7 @@ Description: 键畅 — 缓解 respring 后第三方输入法首次弹出卡顿�
 Maintainer: King
 Author: King
 Section: Tweaks
-Depends: mobilesubstrate
-Recommends: preferenceloader
+Depends: mobilesubstrate, preferenceloader
 JC_EOF
 
 cat > "$DEST/JianChang.plist" <<'JC_EOF'
@@ -161,6 +161,7 @@ JC_EOF
 
 cat > "$DEST/prefs/Makefile" <<'JC_EOF'
 # JianChangPrefs — PreferenceLoader 原生 PS 设置页
+THEOS_PACKAGE_SCHEME = roothide
 TARGET := iphone:clang:latest:15.0
 ARCHS = arm64 arm64e
 
@@ -243,9 +244,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>

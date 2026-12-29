@@ -1,5 +1,5 @@
 #!/bin/bash
-# 一键编译 JianChang rootless deb（需 macOS/Linux + Theos + iOS 15 SDK）
+# 一键编译 JianChang roothide deb（需 macOS/Linux + Theos + iOS 15 SDK）
 set -e
 cd "$(dirname "$0")"
 export THEOS="${THEOS:-/opt/theos}"

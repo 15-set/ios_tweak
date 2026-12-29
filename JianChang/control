@@ -6,5 +6,4 @@ Description: 键畅 — 缓解 respring 后第三方输入法首次弹出卡顿�
 Maintainer: King
 Author: King
 Section: Tweaks
-Depends: mobilesubstrate
-Recommends: preferenceloader
+Depends: mobilesubstrate, preferenceloader

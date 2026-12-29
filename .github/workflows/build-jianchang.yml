@@ -1,4 +1,4 @@
-name: Build JianChang rootless
+name: Build JianChang roothide
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: macos-15
     env:
-      THEOS: ${{ github.workspace }}/theos-rootless
+      THEOS: ${{ github.workspace }}/theos-roothide
       IOS_SDK: iPhoneOS16.5.sdk
     steps:
       - uses: actions/checkout@v4
@@ -49,17 +49,19 @@ jobs:
             -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
             -framework Foundation -framework UIKit
           "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
-          nm -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
+          xcrun lipo stubs/Preferences.framework/Preferences -verify_arch arm64 arm64e
+          nm -arch arm64e -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
 
       - name: Install dpkg tools
         run: brew install dpkg
 
-      - name: Build and package rootless deb
+      - name: Build and package roothide deb
         working-directory: JianChang
         run: |
           set -o pipefail
           export THEOS="$THEOS"
-          export THEOS_PACKAGE_SCHEME=rootless
+          export THEOS_PACKAGE_SCHEME=roothide
+          bash verify.sh
           make clean
           make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/jc-build.log"
           make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/jc-pkg.log"
@@ -76,24 +78,26 @@ jobs:
           rm -rf "$RUNNER_TEMP/jc-chk" && mkdir -p "$RUNNER_TEMP/jc-chk"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/jc-chk"
           find "$RUNNER_TEMP/jc-chk" -type f | sort
-          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
-          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
-          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
-          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceLoader/Preferences/JianChang.plist"
-          plutil -p "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
-          otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
-          otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
-          for bin in "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib" "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"; do
-            archs="$(xcrun -f lipo) -info "$bin""
-            echo "$archs"
-            echo "$archs" | grep -q arm64 || { echo "arm64 missing: $bin"; exit 1; }
-            echo "$archs" | grep -q arm64e || { echo "arm64e missing: $bin"; exit 1; }
+          test -f "$RUNNER_TEMP/jc-chk/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
+          test -f "$RUNNER_TEMP/jc-chk/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
+          test -f "$RUNNER_TEMP/jc-chk/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
+          test -f "$RUNNER_TEMP/jc-chk/Library/PreferenceLoader/Preferences/JianChang.plist"
+          plutil -p "$RUNNER_TEMP/jc-chk/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
+          otool -L "$RUNNER_TEMP/jc-chk/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
+          otool -L "$RUNNER_TEMP/jc-chk/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
+          for bin in "$RUNNER_TEMP/jc-chk/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib" "$RUNNER_TEMP/jc-chk/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"; do
+            xcrun lipo -archs "$bin"
+            xcrun lipo "$bin" -verify_arch arm64 arm64e
+            test -x "$bin"
           done
+          test "$(dpkg-deb -f "$deb" Architecture)" = iphoneos-arm64e
+          test "$(dpkg-deb -f "$deb" Version)" = 1.0.1
+          shasum -a 256 "$deb"
 
       - name: Upload deb artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jianchang-rootless-deb
+          name: jianchang-roothide-deb
           path: JianChang/packages/*.deb
           if-no-files-found: error
           retention-days: 30
