@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.8
+Version: 1.0.9
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -89,7 +89,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.8] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.9] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -108,10 +108,54 @@ static JCScreen screenJC(void){
   return JCHome;
  }@catch(NSException *ex){return JCUnknown;}
 }
+#import <objc/runtime.h>
+// Only sampled from the existing window pool. No view text, no full image paths.
+@interface JCWindowNote : NSObject
+@property(nonatomic,copy) NSString *home,*keys,*last,*cv;
+@property(nonatomic) NSUInteger count;
+@property(nonatomic) double origin,cvLast;
+@end
+@implementation JCWindowNote
+-(void)sample:(NSArray<UIWindow *> *)pool{
+ @try{
+  double ms=(nowJC()-self.origin)*1000.0;
+  NSString *key=nil;
+  for(UIWindow *w in pool){
+   if(w.screen!=UIScreen.mainScreen)continue;
+   NSString *n=NSStringFromClass(w.class);
+   BOOL active=w.isKeyWindow;
+   if(active){
+    if(!key)key=n;
+    if([n isEqualToString:@"CVPanelWindow"]){
+     key=n;self.cvLast=ms;
+     if(!self.cv){
+      const char *path=class_getImageName(w.class);
+      NSString *file=path?[NSString stringWithUTF8String:path].lastPathComponent:nil;
+      self.cv=[NSString stringWithFormat:@"%@ %.0f",file?:@"来源未知",ms];
+     }
+    }
+   }
+   if(self.home || w.hidden || w.alpha<0.9 || CGRectIsEmpty(w.bounds))continue;
+   NSString *kind=n.lowercaseString;
+   if([kind containsString:@"homescreen"] || [kind containsString:@"iconwindow"] || [NSStringFromClass(w.rootViewController.class).lowercaseString containsString:@"homescreen"]){
+    self.home=[NSString stringWithFormat:@"%.0f ms %@（%@）",ms,n,active?@"主":@"非主"];
+   }
+  }
+  key=key?:@"无";
+  if(![self.last isEqualToString:key] && self.count<4){
+   self.keys=[(self.keys?:@"") stringByAppendingFormat:@"\n%.0f ms %@",ms,key];self.last=key;self.count++;
+  }
+ }@catch(NSException *ignored){}
+}
+-(NSString *)report{
+ NSString *extra=self.cv?[NSString stringWithFormat:@"\nCV 来源 %@ 至 %.0f ms（采样）",self.cv,self.cvLast]:@"";
+ return [NSString stringWithFormat:@"\n可见桌面候选：%@\n主窗口采样%@%@",self.home?:@"未识别",self.keys?:@"无",extra];
+}
+@end
 // UIKit still supports SpringBoard windows not associated with a scene on iOS 15.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-static UIWindow *homeWindow(NSString **detail){
+static UIWindow *homeWindow(NSString **detail,JCWindowNote *note){
  UIApplication *app=UIApplication.sharedApplication;
  NSMutableOrderedSet<UIWindow *> *pool=[NSMutableOrderedSet orderedSet];
  NSUInteger active=0,visible=0,keys=0;
@@ -122,6 +166,7 @@ static UIWindow *homeWindow(NSString **detail){
  }
  if(app.keyWindow)[pool addObject:app.keyWindow];
  [pool addObjectsFromArray:app.windows];
+ [note sample:pool.array];
  NSString *reason=@"没有可见主窗口";
  UIWindow *chosen=nil;
  for(UIWindow *w in pool){
@@ -202,7 +247,7 @@ static UIWindow *keyboardSurface(BOOL create){
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 @interface JCOnce : NSObject<UITextFieldDelegate>{
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
- NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
+ JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
 -(void)startWatching;
@@ -230,6 +275,7 @@ static JCOnce *session;
  }else if(firstHome>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
  }
+ if(notes)result=[result stringByAppendingString:[notes report]];
  statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
 }
 -(void)editorStarted:(NSNotification *)n{
@@ -315,7 +361,8 @@ static JCOnce *session;
    // Bound only window discovery, never delay a ready window.
    const double limit=delay==0?5.0:delay+1.5;
    NSString *detail=nil;
-   UIWindow *w=homeWindow(&detail);
+   if(!notes && delay==0){notes=[JCWindowNote new];notes.origin=firstHome;}
+   UIWindow *w=homeWindow(&detail,notes);
    if(!w){
     double left=limit-(nowJC()-firstHome);
     if(left>0){[self schedule:delay==0?MIN(0.04,left):0.15];return;}
@@ -495,9 +542,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.8</string>
+	<string>1.0.9</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.8</string>
+	<string>1.0.9</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -517,7 +564,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。「立即」从检测到桌面起最多寻找窗口 5 秒，找到就请求，不等满 5 秒。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
 			<key>label</key>
-			<string>键畅 1.0.8 · 即时预热</string>
+			<string>键畅 1.0.9 · 窗口诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
