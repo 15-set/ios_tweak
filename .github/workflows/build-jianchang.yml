@@ -51,6 +51,9 @@ jobs:
           "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
           nm -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
 
+      - name: Install dpkg tools
+        run: brew install dpkg
+
       - name: Build and package rootless deb
         working-directory: JianChang
         run: |
