@@ -17,7 +17,8 @@
 
 【编译风险自查】
 1. Makefile：TARGET iphone:clang:15.0:15.0、ARCHS=arm64、MINVERSION=15.0，rootless deb 架构
-   iphoneos-arm64；SUBPROJECTS += prefs 编入 preference_bundle.mk；after-stage 安装
+   iphoneos-arm64；SUBPROJECTS += prefs 编入 bundle.mk（BUNDLE_NAME = JianChangPrefs +
+   -F../stubs -framework Preferences，install_name 指向真机私有框架）；after-stage 安装
    Library/PreferenceLoader/Preferences/JianChang.plist。
 2. SpringBoard 无公开头文件，Tweak.xm 前置声明 @interface SpringBoard : NSObject
    - (void)applicationDidFinishLaunching:(id)application; @end，避免 undeclared identifier。
