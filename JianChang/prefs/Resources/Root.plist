@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。「立即」在解锁并检测到桌面可用时请求键盘，不额外等待。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
+			<string>修改后请注销。「立即」从检测到桌面起最多寻找窗口 5 秒，找到就请求，不等满 5 秒。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
 			<key>label</key>
-			<string>键畅 1.0.7 · 即时预热</string>
+			<string>键畅 1.0.8 · 即时预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>

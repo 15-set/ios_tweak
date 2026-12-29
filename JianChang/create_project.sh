@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.7
+Version: 1.0.8
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -89,7 +89,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.7] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.8] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -201,7 +201,7 @@ static UIWindow *keyboardSurface(BOOL create){
 @end
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 @interface JCOnce : NSObject<UITextFieldDelegate>{
- JCPhase phase; int lockToken; double firstHome,start,shown,changed,delay,checking;
+ JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
@@ -223,6 +223,7 @@ static JCOnce *session;
  if(tail)[guard watchDismissal];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
+ if(firstWindow>0)result=[result stringByAppendingFormat:@"\n检测到桌面至首次找到可用窗口：%.0f ms",(firstWindow-firstHome)*1000.0];
  if(start>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面至请求：%.0f ms",(start-firstHome)*1000.0];
   if(!shown)result=[result stringByAppendingFormat:@"\n请求后 %.0f ms 退出，未收到显示通知",(nowJC()-start)*1000.0];
@@ -311,12 +312,17 @@ static JCOnce *session;
    }
   }else if(s!=JCHome){[self finish:@"已取消：离开桌面或重新锁屏"];return;}
   if(phase==JCDelay && t-firstHome>=delay){
+   // Bound only window discovery, never delay a ready window.
+   const double limit=delay==0?5.0:delay+1.5;
    NSString *detail=nil;
    UIWindow *w=homeWindow(&detail);
    if(!w){
-    if(t-firstHome<delay+1.5){[self schedule:delay==0?0.04:0.15];return;}
+    double left=limit-(nowJC()-firstHome);
+    if(left>0){[self schedule:delay==0?MIN(0.04,left):0.15];return;}
     [self finish:[@"未请求键盘：" stringByAppendingString:detail]];return;
    }
+   firstWindow=nowJC();
+   if(delay==0 && firstWindow-firstHome>limit){[self finish:@"找到窗口时已超过 5 秒，未请求键盘"];return;}
    [self request:w];
   }else if(phase==JCRequested){
    if(!host.isKeyWindow || !field.isFirstResponder){[self finish:@"已中止：焦点已改变"];return;}
@@ -489,9 +495,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.7</string>
+	<string>1.0.8</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.7</string>
+	<string>1.0.8</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -509,9 +515,9 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。「立即」在解锁并检测到桌面可用时请求键盘，不额外等待。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
+			<string>修改后请注销。「立即」从检测到桌面起最多寻找窗口 5 秒，找到就请求，不等满 5 秒。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
 			<key>label</key>
-			<string>键畅 1.0.7 · 即时预热</string>
+			<string>键畅 1.0.8 · 即时预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>
