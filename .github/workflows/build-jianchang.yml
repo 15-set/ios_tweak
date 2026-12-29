@@ -91,7 +91,7 @@ jobs:
             test -x "$bin"
           done
           test "$(dpkg-deb -f "$deb" Architecture)" = iphoneos-arm64e
-          test "$(dpkg-deb -f "$deb" Version)" = 1.0.1
+          test "$(dpkg-deb -f "$deb" Version)" = 1.0.3
           shasum -a 256 "$deb"
 
       - name: Upload deb artifact

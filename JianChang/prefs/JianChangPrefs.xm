@@ -15,30 +15,20 @@
     return _specifiers;
 }
 
-// 恢复默认：清 cfprefsd 域 + 清真实 plist 文件，防止清缓存/杀 cfprefsd 后旧值复活
-- (void)resetDefaults:(id)sender {
-    CFStringRef domain = CFSTR("com.local.jianchang");
-    NSArray<NSString *> *keys = @[@"JCEnabled", @"JCIdleArm", @"JCMergeLayout", @"JCLog"];
-    for (NSString *key in keys) {
-        CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, domain);
-    }
+- (void)showResult:(id)sender {
+    CFStringRef domain=CFSTR("com.local.jianchang");
     CFPreferencesAppSynchronize(domain);
-
-    NSArray<NSString *> *paths = @[
-        @"/var/jb/Library/Preferences/com.local.jianchang.plist",
-        @"/var/containers/Bundle/Application/.jbroot-68F6BD9E326342AE/Library/Preferences/com.local.jianchang.plist"
-    ];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *path in paths) {
-        NSMutableDictionary *dict = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy];
-        if (dict == nil) continue;
-        [dict removeObjectsForKeys:keys];
-        if (dict.count == 0) {
-            [fm removeItemAtPath:path error:nil];
-        } else {
-            [dict writeToFile:path atomically:YES];
-        }
-    }
+    id result=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWarmResult"),domain));
+    NSString *msg=[result isKindOfClass:[NSString class]]?result:@"暂无记录。请开启注销后拉起一次，再注销并解锁。";
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"上次预热" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)resetDefaults:(id)sender {
+    CFStringRef domain=CFSTR("com.local.jianchang");
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCIdleArm",@"JCMergeLayout"])
+        CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
+    CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
 }
 @end

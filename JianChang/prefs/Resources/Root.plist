@@ -2,80 +2,104 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>title</key>
-	<string>键畅</string>
 	<key>items</key>
 	<array>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>基本设置</string>
 			<key>footerText</key>
-			<string>保守优化：仅在 SpringBoard 启动稳定 15 秒后记录一次轻量状态，不常驻保活，不主动拉起键盘。</string>
+			<string>开启后请注销。解锁并停在桌面，当前键盘会短暂弹出一次。预热期间请勿输入。</string>
+			<key>label</key>
+			<string>键畅 1.0.3 · 实验版</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
 			<string>JCEnabled</string>
 			<key>label</key>
 			<string>启用键畅</string>
-			<key>default</key>
-			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
-			<string>JCIdleArm</string>
+			<string>JCWarmOnce</string>
 			<key>label</key>
-			<string>桌面稳定后准备</string>
+			<string>注销后拉起一次</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
 			<key>default</key>
-			<true/>
+			<string>1</string>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCWait</string>
+			<key>validTitles</key>
+			<array>
+				<string>0.5 秒</string>
+				<string>1 秒</string>
+				<string>2 秒</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<string>0.5</string>
+				<string>1</string>
+				<string>2</string>
+			</array>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>仅记录最近一次状态。已显示不代表微信输入法已就绪。打开 App、重新锁屏或超时会退出。</string>
 			<key>label</key>
-			<string>实验与诊断</string>
+			<string>上次预热</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>showResult:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>查看上次结果</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCMergeLayout</string>
-			<key>label</key>
-			<string>合并重复布局（实验）</string>
 			<key>default</key>
 			<false/>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
 			<string>JCLog</string>
 			<key>label</key>
-			<string>启动耗时日志</string>
-			<key>default</key>
-			<false/>
+			<string>额外写入系统日志</string>
 		</dict>
 		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetDefaults:</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>恢复默认</string>
-			<key>action</key>
-			<string>resetDefaults:</string>
 		</dict>
 	</array>
+	<key>title</key>
+	<string>键畅</string>
 </dict>
 </plist>

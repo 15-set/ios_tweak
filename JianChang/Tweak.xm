@@ -1,80 +1,191 @@
-#import <Foundation/Foundation.h>
-#import <CoreFoundation/CoreFoundation.h>
-#import <CoreFoundation/CFPreferences.h>
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <notify.h>
 
-// SpringBoard 无公开头文件，前置声明避免 "use of undeclared identifier"
-@interface SpringBoard : NSObject
-- (void)applicationDidFinishLaunching:(id)application;
+// No keyboard process injection, input-mode override or hidden key window.
+@interface NSObject (JCReadOnlyQueries)
++ (instancetype)sharedInstance;
+- (BOOL)isUILocked;
+- (BOOL)isLockScreenVisible;
+- (BOOL)isShowingHomescreen;
+- (id)_accessibilityFrontMostApplication;
 @end
-
-static NSString *const kJCDomain  = @"com.local.jianchang";
-static NSString *const kJCPathLink = @"/var/jb/Library/Preferences/com.local.jianchang.plist";
-static const NSTimeInterval kJCIdleDelay = 15.0;
-
-// 偏好真相源：cfprefsd 域优先；清缓存/沙盒读不到时回退真实 plist 文件
-static id JCPrefValue(NSString *key, id fallback) {
-    CFStringRef domain = (__bridge CFStringRef)kJCDomain;
-    CFStringRef cfKey  = (__bridge CFStringRef)key;
-    id value = nil;
-    if (CFPreferencesAppSynchronize(domain)) {
-        value = CFBridgingRelease(CFPreferencesCopyAppValue(cfKey, domain));
-    }
-    if (value == nil) {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kJCPathLink];
-        value = dict[key];
-    }
-    return value ?: fallback;
+static CFStringRef const domain=CFSTR("com.local.jianchang");
+static BOOL flag(CFStringRef key,BOOL def){
+ Boolean valid=false; Boolean val=CFPreferencesGetAppBooleanValue(key,domain,&valid);
+ return valid?val:def;
 }
-
-static BOOL JCBool(NSString *key, BOOL defaultValue) {
-    id value = JCPrefValue(key, nil);
-    if ([value isKindOfClass:[NSNumber class]]) return [value boolValue];
-    if ([value isKindOfClass:[NSString class]]) return [value boolValue];
-    return defaultValue;
+static BOOL enabled(void){
+ CFPreferencesAppSynchronize(domain);
+ return flag(CFSTR("JCEnabled"),YES) && flag(CFSTR("JCWarmOnce"),NO);
 }
-
-static BOOL JCEnabled(void)     { return JCBool(@"JCEnabled", YES); }
-static BOOL JCIdleArm(void)     { return JCBool(@"JCIdleArm", YES); }
-static BOOL JCMergeLayout(void) { return JCBool(@"JCMergeLayout", NO); }
-static BOOL JCLogEnabled(void)  { return JCBool(@"JCLog", NO); }
-
-static void JCLogLine(NSString *fmt, ...) {
-    if (!JCLogEnabled()) return;
-    va_list args;
-    va_start(args, fmt);
-    NSString *text = [[NSString alloc] initWithFormat:fmt arguments:args];
-    va_end(args);
-    NSLog(@"[JianChang] %@", text);
+static void statusLine(NSString *line){
+ NSDateFormatter *fmt=[NSDateFormatter new];fmt.dateFormat=@"MM-dd HH:mm:ss";
+ NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
+ CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
+ CFPreferencesAppSynchronize(domain);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.3] %@",msg);
 }
-
-%group JCPrimary
-%hook SpringBoard
-- (void)applicationDidFinishLaunching:(id)application {
-    %orig;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        if (!JCEnabled() || !JCIdleArm()) return;
-        // 仅安排一次 15 秒后的轻量状态记录：不拉起键盘、不建常驻 timer、不做保活
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kJCIdleDelay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (!JCEnabled() || !JCIdleArm()) return;
-            UIApplicationState state = [UIApplication sharedApplication].applicationState;
-            BOOL vcLoaded = (objc_getClass("UIInputViewController") != NULL);
-            NSLog(@"[JianChang] idle-ready state=%ld inputVCClassLoaded=%d",
-                  (long)state, vcLoaded);
-            JCLogLine(@"idle-ready after %.0fs state=%ld merge=%d",
-                      kJCIdleDelay, (long)state, JCMergeLayout());
-        });
-    });
+static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
+static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
+typedef NS_ENUM(int,JCScreen){JCUnknown,JCLocked,JCCover,JCBusy,JCHome};
+static JCScreen screenJC(void){
+ @try{
+  Class c=NSClassFromString(@"SBLockScreenManager");
+  id lock=[c respondsToSelector:@selector(sharedInstance)]?[c sharedInstance]:nil;
+  UIApplication *app=UIApplication.sharedApplication;
+  if(![lock respondsToSelector:@selector(isUILocked)] || ![lock respondsToSelector:@selector(isLockScreenVisible)])return JCUnknown;
+  if([lock isUILocked])return JCLocked;
+  if([lock isLockScreenVisible])return JCCover;
+  if(![app respondsToSelector:@selector(isShowingHomescreen)] || ![app respondsToSelector:@selector(_accessibilityFrontMostApplication)])return JCUnknown;
+  if([app _accessibilityFrontMostApplication])return JCBusy;
+  if(![app isShowingHomescreen] || app.applicationState!=UIApplicationStateActive)return JCCover;
+  return JCHome;
+ }@catch(NSException *ex){return JCUnknown;}
 }
-%end
-%end
-
+static UIWindow *homeWindow(void){
+ for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+  if(![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive)continue;
+  UIWindowScene *ws=(UIWindowScene *)scene;
+  if(ws.screen!=UIScreen.mainScreen)continue;
+  for(UIWindow *w in ws.windows){
+   if(w.isKeyWindow && !w.hidden && w.alpha>.9 && w.windowLevel==UIWindowLevelNormal && w.rootViewController && !w.rootViewController.presentedViewController)return w;
+  }
+ }
+ return nil;
+}
+static BOOL hasEditor(UIView *v){
+ if(v.isFirstResponder && [v conformsToProtocol:@protocol(UIKeyInput)])return YES;
+ for(UIView *child in v.subviews)if(hasEditor(child))return YES;
+ return NO;
+}
+typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
+@interface JCOnce : NSObject<UITextFieldDelegate>{
+ JCPhase phase; int lockToken; double firstHome,start,shown,changed,delay,checking;
+ NSUInteger changes; UITextField *field; __weak UIWindow *host;
+}
+-(void)startWatching;
+-(void)tick;
+-(void)finish:(NSString *)result;
+@end
+static JCOnce *session;
+@implementation JCOnce
+-(void)finish:(NSString *)result{
+ if(phase==JCClosed)return;
+ phase=JCClosed;
+ if(lockToken>=0){notify_cancel(lockToken);lockToken=-1;}
+ [NSNotificationCenter.defaultCenter removeObserver:self];
+ UITextField *owned=field;field=nil;
+ if(owned.isFirstResponder)[owned resignFirstResponder];
+ [owned removeFromSuperview];owned.delegate=nil;host=nil;
+ statusLine(result);session=nil;
+}
+-(void)interrupted:(NSNotification *)n{
+ if(phase==JCWaiting || phase==JCClosed)return;
+ if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=host)return;
+ [self finish:@"已中止：桌面或焦点改变"];
+}
+-(void)keyboard:(NSNotification *)n{
+ if(phase==JCClosed || phase==JCWaiting)return;
+ if(phase==JCDelay){[self finish:@"已跳过：已有键盘活动"];return;}
+ if([n.name isEqual:UIKeyboardWillHideNotification]){[self finish:@"键盘提前收起"];return;}
+ if(!field.isFirstResponder)return;
+ NSNumber *local=n.userInfo[UIKeyboardIsLocalUserInfoKey];
+ if(local && !local.boolValue)return;
+ NSValue *end=n.userInfo[UIKeyboardFrameEndUserInfoKey];
+ if(!end || CGRectGetHeight(CGRectIntersection(end.CGRectValue,UIScreen.mainScreen.bounds))<90)return;
+ changed=nowJC();changes++;
+ if([n.name isEqual:UIKeyboardDidShowNotification] && !shown)shown=changed;
+}
+-(BOOL)textField:(UITextField *)tf shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)value{
+ return NO;
+}
+-(void)request:(UIWindow *)w{
+ if(!enabled()){[self finish:@"开关已关闭"];return;}
+ if(hasEditor(w) || screenJC()!=JCHome || !w.isKeyWindow){[self finish:@"已跳过：已有输入或不在桌面"];return;}
+ host=w;phase=JCRequested;start=nowJC();
+ CGFloat width=MIN(240.0,CGRectGetWidth(w.bounds)-24.0);
+ field=[[UITextField alloc] initWithFrame:CGRectMake((CGRectGetWidth(w.bounds)-width)/2,w.safeAreaInsets.top+30,width,38)];
+ field.textAlignment=NSTextAlignmentCenter;field.borderStyle=UITextBorderStyleRoundedRect;
+ field.placeholder=@"键畅 · 正在预热，请勿输入";field.delegate=self;
+ field.tintColor=UIColor.clearColor;field.autocorrectionType=UITextAutocorrectionTypeNo;
+ field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.keyboardType=UIKeyboardTypeDefault;
+ [w addSubview:field];
+ if(![field becomeFirstResponder]){[self finish:@"系统未允许临时输入框聚焦"];return;}
+ afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
+}
+-(void)wake:(NSNotification *)n{
+ if(phase!=JCWaiting || checking>0)return;
+ checking=nowJC();[self tick];
+}
+-(void)tick{
+ if(phase==JCClosed)return;
+ @try{
+  double t=nowJC();JCScreen s=screenJC();
+  if(phase==JCWaiting){
+   if(s==JCBusy){[self finish:@"已跳过：已打开 App"];return;}
+   if(s==JCHome){firstHome=t;phase=JCDelay;}
+   else if(t-checking>=4.0){
+    checking=0;
+    if(s==JCUnknown)[self finish:@"无法确认锁屏或桌面状态，已跳过"];
+    else if(s==JCCover)statusLine(@"等待桌面就绪，未请求键盘");
+    return;
+   }
+  }else if(s!=JCHome){[self finish:@"已取消：离开桌面或重新锁屏"];return;}
+  if(phase==JCDelay && t-firstHome>=delay){
+   UIWindow *w=homeWindow();
+   if(!w){[self finish:@"已跳过：没有可用的桌面主窗口"];return;}
+   [self request:w];
+  }else if(phase==JCRequested){
+   if(!host.isKeyWindow || !field.isFirstResponder){[self finish:@"已中止：焦点已改变"];return;}
+   if(t-start>=2.5){[self finish:@"超时，未确认键盘稳定显示"];return;}
+   if(shown>0 && t-changed>=0.30 && t-start>=0.80){
+    [self finish:[NSString stringWithFormat:@"键盘已显示（%.0f ms），输入法未确认",(shown-start)*1000.0]];return;
+   }
+  }
+  if(phase!=JCClosed)afterJC(phase==JCWaiting?0.2:0.08,^{[session tick];});
+ }@catch(NSException *error){[self finish:@"系统窗口不可用，已退出"];}
+}
+-(void)startWatching{
+ lockToken=-1;
+ id val=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
+ delay=[val isEqual:@"0.5"]?0.5:([val isEqual:@"2"]?2:1);
+ statusLine(@"等待首次解锁并返回桌面");
+ NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+ for(NSString *name in @[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIKeyboardWillChangeFrameNotification,UIKeyboardDidChangeFrameNotification,UIKeyboardWillHideNotification])
+  [nc addObserver:self selector:@selector(keyboard:) name:name object:nil];
+ for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification])
+  [nc addObserver:self selector:@selector(interrupted:) name:name object:nil];
+ for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UIApplicationProtectedDataDidBecomeAvailable,UISceneDidActivateNotification])
+  [nc addObserver:self selector:@selector(wake:) name:name object:nil];
+ int token=-1;
+ if(notify_register_dispatch("com.apple.springboard.lockstate",&token,dispatch_get_main_queue(),^(int unused){
+  JCOnce *current=session;
+  if(!current)return;
+  if(current->phase==JCWaiting)[current wake:nil];
+  else if(screenJC()!=JCHome)[current finish:@"已取消：锁屏状态改变"];
+ })==NOTIFY_STATUS_OK)lockToken=token;
+ [self wake:nil];
+ afterJC(300,^{if(session && session->phase==JCWaiting)[session finish:@"5 分钟内未等到可用桌面，已跳过"];});
+}
+@end
+static void installJC(void){
+ static dispatch_once_t once;
+ dispatch_once(&once,^{
+  if(!enabled())return;
+  session=[JCOnce new];[session startWatching];
+ });
+}
 %ctor {
-    NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
-    if (![bundleID isEqualToString:@"com.apple.SpringBoard"]) return;
-    if (!JCEnabled()) return;
-    %init(JCPrimary);
+ @autoreleasepool {
+  if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.SpringBoard"])return;
+  dispatch_async(dispatch_get_main_queue(),^{
+   if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){installJC();return;}
+   __block id observer=nil;
+   observer=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+    [NSNotificationCenter.defaultCenter removeObserver:observer];observer=nil;installJC();
+   }];
+   afterJC(2,^{if(observer){[NSNotificationCenter.defaultCenter removeObserver:observer];observer=nil;installJC();}});
+  });
+ }
 }

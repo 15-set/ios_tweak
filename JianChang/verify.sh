@@ -42,7 +42,7 @@ print("2) injection scope OK (Bundles=com.apple.SpringBoard, no Classes)")
 root_pl = load_plist("prefs/Resources/Root.plist")
 cells = root_pl["items"]
 switches = {c.get("key"): c.get("default") for c in cells if c.get("cell") == "PSSwitchCell"}
-want = {"JCEnabled": True, "JCIdleArm": True, "JCMergeLayout": False, "JCLog": False}
+want = {"JCEnabled": True, "JCWarmOnce": False, "JCLog": False}
 if switches != want:
     fail("switch keys/defaults mismatch: %r" % switches)
 if root_pl.get("title") != "键畅":
@@ -55,11 +55,11 @@ if entry.get("bundle") != "JianChangPrefs" or entry.get("detail") != "JianChangL
 info = load_plist("prefs/Resources/Info.plist")
 if info["CFBundleExecutable"] != "JianChangPrefs" or info["CFBundleIdentifier"] != "com.local.jianchang.prefs":
     fail("prefs Info.plist mismatch")
-print("3) settings plists OK (4 switches, 2 defaults off, reset button, PS entry)")
+print("3) settings plists OK (3 switches, 2 defaults off, reset button, PS entry)")
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.1"), ("Architecture", "iphoneos-arm64e"),
+             ("Version", "1.0.3"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate, preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
@@ -69,22 +69,25 @@ mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
 if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
     fail("Makefile roothide/arm64+arm64e/iOS15/prefs config mismatch")
 assert "ARCHS = arm64 arm64e" in open("prefs/Makefile").read()
-assert info["CFBundleVersion"] == "1.0.1"
+assert info["CFBundleVersion"] == "1.0.3"
 print("4) control & Makefile OK")
 
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()
-for key in ["JCEnabled", "JCIdleArm", "JCMergeLayout", "JCLog"]:
+for key in ["JCEnabled", "JCWarmOnce", "JCWait", "JCLog"]:
     if key not in tweak:
         fail("Tweak.xm missing pref " + key)
 for bad in ["/var/jb/var/mobile", "NSTimer", "dispatch_source", "UIKeyboardInputModeController",
-            "becomeFirstResponder", "jetsam", "AMFI", "PAC", "setCurrentInputMode"]:
+            "makeKeyAndVisible", "setText:", "jetsam", "AMFI", "PAC", "setCurrentInputMode"]:
     if bad in tweak:
         fail("Tweak.xm contains forbidden token: " + bad)
-for good in ["dispatch_after", "15.0", "CFPreferencesCopyAppValue", "%group JCPrimary", "%ctor", "%init(JCPrimary)"]:
+for good in ["dispatch_after", "UIKeyboardDidShowNotification", "CFPreferencesCopyAppValue", "isUILocked", "%ctor", "isShowingHomescreen", "notify_cancel", "resignFirstResponder", "afterJC(2.5", "JCWarmResult"]:
     if good not in tweak:
         fail("Tweak.xm missing expected token: " + good)
 if "@synchronized" in tweak or "OSSpinLock" in tweak or "os_unfair_lock" in tweak:
     fail("Tweak.xm must not use locks")
+assert tweak.count("becomeFirstResponder")==1 and "dispatch_once(" in tweak
+assert entry["icon"]=="icon.png" and all(os.path.isfile("prefs/Resources/icon"+suffix+".png") for suffix in ("","@2x","@3x"))
+assert "JCWarmOnce\"),NO" in tweak and "showResult:" in open("prefs/JianChangPrefs.xm").read()
 print("5) Tweak.xm static safety OK (no timers/keepalive/global injection/locks/bad paths)")
 
 for script in ["postinst", "prerm"]:

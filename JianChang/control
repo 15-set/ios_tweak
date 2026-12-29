@@ -1,8 +1,8 @@
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.1
+Version: 1.0.3
 Architecture: iphoneos-arm64e
-Description: 键畅 — 缓解 respring 后第三方输入法首次弹出卡顿的保守优化。仅注入 SpringBoard，启动稳定 15 秒后记录一次轻量状态，不保活、不主动拉起键盘。
+Description: 键畅 · 解锁后在桌面短暂请求一次当前键盘，默认关闭。
 Maintainer: King
 Author: King
 Section: Tweaks
