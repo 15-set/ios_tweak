@@ -78,6 +78,7 @@ static void JCLogLine(NSString *fmt, ...) {
 
 // 生命周期代码保留为待后续确认扩展 Bundle ID 后启用的模板；当前仅 SpringBoard 注入，
 // 因此这里不生成 Logos hooks，也不会改动任何键盘扩展进程。
+// 已有设备对照：旧 KeyboardPrewarm 在 respring 后仍未消除微信输入法首次卡顿；本插件不把预热当作已验证修复。
 static void JCKeyboardLifecyclePending(void) {
     if (!JCEnabled() || !JCLogEnabled()) return;
     NSLog(@"[JianChang] keyboard lifecycle logging pending confirmed extension bundle ID");
