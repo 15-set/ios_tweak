@@ -76,95 +76,12 @@ static void JCLogLine(NSString *fmt, ...) {
 %end
 %end
 
-// 键盘生命周期代码保留：独立分组，仅在非 SpringBoard 进程才 %init。
-// 当前 filter 只注入 SpringBoard，本节在真机上完全不注册 swizzle。
-// 等确认具体第三方键盘扩展 Bundle ID 后，单独建过滤 plist 再启用，禁止编造 Bundle ID。
-%group JCKeyboardLifecycle
-%hook UIInputViewController
-- (void)viewDidLoad {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        objc_setAssociatedObject(self, &kJCLoadTimeKey, @(start), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"viewDidLoad %.2f ms", (CFAbsoluteTimeGetCurrent() - start) * 1000.0);
-    }
+// 生命周期代码保留为待后续确认扩展 Bundle ID 后启用的模板；当前仅 SpringBoard 注入，
+// 因此这里不生成 Logos hooks，也不会改动任何键盘扩展进程。
+static void JCKeyboardLifecyclePending(void) {
+    if (!JCEnabled() || !JCLogEnabled()) return;
+    NSLog(@"[JianChang] keyboard lifecycle logging pending confirmed extension bundle ID");
 }
-
-- (void)viewWillAppear:(BOOL)animated {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        NSNumber *load = objc_getAssociatedObject(self, &kJCLoadTimeKey);
-        double sinceLoad = load ? (start - load.doubleValue) * 1000.0 : -1.0;
-        objc_setAssociatedObject(self, &kJCAppearTimeKey, @(start), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"viewWillAppear %.2f ms (since viewDidLoad %.2f ms)",
-                  (CFAbsoluteTimeGetCurrent() - start) * 1000.0, sinceLoad);
-    }
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    BOOL log = JCEnabled() && JCLogEnabled();
-    CFAbsoluteTime start = log ? CFAbsoluteTimeGetCurrent() : 0.0;
-    %orig;
-    if (log) {
-        NSNumber *appear = objc_getAssociatedObject(self, &kJCAppearTimeKey);
-        double sinceAppear = appear ? (start - appear.doubleValue) * 1000.0 : -1.0;
-        JCLogLine(@"viewDidAppear %.2f ms (since viewWillAppear %.2f ms)",
-                  (CFAbsoluteTimeGetCurrent() - start) * 1000.0, sinceAppear);
-    }
-}
-
-// 合并重复布局（实验，默认关）：仅在极短时间内几何完全一致的冗余回调时最多跳过 2 次，
-// 首次回调必执行 %orig；任何几何变化立即恢复 %orig，绝不改写 UIKit 布局参数。
-- (void)viewDidLayoutSubviews {
-    BOOL merge = JCEnabled() && JCMergeLayout();
-    if (!merge) {
-        %orig;
-        return;
-    }
-    UIView *view = self.view;
-    if (view == nil) {
-        %orig;
-        return;
-    }
-    NSString *boundsKey = NSStringFromCGRect(view.bounds);
-    NSString *frameKey  = NSStringFromCGRect(view.frame);
-    NSString *safeKey   = NSStringFromUIEdgeInsets(view.safeAreaInsets);
-    NSInteger traitKey  = (NSInteger)self.traitCollection.hash;
-    CFAbsoluteTime now  = CFAbsoluteTimeGetCurrent();
-
-    NSDictionary *last = objc_getAssociatedObject(view, &kJCLayoutStateKey);
-    BOOL sameGeom = NO;
-    NSInteger skips = 0;
-    BOOL duplicate = NO;
-    if (last != nil) {
-        sameGeom = [boundsKey isEqualToString:last[@"b"]] &&
-                   [frameKey  isEqualToString:last[@"f"]] &&
-                   [safeKey   isEqualToString:last[@"s"]] &&
-                   (traitKey == [last[@"t"] integerValue]);
-        skips = [last[@"k"] integerValue];
-        if (sameGeom && (now - [last[@"ts"] doubleValue]) < 0.05 && skips < 2) {
-            duplicate = YES;
-        }
-    }
-    if (duplicate) {
-        NSMutableDictionary *state = [last mutableCopy];
-        state[@"k"]  = @(skips + 1);
-        state[@"ts"] = @(now);
-        objc_setAssociatedObject(view, &kJCLayoutStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        JCLogLine(@"merge: skip redundant layout #%ld", (long)(skips + 1));
-        return;
-    }
-    %orig;
-    objc_setAssociatedObject(view, &kJCLayoutStateKey,
-        @{@"b": boundsKey, @"f": frameKey, @"s": safeKey,
-          @"t": @(traitKey), @"ts": @(now), @"k": @(sameGeom ? skips + 1 : 0)},
-        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-%end
-%end
 
 %ctor {
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
