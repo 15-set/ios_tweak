@@ -1,0 +1,5 @@
+#!/bin/sh
+set +e
+# 安装阶段不重启桌面：避免安装即 respring 引发循环；由用户自行 respring
+chmod 755 /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib || true
+exit 0
