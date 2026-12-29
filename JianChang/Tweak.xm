@@ -10,9 +10,7 @@
 @end
 
 static NSString *const kJCDomain  = @"com.local.jianchang";
-// RootHide 兼容软链 + 设备真实隐根路径（绝不拼接软链下的 var/mobile 路径）
 static NSString *const kJCPathLink = @"/var/jb/Library/Preferences/com.local.jianchang.plist";
-static NSString *const kJCPathReal = @"/var/containers/Bundle/Application/.jbroot-68F6BD9E326342AE/Library/Preferences/com.local.jianchang.plist";
 static const NSTimeInterval kJCIdleDelay = 15.0;
 
 static char kJCLoadTimeKey;
@@ -28,12 +26,8 @@ static id JCPrefValue(NSString *key, id fallback) {
         value = CFBridgingRelease(CFPreferencesCopyAppValue(cfKey, domain));
     }
     if (value == nil) {
-        NSArray<NSString *> *paths = @[kJCPathLink, kJCPathReal];
-        for (NSString *path in paths) {
-            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
-            value = dict[key];
-            if (value != nil) break;
-        }
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kJCPathLink];
+        value = dict[key];
     }
     return value ?: fallback;
 }
@@ -174,9 +168,7 @@ static void JCLogLine(NSString *fmt, ...) {
 
 %ctor {
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
-    if ([bundleID isEqualToString:@"com.apple.SpringBoard"]) {
-        %init(JCPrimary);
-    } else {
-        %init(JCKeyboardLifecycle);
-    }
+    if (![bundleID isEqualToString:@"com.apple.SpringBoard"]) return;
+    if (!JCEnabled()) return;
+    %init(JCPrimary);
 }
