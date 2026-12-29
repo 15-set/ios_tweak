@@ -59,7 +59,7 @@ print("3) settings plists OK (4 switches, 3 defaults off, reset button, PS entry
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.6"), ("Architecture", "iphoneos-arm64e"),
+             ("Version", "1.0.7"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate, preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
@@ -69,7 +69,7 @@ mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
 if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
     fail("Makefile roothide/arm64+arm64e/iOS15/prefs config mismatch")
 assert "ARCHS = arm64 arm64e" in open("prefs/Makefile").read()
-assert info["CFBundleVersion"] == "1.0.6"
+assert info["CFBundleVersion"] == "1.0.7"
 print("4) control & Makefile OK")
 
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()

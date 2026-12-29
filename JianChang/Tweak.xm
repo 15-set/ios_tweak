@@ -25,7 +25,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.6] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.7] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -90,7 +90,7 @@ static BOOL hasEditor(UIView *v){
 @interface NSObject (JCKeyboardSurface)
 + (id)remoteKeyboardWindowForScreen:(UIScreen *)screen create:(BOOL)create;
 @end
-static NSString *const JCQuietKey=@"com.local.jianchang.quiet106";
+static NSString *const JCQuietKey=@"com.local.jianchang.quiet107";
 static UIWindow *keyboardSurface(BOOL create){
  Class c=NSClassFromString(@"UIRemoteKeyboardWindow");
  if(![c respondsToSelector:@selector(remoteKeyboardWindowForScreen:create:)])return nil;
@@ -138,11 +138,12 @@ static UIWindow *keyboardSurface(BOOL create){
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 @interface JCOnce : NSObject<UITextFieldDelegate>{
  JCPhase phase; int lockToken; double firstHome,start,shown,changed,delay,checking;
- BOOL quiet; JCQuietSurface *surface;
+ NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
 -(void)startWatching;
 -(void)tick;
+-(void)schedule:(double)seconds;
 -(void)finish:(NSString *)result;
 @end
 static JCOnce *session;
@@ -158,6 +159,12 @@ static JCOnce *session;
  if(tail)[guard watchDismissal];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
+ if(start>0){
+  result=[result stringByAppendingFormat:@"\n检测到桌面至请求：%.0f ms",(start-firstHome)*1000.0];
+  if(!shown)result=[result stringByAppendingFormat:@"\n请求后 %.0f ms 退出，未收到显示通知",(nowJC()-start)*1000.0];
+ }else if(firstHome>0){
+  result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
+ }
  statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
 }
 -(void)editorStarted:(NSNotification *)n{
@@ -192,7 +199,7 @@ static JCOnce *session;
   if(![surface prepare]){[self finish:@"未取得键盘专用窗口，已跳过"];return;}
   if(phase!=JCDelay || !w.isKeyWindow || screenJC()!=JCHome || hasEditor(w) || ![surface intact]){[self finish:@"桌面或键盘窗口变化，已跳过"];return;}
  }
- host=w;phase=JCRequested;start=nowJC();
+ host=w;phase=JCRequested;
  CGFloat width=MIN(240.0,CGRectGetWidth(w.bounds)-24.0);
  field=[[UITextField alloc] initWithFrame:CGRectMake((CGRectGetWidth(w.bounds)-width)/2,w.safeAreaInsets.top+30,width,38)];
  field.textAlignment=NSTextAlignmentCenter;field.borderStyle=UITextBorderStyleRoundedRect;
@@ -206,12 +213,24 @@ static JCOnce *session;
   field.accessibilityElementsHidden=YES;
  }
  [w addSubview:field];
+ if(phase!=JCRequested)return;
+ if(!w.isKeyWindow || screenJC()!=JCHome){[self finish:@"请求前桌面已切换"];return;}
+ start=nowJC();
  if(![field becomeFirstResponder]){[self finish:@"系统未允许临时输入框聚焦"];return;}
  afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
 }
+// UIKit may send several wake notifications during one window transition.
+// Always recheck after the notification unwinds. Only the newest ticket can run.
+-(void)schedule:(double)seconds{
+ NSUInteger job=++ticket;
+ afterJC(seconds,^{
+  if(session==self && self->ticket==job && self->phase!=JCClosed)[self tick];
+ });
+}
 -(void)wake:(NSNotification *)n{
- if(phase!=JCWaiting || checking>0)return;
- checking=nowJC();[self tick];
+ if(phase!=JCWaiting && phase!=JCDelay)return;
+ if(phase==JCWaiting && !checking)checking=nowJC();
+ [self schedule:0];
 }
 -(void)tick{
  if(phase==JCClosed)return;
@@ -231,7 +250,7 @@ static JCOnce *session;
    NSString *detail=nil;
    UIWindow *w=homeWindow(&detail);
    if(!w){
-    if(t-firstHome<delay+1.5){afterJC(0.15,^{[session tick];});return;}
+    if(t-firstHome<delay+1.5){[self schedule:delay==0?0.04:0.15];return;}
     [self finish:[@"未请求键盘：" stringByAppendingString:detail]];return;
    }
    [self request:w];
@@ -244,13 +263,19 @@ static JCOnce *session;
     [self finish:[NSString stringWithFormat:@"键盘已显示（%.0f ms），输入法未确认",(shown-start)*1000.0]];return;
    }
   }
-  if(phase!=JCClosed)afterJC(phase==JCWaiting?0.2:0.08,^{[session tick];});
+  if(phase!=JCClosed){
+   double next=0.08;
+   if(phase==JCWaiting)next=(delay==0 && s==JCCover)?0.04:0.2;
+   if(phase==JCDelay)next=MIN(next,MAX(0.001,firstHome+delay-nowJC()));
+   [self schedule:next];
+  }
  }@catch(NSException *error){[self finish:@"系统窗口不可用，已退出"];}
 }
 -(void)startWatching{
  lockToken=-1;quiet=flag(CFSTR("JCQuiet"),NO);
  id val=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
- delay=[val isEqual:@"0.5"]?0.5:([val isEqual:@"2"]?2:1);
+ NSString *mode=[val isKindOfClass:NSString.class]?val:[val description];
+ delay=(!mode || [mode isEqual:@"0"])?0:([mode isEqual:@"0.5"]?0.5:([mode isEqual:@"2"]?2:1));
  statusLine(@"等待首次解锁并返回桌面");
  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
  if(quiet)for(NSString *name in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])
@@ -259,13 +284,13 @@ static JCOnce *session;
   [nc addObserver:self selector:@selector(keyboard:) name:name object:nil];
  for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification])
   [nc addObserver:self selector:@selector(interrupted:) name:name object:nil];
- for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UIApplicationProtectedDataDidBecomeAvailable,UISceneDidActivateNotification])
+ for(NSString *name in @[UIApplicationDidBecomeActiveNotification,UIApplicationProtectedDataDidBecomeAvailable,UISceneDidActivateNotification,UIWindowDidBecomeKeyNotification])
   [nc addObserver:self selector:@selector(wake:) name:name object:nil];
  int token=-1;
  if(notify_register_dispatch("com.apple.springboard.lockstate",&token,dispatch_get_main_queue(),^(int unused){
   JCOnce *current=session;
   if(!current)return;
-  if(current->phase==JCWaiting)[current wake:nil];
+  if(current->phase==JCWaiting){current->checking=nowJC();[current wake:nil];}
   else if(screenJC()!=JCHome)[current finish:@"已取消：锁屏状态改变"];
  })==NOTIFY_STATUS_OK)lockToken=token;
  [self wake:nil];
