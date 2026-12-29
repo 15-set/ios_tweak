@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.9
+Version: 1.0.10
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -89,7 +89,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.9] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.10] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -109,15 +109,44 @@ static JCScreen screenJC(void){
  }@catch(NSException *ex){return JCUnknown;}
 }
 #import <objc/runtime.h>
+// No first responder, window creation, input-mode selection or keyboard presentation here.
+@interface JCRemoteAPI : NSObject
++ (bool)enabled;
++ (instancetype)sharedRemoteKeyboards;
+- (void)checkConnection;
+@end
+static bool jcEarlyGate(bool opt,bool quiet,double delay,bool tried,bool visible,bool keyReady){
+ return opt && quiet && delay==0 && !tried && visible && !keyReady;
+}
+static NSString *jcPrepare(void){
+ @try{
+  if(![NSThread isMainThread] || UIAccessibilityIsVoiceOverRunning() || !UIApplication.sharedApplication.protectedDataAvailable || !enabled() || screenJC()!=JCHome)return @"系统状态不允许";
+  Class c=NSClassFromString(@"_UIRemoteKeyboards");
+  if(![c respondsToSelector:@selector(enabled)] || ![c respondsToSelector:@selector(sharedRemoteKeyboards)])return @"无系统接口";
+  Method m=class_getClassMethod(c,@selector(enabled));
+  Method factory=class_getClassMethod(c,@selector(sharedRemoteKeyboards));
+  if(!m || !factory || method_getNumberOfArguments(m)!=2 || method_getNumberOfArguments(factory)!=2 || method_getTypeEncoding(m)[0]!='B' || method_getTypeEncoding(factory)[0]!='@')return @"系统签名不符";
+  if(![c enabled])return @"远程键盘未启用";
+  JCRemoteAPI *remote=[c sharedRemoteKeyboards];
+  if(![remote isKindOfClass:c] || ![remote respondsToSelector:@selector(checkConnection)])return @"无连接接口";
+  Method check=class_getInstanceMethod(remote.class,@selector(checkConnection));
+  if(!check || method_getNumberOfArguments(check)!=2 || method_getTypeEncoding(check)[0]!='v')return @"连接签名不符";
+  if(screenJC()!=JCHome || !UIApplication.sharedApplication.protectedDataAvailable)return @"桌面已切换";
+  [remote checkConnection];
+  return @"连接检查已返回";
+ }@catch(NSException *e){return @"接口异常，跳过";}
+}
 // Only sampled from the existing window pool. No view text, no full image paths.
 @interface JCWindowNote : NSObject
 @property(nonatomic,copy) NSString *home,*keys,*last,*cv;
+@property(nonatomic) BOOL pendingHome;
 @property(nonatomic) NSUInteger count;
 @property(nonatomic) double origin,cvLast;
 @end
 @implementation JCWindowNote
 -(void)sample:(NSArray<UIWindow *> *)pool{
  @try{
+  self.pendingHome=NO;
   double ms=(nowJC()-self.origin)*1000.0;
   NSString *key=nil;
   for(UIWindow *w in pool){
@@ -135,6 +164,7 @@ static JCScreen screenJC(void){
      }
     }
    }
+   if(!active && [n isEqualToString:@"SBHomeScreenWindow"] && !w.hidden && w.alpha>=0.9 && !CGRectIsEmpty(w.bounds))self.pendingHome=YES;
    if(self.home || w.hidden || w.alpha<0.9 || CGRectIsEmpty(w.bounds))continue;
    NSString *kind=n.lowercaseString;
    if([kind containsString:@"homescreen"] || [kind containsString:@"iconwindow"] || [NSStringFromClass(w.rootViewController.class).lowercaseString containsString:@"homescreen"]){
@@ -247,6 +277,7 @@ static UIWindow *keyboardSurface(BOOL create){
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 @interface JCOnce : NSObject<UITextFieldDelegate>{
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
+ BOOL earlyOpt,earlyTried; NSString *earlyReport;
  JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
@@ -275,6 +306,7 @@ static JCOnce *session;
  }else if(firstHome>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
  }
+ if(earlyOpt)result=[NSString stringWithFormat:@"前置：%@\n桌面：%@",earlyReport?:@"未触发",result];
  if(notes)result=[result stringByAppendingString:[notes report]];
  statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
 }
@@ -363,6 +395,13 @@ static JCOnce *session;
    NSString *detail=nil;
    if(!notes && delay==0){notes=[JCWindowNote new];notes.origin=firstHome;}
    UIWindow *w=homeWindow(&detail,notes);
+   if(jcEarlyGate(earlyOpt,quiet,delay,earlyTried,notes.pendingHome,w!=nil) && phase==JCDelay){
+    earlyTried=YES;
+    double began=nowJC();earlyReport=@"检查中被中断";
+    NSString *state=jcPrepare();
+    if(phase!=JCDelay)return;
+    earlyReport=[NSString stringWithFormat:@"%.0f ms %@，耗时 %.1f ms",(began-firstHome)*1000,state,(nowJC()-began)*1000];
+   }
    if(!w){
     double left=limit-(nowJC()-firstHome);
     if(left>0){[self schedule:delay==0?MIN(0.04,left):0.15];return;}
@@ -393,6 +432,7 @@ static JCOnce *session;
  id val=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  NSString *mode=[val isKindOfClass:NSString.class]?val:[val description];
  delay=(!mode || [mode isEqual:@"0"])?0:([mode isEqual:@"0.5"]?0.5:([mode isEqual:@"2"]?2:1));
+ earlyOpt=flag(CFSTR("JCEarly"),NO);
  statusLine(@"等待首次解锁并返回桌面");
  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
  if(quiet)for(NSString *name in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])
@@ -500,7 +540,7 @@ cat > "$DEST/prefs/JianChangPrefs.xm" <<'JC_EOF'
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
@@ -542,9 +582,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.9</string>
+	<string>1.0.10</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.9</string>
+	<string>1.0.10</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -562,9 +602,9 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。「立即」从检测到桌面起最多寻找窗口 5 秒，找到就请求，不等满 5 秒。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
+			<string>修改后请注销。提前检查仅适用于「静默预热」和「立即」，不会主动弹出键盘。检查返回不代表输入法已就绪。关闭后恢复原流程。</string>
 			<key>label</key>
-			<string>键畅 1.0.9 · 窗口诊断</string>
+			<string>键畅 1.0.10 · 分阶段预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -601,6 +641,18 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<string>JCQuiet</string>
 			<key>label</key>
 			<string>静默预热（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCEarly</string>
+			<key>label</key>
+			<string>提前检查键盘连接（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

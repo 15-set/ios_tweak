@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。「立即」从检测到桌面起最多寻找窗口 5 秒，找到就请求，不等满 5 秒。过早进入 App 可能中断预热。静默模式找不到专用窗口时跳过。</string>
+			<string>修改后请注销。提前检查仅适用于「静默预热」和「立即」，不会主动弹出键盘。检查返回不代表输入法已就绪。关闭后恢复原流程。</string>
 			<key>label</key>
-			<string>键畅 1.0.9 · 窗口诊断</string>
+			<string>键畅 1.0.10 · 分阶段预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -47,6 +47,18 @@
 			<string>JCQuiet</string>
 			<key>label</key>
 			<string>静默预热（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCEarly</string>
+			<key>label</key>
+			<string>提前检查键盘连接（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
