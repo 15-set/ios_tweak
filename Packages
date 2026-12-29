@@ -1090,18 +1090,18 @@ Author: 妖刀
 
 Package: com.ntonia.scrollshotcc
 Architecture: iphoneos-arm64e
-Version: 1.1.3
+Version: 2.0
 Maintainer: Ntonia
-Installed-Size: 1092
+Installed-Size: 2760
 Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.ntonia.scrollshotcc_1.1.3_iphoneos-arm64e.deb
-Size: 244384
-MD5sum: c4b8bfa58f31331aaaad7c744b9a40e2
-SHA1: c777297c0cda5df988957ff83d27cea2506f086d
-SHA256: b39304eb14e52f5f32cae260a31d2e3234452d0821f67084dbdf7af245a3fa0e
-SHA512: 425c2dd7c5151ba094cc079b6c21dfb11292f421832ee1a2e11e9c0ee8c36c5fe1c93c924108c1193eda65f1b5d1a60811fd31624b48519d6df0385d48e9e290
+Filename: debs/com.ntonia.scrollshotcc_2.0_iphoneos-arm64e.deb
+Size: 744176
+MD5sum: f1d98e42e43433b32809f2347d4679f4
+SHA1: d4bf2a947493eaa3c4c053f74d813ab7d055a227
+SHA256: 890a5c16e7220fedb9d0c46b8377ba3ba035818598f958878378f11b57436527
+SHA512: 9e17d28042ff59131b202c77fb92d27555d435a02ea68e6654057f3e83a34243f9a0a49324f838cccc42845e6ed01414ba30c0c769f4e0960588c9ec99f3254c
 Section: 插件
-Description: 启动方式：URL链接、控制中心模块、实体按键。
+Description: 启动方式：URL链接、控制中心模块、实体按键，点击预览进入编辑界面，支持自定义调节长截图区域。
 Name: 滚动长截图
 Icon: https://raw.githubusercontent.com/ytj291148207-design/changjietu-CC/main/icons/ScrollshotCC-F.png
 Author: Ntonia
