@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。提前检查仅适用于「静默预热」和「立即」，不会主动弹出键盘。检查返回不代表输入法已就绪。关闭后恢复原流程。</string>
+			<string>修改后请注销。提前初始化仅在静默预热、立即档下尝试一次，不切换主窗口。接口返回不代表微信输入法已启动。关闭后只保留原预热。</string>
 			<key>label</key>
-			<string>键畅 1.0.10 · 分阶段预热</string>
+			<string>键畅 1.0.11 · 提前初始化</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -56,9 +56,9 @@
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
-			<string>JCEarly</string>
+			<string>JCInitOnce</string>
 			<key>label</key>
-			<string>提前检查键盘连接（实验）</string>
+			<string>提前初始化键盘（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -25,7 +25,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.10] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.11] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -45,36 +45,35 @@ static JCScreen screenJC(void){
  }@catch(NSException *ex){return JCUnknown;}
 }
 #import <objc/runtime.h>
-// No first responder, window creation, input-mode selection or keyboard presentation here.
-@interface JCRemoteAPI : NSObject
-+ (bool)enabled;
-+ (instancetype)sharedRemoteKeyboards;
-- (void)checkConnection;
+// iOS 15 UIKeyboard. Never ask an inactive window to take focus.
+@interface NSObject (JCSystemKeyboard)
++ (void)initImplementationNow __attribute__((objc_method_family(none)));
++ (bool)hasInputOrAssistantViewsOnScreen;
 @end
 static bool jcEarlyGate(bool opt,bool quiet,double delay,bool tried,bool visible,bool keyReady){
  return opt && quiet && delay==0 && !tried && visible && !keyReady;
 }
-static NSString *jcPrepare(void){
+static bool jcMatches(Class cls,SEL sel,char expected){
+ Method m=class_getClassMethod(cls,sel);
+ if(!m || method_getNumberOfArguments(m)!=2)return false;
+ char kind[8]={};method_getReturnType(m,kind,sizeof(kind));
+ return kind[0]==expected && !kind[1] && [cls respondsToSelector:sel];
+}
+static NSString *jcPrepare(BOOL (^stillWaiting)(void)){
  @try{
-  if(![NSThread isMainThread] || UIAccessibilityIsVoiceOverRunning() || !UIApplication.sharedApplication.protectedDataAvailable || !enabled() || screenJC()!=JCHome)return @"系统状态不允许";
-  Class c=NSClassFromString(@"_UIRemoteKeyboards");
-  if(![c respondsToSelector:@selector(enabled)] || ![c respondsToSelector:@selector(sharedRemoteKeyboards)])return @"无系统接口";
-  Method m=class_getClassMethod(c,@selector(enabled));
-  Method factory=class_getClassMethod(c,@selector(sharedRemoteKeyboards));
-  if(!m || !factory || method_getNumberOfArguments(m)!=2 || method_getNumberOfArguments(factory)!=2 || method_getTypeEncoding(m)[0]!='B' || method_getTypeEncoding(factory)[0]!='@')return @"系统签名不符";
-  if(![c enabled])return @"远程键盘未启用";
-  JCRemoteAPI *remote=[c sharedRemoteKeyboards];
-  if(![remote isKindOfClass:c] || ![remote respondsToSelector:@selector(checkConnection)])return @"无连接接口";
-  Method check=class_getInstanceMethod(remote.class,@selector(checkConnection));
-  if(!check || method_getNumberOfArguments(check)!=2 || method_getTypeEncoding(check)[0]!='v')return @"连接签名不符";
-  if(screenJC()!=JCHome || !UIApplication.sharedApplication.protectedDataAvailable)return @"桌面已切换";
-  [remote checkConnection];
-  return @"连接检查已返回";
+  if(![NSThread isMainThread] || UIAccessibilityIsVoiceOverRunning() || !UIApplication.sharedApplication.protectedDataAvailable || !enabled() || !flag(CFSTR("JCInitOnce"),NO) || screenJC()!=JCHome)return @"系统状态不允许";
+  Class c=NSClassFromString(@"UIKeyboard");
+  if(!c || !jcMatches(c,@selector(initImplementationNow),'v') || !jcMatches(c,@selector(hasInputOrAssistantViewsOnScreen),'B'))return @"接口不可用或签名不符";
+  if([c hasInputOrAssistantViewsOnScreen])return @"已有输入视图，跳过";
+  if(screenJC()!=JCHome || !UIApplication.sharedApplication.protectedDataAvailable || !stillWaiting())return @"桌面状态已变化";
+  double began=nowJC();
+  [c initImplementationNow];
+  return [NSString stringWithFormat:@"初始化接口返回 %.1f ms（扩展未确认）",(nowJC()-began)*1000.0];
  }@catch(NSException *e){return @"接口异常，跳过";}
 }
 // Only sampled from the existing window pool. No view text, no full image paths.
 @interface JCWindowNote : NSObject
-@property(nonatomic,copy) NSString *home,*keys,*last,*cv;
+@property(nonatomic,copy) NSString *home,*keys,*last,*cv,*sg;
 @property(nonatomic) BOOL pendingHome;
 @property(nonatomic) NSUInteger count;
 @property(nonatomic) double origin,cvLast;
@@ -91,6 +90,10 @@ static NSString *jcPrepare(void){
    BOOL active=w.isKeyWindow;
    if(active){
     if(!key)key=n;
+    if(!self.sg && [n isEqualToString:@"SGPanelWindow"]){
+     const char *path=class_getImageName(w.class);
+     self.sg=path?([NSString stringWithUTF8String:path].lastPathComponent?:@"未知"):@"未知";
+    }
     if([n isEqualToString:@"CVPanelWindow"]){
      key=n;self.cvLast=ms;
      if(!self.cv){
@@ -115,6 +118,7 @@ static NSString *jcPrepare(void){
 }
 -(NSString *)report{
  NSString *extra=self.cv?[NSString stringWithFormat:@"\nCV 来源 %@ 至 %.0f ms（采样）",self.cv,self.cvLast]:@"";
+ if(self.sg)extra=[extra stringByAppendingFormat:@"\nSG 来源 %@",self.sg];
  return [NSString stringWithFormat:@"\n可见桌面候选：%@\n主窗口采样%@%@",self.home?:@"未识别",self.keys?:@"无",extra];
 }
 @end
@@ -147,6 +151,7 @@ static UIWindow *homeWindow(NSString **detail,JCWindowNote *note){
   if(w.rootViewController.presentedViewController){reason=[reason stringByAppendingString:@" 有弹层"];continue;}
   BOOL home=[kind containsString:@"homescreen"] || [kind containsString:@"iconwindow"] || [NSStringFromClass(w.rootViewController.class).lowercaseString containsString:@"homescreen"];
   if([kind containsString:@"alert"] || [kind containsString:@"lockscreen"] || [kind containsString:@"cover"] || [kind containsString:@"keyboard"] || [kind containsString:@"texteffects"] || [kind containsString:@"overlay"] || [kind containsString:@"statusbar"])continue;
+  if([name isEqualToString:@"SGPanelWindow"] || [name isEqualToString:@"CVPanelWindow"])continue;
   if(!home && (w.windowLevel!=UIWindowLevelNormal || !w.rootViewController))continue;
   if(CGRectGetWidth(w.bounds)<UIScreen.mainScreen.bounds.size.width*0.85 || CGRectGetHeight(w.bounds)<UIScreen.mainScreen.bounds.size.height*0.85)continue;
   if(!chosen || home)chosen=w;
@@ -242,7 +247,7 @@ static JCOnce *session;
  }else if(firstHome>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
  }
- if(earlyOpt)result=[NSString stringWithFormat:@"前置：%@\n桌面：%@",earlyReport?:@"未触发",result];
+ if(earlyOpt)result=[NSString stringWithFormat:@"前置初始化：%@\n桌面：%@",earlyReport?:@"未触发",result];
  if(notes)result=[result stringByAppendingString:[notes report]];
  statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
 }
@@ -333,10 +338,10 @@ static JCOnce *session;
    UIWindow *w=homeWindow(&detail,notes);
    if(jcEarlyGate(earlyOpt,quiet,delay,earlyTried,notes.pendingHome,w!=nil) && phase==JCDelay){
     earlyTried=YES;
-    double began=nowJC();earlyReport=@"检查中被中断";
-    NSString *state=jcPrepare();
+    double began=nowJC();earlyReport=@"初始化中断";
+    NSString *state=jcPrepare(^BOOL{return self->phase==JCDelay && nowJC()-self->firstHome<limit;});
     if(phase!=JCDelay)return;
-    earlyReport=[NSString stringWithFormat:@"%.0f ms %@，耗时 %.1f ms",(began-firstHome)*1000,state,(nowJC()-began)*1000];
+    earlyReport=[NSString stringWithFormat:@"%.0f ms %@，共 %.1f ms",(began-firstHome)*1000,state,(nowJC()-began)*1000];
    }
    if(!w){
     double left=limit-(nowJC()-firstHome);
@@ -368,7 +373,7 @@ static JCOnce *session;
  id val=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  NSString *mode=[val isKindOfClass:NSString.class]?val:[val description];
  delay=(!mode || [mode isEqual:@"0"])?0:([mode isEqual:@"0.5"]?0.5:([mode isEqual:@"2"]?2:1));
- earlyOpt=flag(CFSTR("JCEarly"),NO);
+ earlyOpt=flag(CFSTR("JCInitOnce"),NO);
  statusLine(@"等待首次解锁并返回桌面");
  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
  if(quiet)for(NSString *name in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])

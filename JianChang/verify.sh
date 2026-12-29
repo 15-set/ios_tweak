@@ -42,7 +42,7 @@ print("2) injection scope OK (Bundles=com.apple.springboard, no Classes)")
 root_pl = load_plist("prefs/Resources/Root.plist")
 cells = root_pl["items"]
 switches = {c.get("key"): c.get("default") for c in cells if c.get("cell") == "PSSwitchCell"}
-want = {"JCEnabled": True, "JCWarmOnce": False, "JCLog": False, "JCQuiet": False, "JCEarly": False}
+want = {"JCEnabled": True, "JCWarmOnce": False, "JCLog": False, "JCQuiet": False, "JCInitOnce": False}
 if switches != want:
     fail("switch keys/defaults mismatch: %r" % switches)
 if root_pl.get("title") != "键畅":
@@ -59,7 +59,7 @@ print("3) settings plists OK (5 switches, 4 defaults off, reset button, PS entry
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.10"), ("Architecture", "iphoneos-arm64e"),
+             ("Version", "1.0.11"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate, preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
@@ -69,11 +69,11 @@ mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
 if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
     fail("Makefile roothide/arm64+arm64e/iOS15/prefs config mismatch")
 assert "ARCHS = arm64 arm64e" in open("prefs/Makefile").read()
-assert info["CFBundleVersion"] == "1.0.10"
+assert info["CFBundleVersion"] == "1.0.11"
 print("4) control & Makefile OK")
 
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()
-for key in ["JCEnabled", "JCWarmOnce", "JCWait", "JCLog", "JCQuiet", "JCEarly"]:
+for key in ["JCEnabled", "JCWarmOnce", "JCWait", "JCLog", "JCQuiet", "JCInitOnce"]:
     if key not in tweak:
         fail("Tweak.xm missing pref " + key)
 for bad in ["/var/jb/var/mobile", "NSTimer", "dispatch_source", "UIKeyboardInputModeController",
