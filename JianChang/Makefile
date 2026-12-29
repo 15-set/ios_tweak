@@ -10,7 +10,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = JianChang
 JianChang_FILES = Tweak.xm
-JianChang_FRAMEWORKS = Foundation UIKit CoreFoundation
+JianChang_FRAMEWORKS = Foundation UIKit CoreFoundation QuartzCore
 JianChang_CFLAGS = -fobjc-arc -Wno-unused-parameter
 
 include $(THEOS_MAKE_PATH)/tweak.mk

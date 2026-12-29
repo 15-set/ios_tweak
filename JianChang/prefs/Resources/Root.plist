@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>开启后请注销。解锁并停在桌面，当前键盘会短暂弹出一次。预热期间请勿输入。</string>
+			<string>修改后请注销，解锁后在桌面停留几秒，期间请勿触摸屏幕。静默模式尝试隐藏键盘，找不到专用窗口时跳过。关闭静默可恢复原来的弹出方式。</string>
 			<key>label</key>
-			<string>键畅 1.0.5 · 实验版</string>
+			<string>键畅 1.0.6 · 实验版</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -38,6 +38,18 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCQuiet</string>
+			<key>label</key>
+			<string>静默预热（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSegmentCell</string>
 			<key>default</key>
 			<string>1</string>
@@ -62,7 +74,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>仅记录最近一次状态。已显示不代表微信输入法已就绪。打开 App、重新锁屏或超时会退出。</string>
+			<string>仅记录最近一次状态。收到显示通知不代表键盘肉眼可见，也不能确认微信输入法已就绪。</string>
 			<key>label</key>
 			<string>上次预热</string>
 		</dict>

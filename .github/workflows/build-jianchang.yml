@@ -69,7 +69,7 @@ jobs:
               env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
               if test "$arch" = arm64e; then chk "$obj"; fi
             done
-            flags=("${common[@]}" -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -lobjc)
+            flags=("${common[@]}" -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -lobjc)
             $C "${flags[@]}" -dynamiclib -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences -o $arch/Preferences.framework/Preferences $arch/PreferencesStub.m.o
             $C "${flags[@]}" -dynamiclib -install_name @loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib -lc++ -o $arch/JianChang.dylib $arch/Tweak.mm.o
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o

@@ -18,7 +18,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = JianChang
 JianChang_FILES = Tweak.xm
-JianChang_FRAMEWORKS = Foundation UIKit CoreFoundation
+JianChang_FRAMEWORKS = Foundation UIKit CoreFoundation QuartzCore
 JianChang_CFLAGS = -fobjc-arc -Wno-unused-parameter
 
 include $(THEOS_MAKE_PATH)/tweak.mk
@@ -36,9 +36,9 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.5
+Version: 1.0.6
 Architecture: iphoneos-arm64e
-Description: 键畅 · 解锁后在桌面短暂请求一次当前键盘，默认关闭。
+Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
 Author: King
 Section: Tweaks
@@ -65,6 +65,7 @@ cat > "$DEST/Tweak.xm" <<'JC_EOF'
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <notify.h>
+#import <QuartzCore/QuartzCore.h>
 
 // No keyboard process injection, input-mode override or hidden key window.
 @interface NSObject (JCReadOnlyQueries)
@@ -88,7 +89,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.5] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.6] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -148,9 +149,60 @@ static BOOL hasEditor(UIView *v){
  for(UIView *child in v.subviews)if(hasEditor(child))return YES;
  return NO;
 }
+// Only animate the presentation of the dedicated keyboard window. Never write
+// its alpha, hidden state or interaction flags. All visibility work is bounded.
+@interface NSObject (JCKeyboardSurface)
++ (id)remoteKeyboardWindowForScreen:(UIScreen *)screen create:(BOOL)create;
+@end
+static NSString *const JCQuietKey=@"com.local.jianchang.quiet106";
+static UIWindow *keyboardSurface(BOOL create){
+ Class c=NSClassFromString(@"UIRemoteKeyboardWindow");
+ if(![c respondsToSelector:@selector(remoteKeyboardWindowForScreen:create:)])return nil;
+ UIWindow *win=[c remoteKeyboardWindowForScreen:UIScreen.mainScreen create:create];
+ if(![win isKindOfClass:c] || ![win isKindOfClass:UIWindow.class] || win.screen!=UIScreen.mainScreen || win.isKeyWindow)return nil;
+ return win;
+}
+@interface JCQuietSurface : NSObject {
+ __weak UIWindow *target;
+ BOOL released;
+}
+-(BOOL)prepare;
+-(BOOL)intact;
+-(void)close;
+-(void)watchDismissal;
+@end
+@implementation JCQuietSurface
+-(BOOL)prepare{
+ UIWindow *k=keyboardSurface(YES);
+ if(!k || [k.layer animationForKey:JCQuietKey])return NO;
+ target=k;
+ CABasicAnimation *a=[CABasicAnimation animationWithKeyPath:@"opacity"];
+ a.fromValue=@0; a.toValue=@0; a.duration=3.2; a.removedOnCompletion=YES;
+ [k.layer addAnimation:a forKey:JCQuietKey];
+ afterJC(3.2,^{[self close];});
+ return [k.layer animationForKey:JCQuietKey]!=nil;
+}
+-(BOOL)intact{
+ UIWindow *k=target;
+ return !released && k && keyboardSurface(NO)==k && [k.layer animationForKey:JCQuietKey]!=nil;
+}
+-(void)close{
+ if(released)return;
+ released=YES;[NSNotificationCenter.defaultCenter removeObserver:self];
+ [target.layer removeAnimationForKey:JCQuietKey];target=nil;
+}
+-(void)endNotice:(NSNotification *)n{[self close];}
+-(void)watchDismissal{
+ if(released)return;
+ for(NSString *name in @[UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable])
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(endNotice:) name:name object:nil];
+ afterJC(0.46,^{[self close];});
+}
+@end
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 @interface JCOnce : NSObject<UITextFieldDelegate>{
  JCPhase phase; int lockToken; double firstHome,start,shown,changed,delay,checking;
+ BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
 -(void)startWatching;
@@ -165,9 +217,15 @@ static JCOnce *session;
  if(lockToken>=0){notify_cancel(lockToken);lockToken=-1;}
  [NSNotificationCenter.defaultCenter removeObserver:self];
  UITextField *owned=field;field=nil;
+ JCQuietSurface *guard=surface;surface=nil;
+ BOOL tail=guard && owned.isFirstResponder && host.isKeyWindow && screenJC()==JCHome;
+ if(tail)[guard watchDismissal];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
- statusLine(result);session=nil;
+ statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
+}
+-(void)editorStarted:(NSNotification *)n{
+ if(phase==JCRequested && n.object!=field)[self finish:@"已退出：其他输入框接管"];
 }
 -(void)interrupted:(NSNotification *)n{
  if(phase==JCWaiting || phase==JCClosed)return;
@@ -192,6 +250,12 @@ static JCOnce *session;
 -(void)request:(UIWindow *)w{
  if(!enabled()){[self finish:@"开关已关闭"];return;}
  if(hasEditor(w) || screenJC()!=JCHome || !w.isKeyWindow){[self finish:@"已跳过：已有输入或不在桌面"];return;}
+ if(quiet){
+  if(UIAccessibilityIsVoiceOverRunning()){[self finish:@"旁白正在使用，未请求键盘"];return;}
+  surface=[JCQuietSurface new];
+  if(![surface prepare]){[self finish:@"未取得键盘专用窗口，已跳过"];return;}
+  if(phase!=JCDelay || !w.isKeyWindow || screenJC()!=JCHome || hasEditor(w) || ![surface intact]){[self finish:@"桌面或键盘窗口变化，已跳过"];return;}
+ }
  host=w;phase=JCRequested;start=nowJC();
  CGFloat width=MIN(240.0,CGRectGetWidth(w.bounds)-24.0);
  field=[[UITextField alloc] initWithFrame:CGRectMake((CGRectGetWidth(w.bounds)-width)/2,w.safeAreaInsets.top+30,width,38)];
@@ -199,6 +263,12 @@ static JCOnce *session;
  field.placeholder=@"键畅 · 正在预热，请勿输入";field.delegate=self;
  field.tintColor=UIColor.clearColor;field.autocorrectionType=UITextAutocorrectionTypeNo;
  field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.keyboardType=UIKeyboardTypeDefault;
+ if(quiet){
+  field.frame=CGRectMake(-4,-4,1,1);field.placeholder=nil;
+  field.borderStyle=UITextBorderStyleNone;field.backgroundColor=UIColor.clearColor;
+  field.textColor=UIColor.clearColor;field.isAccessibilityElement=NO;
+  field.accessibilityElementsHidden=YES;
+ }
  [w addSubview:field];
  if(![field becomeFirstResponder]){[self finish:@"系统未允许临时输入框聚焦"];return;}
  afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
@@ -231,8 +301,10 @@ static JCOnce *session;
    [self request:w];
   }else if(phase==JCRequested){
    if(!host.isKeyWindow || !field.isFirstResponder){[self finish:@"已中止：焦点已改变"];return;}
+   if(quiet && ![surface intact]){[self finish:@"隐藏状态改变，已提前退出"];return;}
    if(t-start>=2.5){[self finish:@"超时，未确认键盘稳定显示"];return;}
    if(shown>0 && t-changed>=0.30 && t-start>=0.80){
+    if(quiet){[self finish:[NSString stringWithFormat:@"收到键盘显示通知（%.0f ms），请实测首开速度",(shown-start)*1000.0]];return;}
     [self finish:[NSString stringWithFormat:@"键盘已显示（%.0f ms），输入法未确认",(shown-start)*1000.0]];return;
    }
   }
@@ -240,11 +312,13 @@ static JCOnce *session;
  }@catch(NSException *error){[self finish:@"系统窗口不可用，已退出"];}
 }
 -(void)startWatching{
- lockToken=-1;
+ lockToken=-1;quiet=flag(CFSTR("JCQuiet"),NO);
  id val=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  delay=[val isEqual:@"0.5"]?0.5:([val isEqual:@"2"]?2:1);
  statusLine(@"等待首次解锁并返回桌面");
  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+ if(quiet)for(NSString *name in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])
+  [nc addObserver:self selector:@selector(editorStarted:) name:name object:nil];
  for(NSString *name in @[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIKeyboardWillChangeFrameNotification,UIKeyboardDidChangeFrameNotification,UIKeyboardWillHideNotification])
   [nc addObserver:self selector:@selector(keyboard:) name:name object:nil];
  for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification])
@@ -348,7 +422,7 @@ cat > "$DEST/prefs/JianChangPrefs.xm" <<'JC_EOF'
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
@@ -390,9 +464,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.5</string>
+	<string>1.0.6</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.5</string>
+	<string>1.0.6</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -410,9 +484,9 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>开启后请注销。解锁并停在桌面，当前键盘会短暂弹出一次。预热期间请勿输入。</string>
+			<string>修改后请注销，解锁后在桌面停留几秒，期间请勿触摸屏幕。静默模式尝试隐藏键盘，找不到专用窗口时跳过。关闭静默可恢复原来的弹出方式。</string>
 			<key>label</key>
-			<string>键畅 1.0.5 · 实验版</string>
+			<string>键畅 1.0.6 · 实验版</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -440,6 +514,18 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCQuiet</string>
+			<key>label</key>
+			<string>静默预热（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSegmentCell</string>
 			<key>default</key>
 			<string>1</string>
@@ -464,7 +550,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>仅记录最近一次状态。已显示不代表微信输入法已就绪。打开 App、重新锁屏或超时会退出。</string>
+			<string>仅记录最近一次状态。收到显示通知不代表键盘肉眼可见，也不能确认微信输入法已就绪。</string>
 			<key>label</key>
 			<string>上次预热</string>
 		</dict>
