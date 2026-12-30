@@ -24,14 +24,15 @@ static NSString *configJC(CFStringRef key,BOOL def){
 
 static BOOL enabled(void){
  CFPreferencesAppSynchronize(domain);
- return flag(CFSTR("JCEnabled"),YES) && flag(CFSTR("JCWarmOnce"),NO);
+ return flag(CFSTR("JCEnabled"),YES);
 }
+static BOOL warmEnabled(void){return enabled() && flag(CFSTR("JCWarmOnce"),NO);}
 static void statusLine(NSString *line){
  NSDateFormatter *fmt=[NSDateFormatter new];fmt.dateFormat=@"MM-dd HH:mm:ss";
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.28] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.29] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -553,7 +554,7 @@ static JCOnce *session;
 }
 -(void)request:(UIWindow *)w{
  if(phase!=JCDelay)return;
- if(!enabled()){[self finish:@"开关已关闭"];return;}
+ if(phase!=JCDelay || !warmEnabled()){[self finish:@"开关关闭或非桌面预热阶段"];return;}
  if(hasEditor(w) || screenJC()!=JCHome || !w.isKeyWindow){[self finish:@"已跳过：已有输入或不在桌面"];return;}
  if(quiet){
   if(UIAccessibilityIsVoiceOverRunning()){[self finish:@"旁白正在使用，未请求键盘"];return;}
@@ -618,17 +619,17 @@ static JCOnce *session;
    NSString *state=[NSString stringWithFormat:@"忙态/%@/%@",front,window];
    if(![state isEqualToString:lastWaitState]){lastWaitState=state;NSString *entry=[NSString stringWithFormat:@"%.0fms %@",(t-firstHome)*1000,state];waitTrace=waitTrace.length?[waitTrace stringByAppendingFormat:@"；%@",entry]:entry;}
   }
-  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5){
+  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy){
    int target=frontJC();
    if(target==2){
     pendingApp=appJC(2);
     if(!relayEnabled() || !optJC(2)){
-     handoffFailure=relayConfigJC(NO);
+     handoffFailure=relayConfigJC(relayEnabled());
      [self finish:@"检测到备忘录，但接力门控未通过"];return;
     }
+    if(!notesRetryUntil)notesRetryUntil=nowJC()+0.80;
     [self tryNotesHandoff];
     if(handoffSent){[self finish:@"检测到备忘录，桌面未请求"];return;}
-    if(!notesRetryUntil)notesRetryUntil=nowJC()+0.80;
     if(nowJC()<notesRetryUntil){[self schedule:0.10];return;}
     [self finish:[NSString stringWithFormat:@"检测到备忘录，接力未发出：%@",handoffFailure?:@"未知原因"]];return;
    }
