@@ -59,7 +59,7 @@ print("3) settings plists OK (7 switches, 6 defaults off, reset button, PS entry
 
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
 for k, v in [("Package", "com.local.jianchang"), ("Name", "JianChang"),
-             ("Version", "1.0.30"), ("Architecture", "iphoneos-arm64e"),
+             ("Version", "1.0.31"), ("Architecture", "iphoneos-arm64e"),
              ("Depends", "mobilesubstrate, preferenceloader")]:
     if not re.search(r"^%s:\s*%s\s*$" % (k, re.escape(v)), control, re.M):
         fail("control missing %s: %s" % (k, v))
@@ -69,12 +69,12 @@ mk = open(os.path.join(root, "Makefile"), encoding="utf-8").read()
 if "ARCHS = arm64 arm64e" not in mk or "latest:15.0" not in mk or "SUBPROJECTS += prefs" not in mk:
     fail("Makefile roothide/arm64+arm64e/iOS15/prefs config mismatch")
 assert "ARCHS = arm64 arm64e" in open("prefs/Makefile").read()
-assert info["CFBundleVersion"] == "1.0.30"
+assert info["CFBundleVersion"] == "1.0.31"
 label = cells[0].get("label", "")
-if "键畅 1.0.30" not in label: fail("visible settings version mismatch: %r" % label)
-if info.get("CFBundleShortVersionString") != "1.0.30" or info.get("CFBundleVersion") != "1.0.30": fail("prefs version fields mismatch")
+if "键畅 1.0.31" not in label: fail("visible settings version mismatch: %r" % label)
+if info.get("CFBundleShortVersionString") != "1.0.31" or info.get("CFBundleVersion") != "1.0.31": fail("prefs version fields mismatch")
 control = open(os.path.join(root, "control"), encoding="utf-8").read()
-if "Version: 1.0.30" not in control: fail("package version mismatch")
+if "Version: 1.0.31" not in control: fail("package version mismatch")
 tweak = open(os.path.join(root, "Tweak.xm"), encoding="utf-8").read()
 if "jcNotesOfferShouldWait" not in tweak or "notesRetryUntil=nowJC()+0.80" not in tweak: fail("Notes handoff retry guard missing")
 print("4) control & Makefile OK")

@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.30
+Version: 1.0.31
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -92,7 +92,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.30] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.31] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -107,6 +107,31 @@ static int targetJC(NSString *bid){
 static NSString *appJC(int t){return t==2?@"备忘录":@"Minis";}
 static CFStringRef keyJC(int t){return t==2?CFSTR("JCNotesOffer"):CFSTR("JCOffer");}
 static const char *readyJC(int t){return t==2?"com.local.jianchang.notes118":"com.local.jianchang.offer115";}
+static const char *notesAuthNameJC="com.local.jianchang.notes.auth131";
+static const char *notesOfferNameJC="com.local.jianchang.notes.offer131";
+static void publishNotesAuthJC(BOOL allowed){
+ int t=-1;if(notify_register_check(notesAuthNameJC,&t)!=NOTIFY_STATUS_OK)return;
+ uint64_t old=0;notify_get_state(t,&old);uint64_t generation=((old>>33)+1)&0x7fffffffULL;if(!generation)generation=1;
+ uint64_t expiry=allowed?(uint64_t)(nowJC()*1000.0)+2500:0;
+ uint64_t word=(generation<<33)|((expiry&0xffffffffULL)<<1)|(allowed?1:0);
+ notify_set_state(t,word);notify_post(notesAuthNameJC);notify_cancel(t);
+}
+static BOOL notesAuthValidJC(void){
+ int t=-1;uint64_t word=0;if(notify_register_check(notesAuthNameJC,&t)!=NOTIFY_STATUS_OK)return NO;
+ BOOL ok=notify_get_state(t,&word)==NOTIFY_STATUS_OK && (word&1);notify_cancel(t);if(!ok)return NO;
+ uint64_t expiry=(word>>1)&0xffffffffULL,now=(uint64_t)(nowJC()*1000.0);return expiry>=now && expiry-now<=2500;
+}
+static void publishNotesOfferJC(double stamp){
+ int t=-1;if(notify_register_check(notesOfferNameJC,&t)!=NOTIFY_STATUS_OK)return;
+ uint64_t ms=stamp>0?(uint64_t)(stamp*1000.0):0,word=((ms&0x7fffffffffffffffULL)<<1)|(stamp>0?1:0);
+ notify_set_state(t,word);notify_post(notesOfferNameJC);notify_cancel(t);
+}
+static BOOL consumeNotesOfferJC(double *stamp){
+ int t=-1;uint64_t word=0;if(notify_register_check(notesOfferNameJC,&t)!=NOTIFY_STATUS_OK)return NO;
+ BOOL ok=notify_get_state(t,&word)==NOTIFY_STATUS_OK && (word&1);notify_cancel(t);if(!ok)return NO;
+ uint64_t ms=word>>1,now=(uint64_t)(nowJC()*1000.0);if(ms>now || now-ms>=4000)return NO;
+ if(stamp)*stamp=(double)ms/1000.0;return YES;
+}
 static bool canRelayJC(int t,bool m,bool n){return t==1?m:(t==2 && n);}
 static BOOL optJC(int t){return canRelayJC(t,flag(CFSTR("JCRelay"),NO),flag(CFSTR("JCNotesRelay"),NO));}
 // Local preferences only. 0 absent, 1 off, 2 on, 3 malformed.
@@ -163,18 +188,35 @@ static void rxSave(NSString *v){
  CFPreferencesAppSynchronize(domain);
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
+@class JCOfferWait;
+static JCOfferWait *offerWait;
+static BOOL notesAuthorizedPendingJC;
+static void startNotesOfferJC(void);
+static int notesAuthWatchJC=-1;
+static void watchNotesAuthJC(void){
+ if(notesAuthWatchJC>=0)return;
+ if(notify_register_dispatch(notesAuthNameJC,&notesAuthWatchJC,dispatch_get_main_queue(),^(int t){
+  if(t!=notesAuthWatchJC || !notesAuthValidJC())return;
+  notesAuthorizedPendingJC=YES;
+  rxStart();rxSend(1);
+  if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)startNotesOfferJC();
+ })!=NOTIFY_STATUS_OK)notesAuthWatchJC=-1;
+}
+static void startNotesOfferJC(void){
+ if(receiverJC!=2 || offerWait || !notesAuthorizedPendingJC || !notesAuthValidJC())return;
+ offerWait=[JCOfferWait new];
+ if([offerWait activate]){[offerWait begin];notesAuthorizedPendingJC=NO;return;}
+ [offerWait stop];offerWait=nil;publishNotesAuthJC(NO);publishNotesOfferJC(0);
+}
 static void rxListen(void){
- CFPreferencesAppSynchronize(domain);
- BOOL loadGate=flag(CFSTR("JCNotesRelay"),NO) && relayEnabled();
- if(!loadGate){rxSave([NSString stringWithFormat:@"备忘录未监听\n%@",relayConfigJC(loadGate)]);return;}
- rxDesktop=relayConfigJC(loadGate);
+ rxDesktop=relayConfigJC(YES);
  rxEpoch=1+(unsigned)(((uint64_t)(nowJC()*1000))%0xfffffe);
  int t=-1;
  if(notify_register_dispatch(rxName,&t,dispatch_get_main_queue(),^(int token){
   uint64_t word=0;
   if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
   unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,load=(word>>32)&255,act=(word>>24)&255,did=(word>>23)&1,e=(word>>12)&2047;
-  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"已加载，等待激活",@"加载时关闭、非立即或值异常",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常"];
+  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"等待桌面授权",@"桌面未授权",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常"];
   NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
   if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
   rxReports++;
@@ -198,7 +240,7 @@ static void rxEnd(unsigned code){
  rxSend(code);notify_cancel(rxClient);rxClient=-1;
 }
 static void rxStart(void){
- if(receiverJC!=2)return;
+ if(receiverJC!=2 || rxClient>=0)return;
  int t=-1;uint64_t word=0;
  if(notify_register_check(rxName,&t)!=NOTIFY_STATUS_OK)return;
  if(notify_get_state(t,&word)!=NOTIFY_STATUS_OK || !(word>>40) || (word&63)){notify_cancel(t);return;}
@@ -497,10 +539,13 @@ static JCOnce *session;
  if(receiverJC || (phase!=JCWaiting && phase!=JCDelay))return;
  if(screenJC()!=JCBusy || frontJC()!=2)return;
  pendingApp=appJC(2);
- if(!relayEnabled() || !optJC(2)){handoffFailure=@"备忘录接力门控未通过";return;}
+ if(!relayEnabled() || !optJC(2)){publishNotesAuthJC(NO);publishNotesOfferJC(0);handoffFailure=@"备忘录接力门控未通过";return;}
  if(notesOfferAttempted)return;
+ double issued=nowJC();publishNotesAuthJC(YES);publishNotesOfferJC(issued);
  handoffFailure=offerJC(2);
  handoffSent=handoffFailure==nil;
+ if(!handoffSent){publishNotesAuthJC(NO);publishNotesOfferJC(0);}
+ else afterJC(2.35,^{if(self->phase==JCWaiting || self->phase==JCDelay){publishNotesAuthJC(NO);publishNotesOfferJC(0);}});
  notesOfferAttempted=handoffSent;
 }
 -(void)retryNotesHandoff{
@@ -831,9 +876,9 @@ static double jcPickupWindow(int receiver){return receiver==2?1.00:0.32;}
 // Only the first activation. All callbacks are serialized on the main queue.
 @interface JCOfferWait : NSObject<UIGestureRecognizerDelegate>{
  int token; BOOL done,active; double began; UITapGestureRecognizer *probe; __weak UIWindow *window;
+ BOOL notesStampLoaded; double notesStamp;
 }
--(void)begin;
--(void)activate;
+-(BOOL)activate;
 @end
 static JCOfferWait *offerWait;
 @implementation JCOfferWait
@@ -856,19 +901,22 @@ static JCOfferWait *offerWait;
 -(void)pickup{
  if(done)return;
  @try{
-  BOOL busy=session!=nil,enabledNow=relayEnabled(),active=screenJC()==JCHome;
+  BOOL busy=session!=nil,enabledNow=receiverJC==2?notesAuthValidJC():relayEnabled(),active=screenJC()==JCHome;
   double pickupAge=nowJC()-began;
   BOOL pickupAllowed=receiverJC==2?(!done && !busy && enabledNow && active && pickupAge>=0 && pickupAge<jcPickupWindow(receiverJC)):jcPickupAllowed(done,busy,enabledNow,active,pickupAge);
   if(!pickupAllowed){[self stop];rxEnd(busy?22:!enabledNow?21:!active?23:4);return;}
   if(probe && (!window.isKeyWindow || window.windowScene.keyWindow!=window || window.rootViewController.presentedViewController || hasEditor(window))){[self stop];rxEnd(13);return;}
-  id issued=CFBridgingRelease(CFPreferencesCopyAppValue(keyJC(receiverJC),domain));
+  id issued=nil;
+  if(receiverJC==2){if(!notesStampLoaded)notesStampLoaded=consumeNotesOfferJC(&notesStamp);if(notesStampLoaded)issued=@(notesStamp);}
+  else issued=CFBridgingRelease(CFPreferencesCopyAppValue(keyJC(receiverJC),domain));
   BOOL valid=[issued isKindOfClass:NSNumber.class] && freshJC([issued doubleValue],nowJC());
-  if(receiverJC==2){rxCount++;rxRead=!issued?1:![issued isKindOfClass:NSNumber.class]?2:valid?4:3;}
+  if(receiverJC==2){rxCount++;rxRead=!issued?1:valid?4:3;}
   if(!valid){if(rxCount==1)rxSend(token<0?19:20);return;}
   if(done || session || nowJC()-began>=jcPickupWindow(receiverJC)){[self stop];rxEnd(session?22:24);return;}
   [self stop];
-  if(!stampJC(receiverJC,0)){rxEnd(15);return;}
-  if(!relayEnabled() || screenJC()!=JCHome || session){rxEnd(16);return;}
+  if(receiverJC==2){int t=-1;if(notify_register_check(notesOfferNameJC,&t)==NOTIFY_STATUS_OK){notify_set_state(t,0);notify_cancel(t);}}
+  else if(!stampJC(receiverJC,0)){rxEnd(15);return;}
+  if((receiverJC==2?!notesAuthValidJC():!relayEnabled()) || screenJC()!=JCHome || session){rxEnd(16);return;}
   if(nowJC()-began>=jcPickupWindow(receiverJC)){rxEnd(25);return;}
   jcPickupMS=(nowJC()-began)*1000.0;
   session=[JCOnce new];[session relay];rxEnd(17);
@@ -879,13 +927,10 @@ static JCOfferWait *offerWait;
  if(!active)return;
  [self pickup];
 }
--(void)activate{
- if(done || active)return;
- active=YES;began=nowJC();if(receiverJC==2){
-  rxActive=began;rxActiveBits=jcSample();int check=jcDecision(rxActiveBits);
-  if(check!=1){[self stop];rxEnd(check==0?27:28);return;}
-  rxSend(3);
- }
+-(BOOL)activate{
+ if(done || active)return NO;
+ active=YES;began=nowJC();
+ if(receiverJC==2){rxActive=began;rxActiveBits=jcSample();rxSend(3);}
  @try{
   // Do not inspect windows or start timers before the first activation.
   // Install touch and window guards before consuming any offer.
@@ -894,21 +939,22 @@ static JCOfferWait *offerWait;
    if(![sc isKindOfClass:UIWindowScene.class] || sc.activationState!=UISceneActivationStateForegroundActive)continue;
    UIWindowScene *ws=(UIWindowScene *)sc;
    if(ws.screen!=UIScreen.mainScreen)continue;
-   if(window || !ws.keyWindow){[self stop];rxEnd(8);return;}
+   if(window || !ws.keyWindow){[self stop];rxEnd(8);return NO;}
    window=ws.keyWindow;
   }
   UIWindow *w=window;
-  if(!w.isKeyWindow){[self stop];rxEnd(9);return;}
-  if(![w isMemberOfClass:UIWindow.class]){[self stop];rxEnd(10);return;}
-  if(w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController){[self stop];rxEnd(11);return;}
-  if(hasEditor(w)){[self stop];rxEnd(12);return;}
+  if(!w.isKeyWindow){[self stop];rxEnd(9);return NO;}
+  if(![w isMemberOfClass:UIWindow.class]){[self stop];rxEnd(10);return NO;}
+  if(w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController){[self stop];rxEnd(11);return NO;}
+  if(hasEditor(w)){[self stop];rxEnd(12);return NO;}
   for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelOffer:) name:name object:nil];
   probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
-  [self pickup];if(done)return;
+  [self pickup];if(done)return NO;
   afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
   afterJC(jcPickupWindow(receiverJC),^{if(!self->done){[self stop];rxEnd(4);}});
- }@catch(NSException *e){[self stop];rxEnd(18);}
+  return YES;
+ }@catch(NSException *e){[self stop];rxEnd(18);return NO;}
 }
 -(void)begin{
  token=-1;
@@ -924,20 +970,25 @@ static JCOfferWait *offerWait;
   if(receiverJC){
    dispatch_async(dispatch_get_main_queue(),^{
     if(receiverJC==2){
-     rxStart();rxLoadBits=jcSample();int check=jcDecision(rxLoadBits);
-     if(check<0){rxEnd(2);return;}
-     rxSend(check==0?26:1);
-    }else{
-     CFPreferencesAppSynchronize(domain);
-     if(!relayEnabled())return;
+     rxLoadBits=jcSample();rxListen();watchNotesAuthJC();
+     if(notesAuthValidJC()){notesAuthorizedPendingJC=YES;rxStart();rxSend(1);}
+     __block id activeObs=nil;
+     activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+      [NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;
+      if(notesAuthorizedPendingJC && notesAuthValidJC())startNotesOfferJC();
+     }];
+     if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive && notesAuthValidJC()){notesAuthorizedPendingJC=YES;[NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;startNotesOfferJC();}
+     return;
     }
+    CFPreferencesAppSynchronize(domain);
+    if(!relayEnabled())return;
     offerWait=[JCOfferWait new];[offerWait begin];
     __block id activeObs=nil;
     activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
      [NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;
      if(offerWait) [offerWait activate];
     }];
-    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;[offerWait activate];return;}
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;[offerWait activate];}
    });return;
   }
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
@@ -1079,9 +1130,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.30</string>
+	<string>1.0.31</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.30</string>
+	<string>1.0.31</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1101,7 +1152,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.30 · 备忘录激活复查</string>
+			<string>键畅 1.0.31 · 备忘录跨进程授权</string>
 		</dict>
 		<dict>
 			<key>cell</key>
