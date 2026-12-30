@@ -27,7 +27,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.33] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.34] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -183,8 +183,40 @@ static NSString *readClass132(void){
  return nil;
 }
 // A single diagnostic snapshot, written only after yielding/cleanup.
+// Ephemeral, detached field. All access stays on the main queue.
+static UITextField *candidate134;
+static uint64_t tag134;
+static unsigned state134;
+static bool sameOffer134(uint64_t tag,uint64_t accepted){
+ return tag!=0 && tag==accepted;
+}
+static void prepare134(void){
+ if(receiverJC!=2 || state134 || acceptedNotesJC || rxActive || ![NSThread isMainThread])return;
+ UIApplication *app=UIApplication.sharedApplication;
+ if(app.applicationState!=UIApplicationStateInactive || !app.protectedDataAvailable || UIAccessibilityIsVoiceOverRunning())return;
+ @try{
+  uint64_t tag=notesReadJC(notesOfferNameJC);
+  if(!tag || !notesTimeJC(notesReadJC(notesAuthNameJC),notesMSJC(),tag) || !relayEnabled())return;
+  state134=1;
+  UITextField *f=[[UITextField alloc] initWithFrame:CGRectMake(-4,-4,1,1)];
+  f.textAlignment=NSTextAlignmentCenter;f.tintColor=UIColor.clearColor;
+  f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;
+  f.keyboardType=UIKeyboardTypeDefault;f.borderStyle=UITextBorderStyleNone;
+  f.backgroundColor=UIColor.clearColor;f.textColor=UIColor.clearColor;
+  f.isAccessibilityElement=NO;f.accessibilityElementsHidden=YES;
+  if(!f || f.superview || f.window || app.applicationState!=UIApplicationStateInactive || !notesAuthValidJC())return;
+  tag134=tag;candidate134=f;
+  afterJC(2.5,^{if(tag134==tag){candidate134=nil;tag134=0;}});
+ }@catch(NSException *e){candidate134=nil;tag134=0;}
+}
+static UITextField *take134(void){
+ UITextField *f=candidate134;candidate134=nil;
+ uint64_t tag=tag134;tag134=0;
+ if(!f || !sameOffer134(tag,acceptedNotesJC) || f.superview || f.window || f.isFirstResponder)return nil;
+ state134=2;return f;
+}
 static int timelineToken133=-1;
-static const char *timelineName133="com.local.jianchang.timing133";
+static const char *timelineName133="com.local.jianchang.timing134";
 static uint64_t tick133(double origin,double t){
  if(origin<=0 || t<origin)return 0;
  double ms=(t-origin)*1000.0;
@@ -196,7 +228,7 @@ static uint64_t pack133(unsigned epoch,double origin,double request,double focus
 static void sendTiming133(double request,double focus,double show){
  if(rxClient<0 || !rxActive)return;
  int t=-1;if(notify_register_check(timelineName133,&t)!=NOTIFY_STATUS_OK)return;
- notify_set_state(t,pack133(rxEpoch,rxActive,request,focus,show));notify_cancel(t);
+ notify_set_state(t,pack133(rxEpoch,rxActive,request,focus,show)|((uint64_t)(state134&3)<<36));notify_cancel(t);
 }
 static NSString *ms133(uint64_t value){
  unsigned n=(unsigned)(value&4095);
@@ -206,7 +238,9 @@ static NSString *ms133(uint64_t value){
 static NSString *times133(void){
  uint64_t v=0;
  if(timelineToken133<0 || notify_get_state(timelineToken133,&v)!=NOTIFY_STATUS_OK || (v>>40)!=rxEpoch)return @"时间线未回传";
- return [NSString stringWithFormat:@"激活后：请求 %@ · 获焦 %@\n显示完成通知 %@",ms133(v),ms133(v>>12),ms133(v>>24)];
+ unsigned prep=(unsigned)((v>>36)&3);
+ NSString *mode=prep==2?@"复用预备框":prep==1?@"预备框未用":@"未提前准备";
+ return [NSString stringWithFormat:@"%@ · 激活后请求 %@\n获焦 %@ · 显示通知 %@",mode,ms133(v),ms133(v>>12),ms133(v>>24)];
 }
 static void rxClose(void){if(timelineToken133>=0){notify_cancel(timelineToken133);timelineToken133=-1;}while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static BOOL notesAuthorizedPendingJC;
@@ -220,7 +254,7 @@ static void watchNotesAuthJC(void){
  if(notify_register_dispatch(notesAuthNameJC,&notesAuthWatchJC,dispatch_get_main_queue(),^(int t){
   if(t!=notesAuthWatchJC || !notesAuthValidJC() || acceptedNotesJC)return;
   notesAuthorizedPendingJC=YES;rxStart();rxSend(1);
-  if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)startNotesOfferJC();
+  if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)startNotesOfferJC();else prepare134();
  })!=NOTIFY_STATUS_OK)notesAuthWatchJC=-1;
 }
 static void rxListen(void){
@@ -743,6 +777,9 @@ static JCOnce *session;
   if(phase!=JCDelay || !w.isKeyWindow || screenJC()!=JCHome || hasEditor(w) || ![surface intact]){[self finish:@"桌面或键盘窗口变化，已跳过"];return;}
  }
  host=w;phase=JCRequested;
+ if(receiverJC==2 && quiet)field=take134();
+ if(field){field.delegate=self;}
+ else{
  CGFloat width=MIN(240.0,CGRectGetWidth(w.bounds)-24.0);
  field=[[UITextField alloc] initWithFrame:CGRectMake((CGRectGetWidth(w.bounds)-width)/2,w.safeAreaInsets.top+30,width,38)];
  field.textAlignment=NSTextAlignmentCenter;field.borderStyle=UITextBorderStyleRoundedRect;
@@ -754,6 +791,7 @@ static JCOnce *session;
   field.borderStyle=UITextBorderStyleNone;field.backgroundColor=UIColor.clearColor;
   field.textColor=UIColor.clearColor;field.isAccessibilityElement=NO;
   field.accessibilityElementsHidden=YES;
+ }
  }
  [w addSubview:field];
  if(phase!=JCRequested)return;
@@ -1031,7 +1069,7 @@ static void startNotesOfferJC(void){
    dispatch_async(dispatch_get_main_queue(),^{
     if(receiverJC==2){
      rxLoadBits=jcSample();watchNotesAuthJC();rxStart();rxSend(1);
-     if(notesAuthValidJC())notesAuthorizedPendingJC=YES;
+     if(notesAuthValidJC()){notesAuthorizedPendingJC=YES;prepare134();}
      __block id activeObs=nil;
      activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
       [NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;
