@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.35
+Version: 1.0.36
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -93,7 +93,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.35] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.36] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -342,7 +342,9 @@ static NSString *read135(void){
   if(!(e>>10) || (e&1023)>900)return @"交接记录无效";
   [lines addObject:[NSString stringWithFormat:@"%@ +%u",labels[e>>10],e&1023]];
  }
- return [NSString stringWithFormat:@"退出：%@ · %@焦点\n退出后事件（ms）%@%@\n%@%@",why[v[0]&7],(v[0]&8)?@"仍有":@"无",(v[0]&256)?@" · 提前截止":@"",(v[0]&512)?@" · 截断":@"",count?[lines componentsJoinedByString:@" → "]:@"未观察到事件",(v[0]&1024)?@"（让焦返回否）":@""];
+ unsigned span136=(unsigned)((v[0]>>12)&4095);
+ NSString *coverText136=span136?[NSString stringWithFormat:@" · 遮挡 %@",ms133(span136)]:@"";
+ return [NSString stringWithFormat:@"退出：%@ · %@焦点%@\n退出后事件（ms）%@%@\n%@%@",why[v[0]&7],(v[0]&8)?@"仍有":@"无",coverText136,(v[0]&256)?@" · 提前截止":@"",(v[0]&512)?@" · 截断":@"",count?[lines componentsJoinedByString:@" → "]:@"未观察到事件",(v[0]&1024)?@"（让焦返回否）":@""];
 }
 @interface JCTrace135 : NSObject {
  @public unsigned meta; double origin;
@@ -700,12 +702,18 @@ static UIWindow *keyboardSurface(BOOL create){
  if(![win isKindOfClass:c] || ![win isKindOfClass:UIWindow.class] || win.screen!=UIScreen.mainScreen || win.isKeyWindow)return nil;
  return win;
 }
+static bool jcTouchCover136(int receiver,bool touch,bool yielding,bool silent,bool requested,bool focused,bool visibleSignal){
+ return receiver==2 && touch && yielding && silent && requested && focused && visibleSignal;
+}
 @interface JCQuietSurface : NSObject {
+ __weak JCTrace135 *report136;
+ double began136;
  __weak UIWindow *target;
  BOOL released;
 }
 -(BOOL)prepare;
 -(BOOL)intact;
+-(void)watchTouch136:(JCTrace135 *)trace;
 -(void)close;
 -(void)watchDismissal:(BOOL)desktopExit;
 @end
@@ -727,9 +735,22 @@ static UIWindow *keyboardSurface(BOOL create){
 -(void)close{
  if(released)return;
  released=YES;[NSNotificationCenter.defaultCenter removeObserver:self];
+ if(began136>0){
+  JCTrace135 *r=report136;
+  if(r)r->meta|=(unsigned)tick133(began136,nowJC())<<12;
+ }
  [target.layer removeAnimationForKey:JCQuietKey];target=nil;
 }
 -(void)endNotice:(NSNotification *)n{[self close];}
+// The existing opacity animation only; never delay resign or create another window.
+-(void)watchTouch136:(JCTrace135 *)trace{
+ if(released)return;
+ began136=nowJC();report136=trace;
+ NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+ for(NSString *name in @[UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIApplicationWillResignActiveNotification,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification])
+  [nc addObserver:self selector:@selector(endNotice:) name:name object:nil];
+ afterJC(0.22,^{[self close];});
+}
 -(void)watchDismissal:(BOOL)desktopExit{
  if(released)return;
  for(NSString *name in @[UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIApplicationProtectedDataWillBecomeUnavailable])
@@ -815,10 +836,20 @@ static JCOnce *session;
   BOOL safe=UIApplication.sharedApplication.protectedDataAvailable && (state==JCHome || state==JCBusy || state==JCCover);
   desktopExit=jcDesktopTail(receiverJC,yieldNow,quiet,start>0,owned!=nil,focused || shown>0 || changes>0,safe);
  }
- if(desktopExit || tail)[guard watchDismissal:desktopExit];else [guard close];
+ BOOL cover136=NO;
+ if(receiverJC==2 && guard && jcTouchCover136(receiverJC,[result isEqual:@"触摸优先"],yieldNow,quiet,start>0,focused,shown>0)){
+  @try{
+   UIApplication *app=UIApplication.sharedApplication;
+   if(host.isKeyWindow && owned.window==host && app.applicationState==UIApplicationStateActive && app.protectedDataAvailable && [guard intact]){
+    [guard watchTouch136:diag135];cover136=YES;
+   }
+  }@catch(NSException *e){[guard close];}
+ }
+ if(!cover136){if(desktopExit || tail)[guard watchDismissal:desktopExit];else [guard close];}
  if(owned.isFirstResponder){
   [diag135 mark:1];
   BOOL released135=[owned resignFirstResponder];
+  if(cover136 && !released135)[guard close];
   if(diag135 && !released135)diag135->meta|=1024;
  }
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
@@ -1393,9 +1424,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.35</string>
+	<string>1.0.36</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.35</string>
+	<string>1.0.36</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1415,7 +1446,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.35 · 备忘录交接诊断</string>
+			<string>键畅 1.0.36 · 备忘录点击防闪</string>
 		</dict>
 		<dict>
 			<key>cell</key>
