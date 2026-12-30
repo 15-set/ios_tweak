@@ -31,7 +31,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.24] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.25] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -698,10 +698,12 @@ static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,doub
 }
 // Only the first activation. All callbacks are serialized on the main queue.
 @interface JCOfferWait : NSObject<UIGestureRecognizerDelegate>{
- int token; BOOL done; double began; UITapGestureRecognizer *probe; __weak UIWindow *window;
+ int token; BOOL done,active; double began; UITapGestureRecognizer *probe; __weak UIWindow *window;
 }
 -(void)begin;
+-(void)activate;
 @end
+static JCOfferWait *offerWait;
 @implementation JCOfferWait
 -(void)stop{
  if(done)return;
@@ -738,13 +740,18 @@ static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,doub
   session=[JCOnce new];[session relay];rxEnd(17);
  }@catch(NSException *e){[self stop];rxEnd(18);[session finish:@"接力条件不可用"];}
 }
--(void)begin{
- token=-1;began=nowJC();if(receiverJC==2){rxActive=began;rxSend(3);}
+-(void)offerNotice:(int)unused{
+ if(done)return;
+ if(!active)return;
+ [self pickup];
+}
+-(void)activate{
+ if(done || active)return;
+ active=YES;began=nowJC();if(receiverJC==2){rxActive=began;rxSend(3);}
  @try{
-  int t=-1;
-  if(notify_register_dispatch(readyJC(receiverJC),&t,dispatch_get_main_queue(),^(int unused){[self pickup];})==NOTIFY_STATUS_OK)token=t;
-  [self pickup];if(done)return;
-  // A late offer is optional; do not wait without a safe way to yield to a tap.
+  // Do not inspect windows or start timers before the first activation.
+  // Install touch and window guards before consuming any offer.
+
   for(UIScene *sc in UIApplication.sharedApplication.connectedScenes){
    if(![sc isKindOfClass:UIWindowScene.class] || sc.activationState!=UISceneActivationStateForegroundActive)continue;
    UIWindowScene *ws=(UIWindowScene *)sc;
@@ -760,16 +767,20 @@ static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,doub
   for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelOffer:) name:name object:nil];
   probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
+  // Read once even without a delivered notice: the sender may precede registration.
+  [self pickup];if(done)return;
   afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
   afterJC(0.32,^{if(!self->done){[self stop];rxEnd(4);}});
  }@catch(NSException *e){[self stop];rxEnd(18);}
 }
-@end
-static void activateRelay(void){
- if(receiverJC==2){BOOL activeGate=relayEnabled();rxActiveConfig=relayConfigJC(activeGate);}
- static dispatch_once_t first;
- dispatch_once(&first,^{[[JCOfferWait new] begin];});
+-(void)begin{
+ token=-1;
+ @try{
+  int t=-1;
+  if(notify_register_dispatch(readyJC(receiverJC),&t,dispatch_get_main_queue(),^(int unused){[self offerNotice:unused];})==NOTIFY_STATUS_OK)token=t;
+ }@catch(NSException *e){[self stop];rxEnd(18);}
 }
+@end
 %ctor {
  @autoreleasepool {
   receiverJC=targetJC(NSBundle.mainBundle.bundleIdentifier);
@@ -781,10 +792,11 @@ static void activateRelay(void){
     BOOL activeGate=relayEnabled();
     if(receiverJC==2)rxActiveConfig=relayConfigJC(activeGate);
     if(!activeGate){rxEnd(2);return;}
-    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){activateRelay();return;}
+    offerWait=[JCOfferWait new];[offerWait begin];
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[offerWait activate];return;}
     __block id obs=nil;
     obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-     [NSNotificationCenter.defaultCenter removeObserver:obs];obs=nil;activateRelay();
+     [NSNotificationCenter.defaultCenter removeObserver:obs];obs=nil;[offerWait activate];
     }];
    });return;
   }
