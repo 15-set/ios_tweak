@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.23
+Version: 1.0.24
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -97,7 +97,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.23] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.24] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -451,6 +451,7 @@ static NSString *jcOffset(double start,double point){
 @interface JCOnce : NSObject<UITextFieldDelegate,UIGestureRecognizerDelegate>{
  UITapGestureRecognizer *yieldTap; BOOL yieldNow;
  NSString *handoffDetail; NSString *pendingApp;
+ NSString *waitTrace,*lastWaitState;
  int focusReply; double focusTime,willTime,frameTime;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  BOOL earlyOpt,earlyTried; NSString *earlyReport;
@@ -520,8 +521,9 @@ static JCOnce *session;
  if(start>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面至请求：%.0f ms",(start-firstHome)*1000.0];
  }else if(firstHome>0){
-  result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
+  result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(stopTime-firstHome)*1000.0];
  }
+ if(waitTrace.length)result=[result stringByAppendingFormat:@"\n桌面等待轨迹：%@",waitTrace];
  if(earlyOpt)result=[NSString stringWithFormat:@"前置初始化：%@\n桌面：%@",earlyReport?:@"未触发",result];
  if(notes)result=[result stringByAppendingString:[notes report]];
  handoffDetail=quiet?[@"静默 · " stringByAppendingString:result]:result;
@@ -641,6 +643,22 @@ static JCOnce *session;
  if(phase==JCClosed)return;
  @try{
   double t=nowJC();JCScreen s=screenJC();
+  if(!receiverJC && phase==JCWaiting){
+   int target=frontJC();NSString *front=target?appJC(target):@"无支持目标";
+   NSString *window=NSStringFromClass(UIApplication.sharedApplication.keyWindow.class)?:@"无主窗口";
+   NSString *state=[NSString stringWithFormat:@"%@/%@/%@",s==JCCover?@"CoverSheet":s==JCHome?@"桌面":s==JCBusy?@"前台App":s==JCLocked?@"锁定":@"未知",front,window];
+   if(![state isEqualToString:lastWaitState]){
+    lastWaitState=state;
+    NSString *entry=[NSString stringWithFormat:@"%.0fms %@",(t-checking)*1000,state];
+    waitTrace=waitTrace.length?[waitTrace stringByAppendingFormat:@"；%@",entry]:entry;
+   }
+  }
+  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy){
+   int target=frontJC();NSString *front=target?appJC(target):@"无支持目标";
+   NSString *window=NSStringFromClass(UIApplication.sharedApplication.keyWindow.class)?:@"无主窗口";
+   NSString *state=[NSString stringWithFormat:@"忙态/%@/%@",front,window];
+   if(![state isEqualToString:lastWaitState]){lastWaitState=state;NSString *entry=[NSString stringWithFormat:@"%.0fms %@",(t-firstHome)*1000,state];waitTrace=waitTrace.length?[waitTrace stringByAppendingFormat:@"；%@",entry]:entry;}
+  }
   if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5 && relayEnabled()){
    int target=frontJC();
    if(!target){[self finish:@"未识别到支持接力的前台应用"];return;}
@@ -975,9 +993,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.23</string>
+	<string>1.0.24</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.23</string>
+	<string>1.0.24</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -997,7 +1015,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.23 · 接力门控诊断</string>
+			<string>键畅 1.0.24 · 接力门控诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
