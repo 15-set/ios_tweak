@@ -10,7 +10,7 @@
 			<key>footerText</key>
 			<string>修改后请注销。提前初始化仅在静默预热、立即档下尝试一次，不切换主窗口。接口返回不代表微信输入法已启动。关闭后只保留原预热。</string>
 			<key>label</key>
-			<string>键畅 1.0.11 · 提前初始化</string>
+			<string>键畅 1.0.12 · 桌面焦点诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>

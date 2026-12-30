@@ -25,7 +25,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.11] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.12] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -74,11 +74,44 @@ static NSString *jcPrepare(BOOL (^stillWaiting)(void)){
 // Only sampled from the existing window pool. No view text, no full image paths.
 @interface JCWindowNote : NSObject
 @property(nonatomic,copy) NSString *home,*keys,*last,*cv,*sg;
+@property(nonatomic,copy) NSString *events,*lastGate,*gates,*sceneSeen;
+@property(nonatomic) NSUInteger nEvents,nGates;
+@property(nonatomic) double lastSample;
+@property(nonatomic) BOOL sawKey;
 @property(nonatomic) BOOL pendingHome;
 @property(nonatomic) NSUInteger count;
 @property(nonatomic) double origin,cvLast;
 @end
 @implementation JCWindowNote
+// Diagnostic only. Never request focus from a notification.
+-(void)focusEvent:(NSNotification *)n{
+ @try{
+  UIWindow *w=n.object;
+  if(![NSThread isMainThread] || ![w isKindOfClass:UIWindow.class] || w.screen!=UIScreen.mainScreen || ![NSStringFromClass(w.class) isEqualToString:@"SBHomeScreenWindow"])return;
+  if(++_nEvents<=4)self.events=[(self.events?:@"") stringByAppendingFormat:@" %@%.0f",[n.name isEqual:UIWindowDidBecomeKeyNotification]?@"获":@"失",(nowJC()-self.origin)*1000];
+ }@catch(NSException *ignored){}
+}
+-(void)trackDesktop:(UIWindow *)w timeMS:(double)ms key:(BOOL)active{
+ @try{
+  self.lastSample=ms;
+  UIWindowScene *scene=w.windowScene;
+  BOOL local=scene && scene.keyWindow==w;
+  if(local && !self.sceneSeen)self.sceneSeen=[NSString stringWithFormat:@"%.0f ms",ms];
+  if(active)self.sawKey=YES;
+  NSString *reason=@"通过";
+  if(w.hidden || w.alpha<0.9 || CGRectIsEmpty(w.bounds))reason=@"不可见";
+  else if(!w.userInteractionEnabled)reason=@"禁交互";
+  else if(!active)reason=@"非主";
+  else if(scene && scene.activationState!=UISceneActivationStateForegroundActive)reason=@"非前台";
+  else if(w.rootViewController.presentedViewController)reason=@"有弹层";
+  else if(CGRectGetWidth(w.bounds)<UIScreen.mainScreen.bounds.size.width*0.85 || CGRectGetHeight(w.bounds)<UIScreen.mainScreen.bounds.size.height*0.85)reason=@"尺寸不足";
+  NSString *state=[NSString stringWithFormat:@"%@/%@/%@",active?@"主":@"非主",!scene?@"无场景":(local?@"场景主":@"场景非主"),reason];
+  if(![state isEqual:self.lastGate]){
+   self.lastGate=state;
+   if(++_nGates<=3)self.gates=[(self.gates?:@"") stringByAppendingFormat:@"\n%.0f %@",ms,state];
+  }
+ }@catch(NSException *ignored){}
+}
 -(void)sample:(NSArray<UIWindow *> *)pool{
  @try{
   self.pendingHome=NO;
@@ -88,6 +121,7 @@ static NSString *jcPrepare(BOOL (^stillWaiting)(void)){
    if(w.screen!=UIScreen.mainScreen)continue;
    NSString *n=NSStringFromClass(w.class);
    BOOL active=w.isKeyWindow;
+   if([n isEqualToString:@"SBHomeScreenWindow"])[self trackDesktop:w timeMS:ms key:active];
    if(active){
     if(!key)key=n;
     if(!self.sg && [n isEqualToString:@"SGPanelWindow"]){
@@ -119,6 +153,10 @@ static NSString *jcPrepare(BOOL (^stillWaiting)(void)){
 -(NSString *)report{
  NSString *extra=self.cv?[NSString stringWithFormat:@"\nCV 来源 %@ 至 %.0f ms（采样）",self.cv,self.cvLast]:@"";
  if(self.sg)extra=[extra stringByAppendingFormat:@"\nSG 来源 %@",self.sg];
+ if(self.gates || self.events){
+  NSString *tail=self.nGates>3?[@"\n末次 " stringByAppendingString:self.lastGate]:@"";
+  return [NSString stringWithFormat:@"\n桌面通知(ms)：%@%@\n桌面采样(ms)：%@%@\n主采样：%@，场景主首次：%@\n末次桌面样本 %.0f ms\n主窗口摘录%@%@",self.events?:@"未收到",self.nEvents>4?@"…":@"",self.gates?:@"无",tail,self.sawKey?@"有":@"无",self.sceneSeen?:@"未见",self.lastSample,self.keys?:@"无",extra];
+ }
  return [NSString stringWithFormat:@"\n可见桌面候选：%@\n主窗口采样%@%@",self.home?:@"未识别",self.keys?:@"无",extra];
 }
 @end
@@ -255,6 +293,7 @@ static JCOnce *session;
  if(phase==JCRequested && n.object!=field)[self finish:@"已退出：其他输入框接管"];
 }
 -(void)interrupted:(NSNotification *)n{
+ if(phase==JCDelay && [n.name isEqual:UIWindowDidResignKeyNotification])[notes focusEvent:n];
  if(phase==JCWaiting || phase==JCClosed)return;
  if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=host)return;
  [self finish:@"已中止：桌面或焦点改变"];
@@ -312,6 +351,7 @@ static JCOnce *session;
  });
 }
 -(void)wake:(NSNotification *)n{
+ if(phase==JCDelay && [n.name isEqual:UIWindowDidBecomeKeyNotification])[notes focusEvent:n];
  if(phase!=JCWaiting && phase!=JCDelay)return;
  if(phase==JCWaiting && !checking)checking=nowJC();
  [self schedule:0];
@@ -329,7 +369,10 @@ static JCOnce *session;
     else if(s==JCCover)statusLine(@"等待桌面就绪，未请求键盘");
     return;
    }
-  }else if(s!=JCHome){[self finish:@"已取消：离开桌面或重新锁屏"];return;}
+  }else if(s!=JCHome){
+   NSString *why=s==JCBusy?@"已检测到前台 App":s==JCLocked?@"已锁屏":s==JCCover?@"遮盖或桌面非活跃":@"状态未知";
+   [self finish:[@"已取消：" stringByAppendingString:why]];return;
+  }
   if(phase==JCDelay && t-firstHome>=delay){
    // Bound only window discovery, never delay a ready window.
    const double limit=delay==0?5.0:delay+1.5;
