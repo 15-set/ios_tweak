@@ -16,12 +16,6 @@ static BOOL flag(CFStringRef key,BOOL def){
  Boolean valid=false; Boolean val=CFPreferencesGetAppBooleanValue(key,domain,&valid);
  return valid?val:def;
 }
-// Report diagnostics only; never authorize a handoff from a fallback/default value.
-static NSString *configJC(CFStringRef key,BOOL def){
- Boolean valid=false; Boolean value=CFPreferencesGetAppBooleanValue(key,domain,&valid);
- return [NSString stringWithFormat:@"%@=%@",(__bridge NSString *)key,valid?(value?@"开":@"关"):(def?@"未读(默认开)":@"未读(默认关)")];
-}
-
 static BOOL enabled(void){
  CFPreferencesAppSynchronize(domain);
  return flag(CFSTR("JCEnabled"),YES);
@@ -32,7 +26,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.29] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.30] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -49,29 +43,54 @@ static CFStringRef keyJC(int t){return t==2?CFSTR("JCNotesOffer"):CFSTR("JCOffer
 static const char *readyJC(int t){return t==2?"com.local.jianchang.notes118":"com.local.jianchang.offer115";}
 static bool canRelayJC(int t,bool m,bool n){return t==1?m:(t==2 && n);}
 static BOOL optJC(int t){return canRelayJC(t,flag(CFSTR("JCRelay"),NO),flag(CFSTR("JCNotesRelay"),NO));}
+// Local preferences only. 0 absent, 1 off, 2 on, 3 malformed.
+static unsigned jcBoolState(CFStringRef key){
+ Boolean valid=false;Boolean val=CFPreferencesGetAppBooleanValue(key,domain,&valid);
+ if(valid)return val?2:1;
+ id raw=CFBridgingRelease(CFPreferencesCopyAppValue(key,domain));
+ return raw?3:0;
+}
+static unsigned jcSample(void){
+ CFPreferencesAppSynchronize(domain);
+ id raw=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
+ unsigned mode=!raw?0:[[raw description] isEqualToString:@"0"]?2:1;
+ return jcBoolState(CFSTR("JCEnabled")) | (jcBoolState(CFSTR("JCQuiet"))<<2) |
+        (jcBoolState(CFSTR("JCNotesRelay"))<<4) | (mode<<6);
+}
+// Defaults: global on and immediate; quiet and Notes require explicit opt-in.
+static int jcDecision(unsigned bits){
+ unsigned en=bits&3,q=(bits>>2)&3,n=(bits>>4)&3,w=(bits>>6)&3;
+ if((en && en!=2) || (w && w!=2) || (q && q!=2) || (n && n!=2))return -1;
+ return (q==2 && n==2)?1:0;
+}
+static NSString *jcDescribe(unsigned v){
+ NSArray *state=@[@"缺",@"关",@"开",@"异常"];
+ NSArray *mode=@[@"默认立即",@"非立即",@"立即",@"异常"];
+ return [NSString stringWithFormat:@"总%@ 静默%@ 接力%@ %@",(v&3)?state[v&3]:@"默认开",state[(v>>2)&3],state[(v>>4)&3],mode[(v>>6)&3]];
+}
 static BOOL relayEnabled(void){
+ if(receiverJC==2)return jcDecision(jcSample())==1;
  if(!enabled() || !flag(CFSTR("JCQuiet"),NO))return NO;
  id mode=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  if(mode && ![[mode description] isEqualToString:@"0"])return NO;
  return receiverJC?optJC(receiverJC):(optJC(1)||optJC(2));
 }
 static NSString *relayConfigJC(BOOL gate){
- CFPreferencesAppSynchronize(domain);
- id raw=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
- NSString *mode=raw?[NSString stringWithFormat:@"JCWait=%@ (%@)",raw,[raw class]]:@"JCWait=未读";
- BOOL en=flag(CFSTR("JCEnabled"),YES),warm=flag(CFSTR("JCWarmOnce"),NO),quiet=flag(CFSTR("JCQuiet"),NO),notes=flag(CFSTR("JCNotesRelay"),NO);
- return [NSString stringWithFormat:@"%@；%@；%@；%@；%@；enabled()=%@；relayEnabled()=%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),mode,(en&&warm)?@"YES":@"NO",gate?@"YES":@"NO"];
+ return [NSString stringWithFormat:@"桌面%@：%@",gate?@"通过":@"未通过",jcDescribe(jcSample())];
 }
 // Diagnostic only. A cumulative status tolerates coalesced Darwin notifications.
 // The word is never used for authorization, input or relay decisions.
-static const char *rxName="com.local.jianchang.rx119";
-static NSString *rxLoadConfig,*rxActiveConfig;
+static const char *rxName="com.local.jianchang.rx130";
+static NSString *rxDesktop;
+static unsigned rxLoadBits,rxActiveBits;
 static int rxWatch=-1,rxClient=-1;
 static unsigned rxEpoch,rxReports;
-static double rxBorn,rxActive;
+static double rxActive;
 static int rxRead,rxCount;
-static uint64_t rxEncode(unsigned epoch,unsigned code,unsigned mark,unsigned count,unsigned activation,unsigned elapsed){
- return ((uint64_t)epoch<<40)|((uint64_t)activation<<24)|((uint64_t)elapsed<<12)|((count>7?7:count)<<9)|(mark<<6)|code;
+// Each report carries both snapshots so notification coalescing is harmless.
+static uint64_t rxEncode(unsigned epoch,unsigned code,unsigned mark,unsigned count,unsigned load,unsigned active,unsigned did,unsigned elapsed){
+ return ((uint64_t)epoch<<40)|((uint64_t)load<<32)|((uint64_t)active<<24)|
+        ((uint64_t)did<<23)|((elapsed>2047?2047:elapsed)<<12)|((count>7?7:count)<<9)|(mark<<6)|code;
 }
 static void rxSave(NSString *v){
  CFPreferencesSetAppValue(CFSTR("JCNotesTrace120"),(__bridge CFStringRef)v,domain);
@@ -81,20 +100,20 @@ static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static void rxListen(void){
  CFPreferencesAppSynchronize(domain);
  BOOL loadGate=flag(CFSTR("JCNotesRelay"),NO) && relayEnabled();
- if(!loadGate){rxSave([NSString stringWithFormat:@"备忘录未监听\n加载时：%@",relayConfigJC(loadGate)]);return;}
- rxLoadConfig=relayConfigJC(loadGate);
+ if(!loadGate){rxSave([NSString stringWithFormat:@"备忘录未监听\n%@",relayConfigJC(loadGate)]);return;}
+ rxDesktop=relayConfigJC(loadGate);
  rxEpoch=1+(unsigned)(((uint64_t)(nowJC()*1000))%0xfffffe);
  int t=-1;
  if(notify_register_dispatch(rxName,&t,dispatch_get_main_queue(),^(int token){
   uint64_t word=0;
   if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
-  unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,a=(word>>24)&65535,e=(word>>12)&4095;
-  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"已加载，等待激活",@"接收端配置未通过门控检查",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时"];
+  unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,load=(word>>32)&255,act=(word>>24)&255,did=(word>>23)&1,e=(word>>12)&2047;
+  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"已加载，等待激活",@"加载时关闭、非立即或值异常",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常"];
   NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
   if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
   rxReports++;
-  NSString *tm=a?[NSString stringWithFormat:@"加载后 %u ms 激活 · 激活后 %u ms 回报",a-1,e]:@"未记录激活";
-  NSString *line=[NSString stringWithFormat:@"备忘录接收端 · 已加载\n加载时：%@\n激活时：%@\n%@\n标记：%@（读取 %u 次%@）\n%@",rxLoadConfig?:@"未采样",rxActiveConfig?:@"未采样",tm,reads[mark],count,count==7?@"或更多":@"",why[code]];
+  NSString *tm=did?[NSString stringWithFormat:@"激活后 %u%@ ms 回报",e,e==2047?@"+":@""]:@"未记录激活";
+  NSString *line=[NSString stringWithFormat:@"备忘录：%@\n%@\n加载：%@\n激活：%@\n%@\n标记：%@（读取 %u 次%@）",why[code],rxDesktop,jcDescribe(load),did?jcDescribe(act):@"未采样",tm,reads[mark],count,count==7?@"或更多":@""];
   unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){rxSave(line);}});
  })!=NOTIFY_STATUS_OK){rxSave(@"备忘录：诊断监听注册失败");return;}
  rxWatch=t;
@@ -105,8 +124,7 @@ static void rxListen(void){
 static void rxSend(unsigned code){
  if(receiverJC!=2 || rxClient<0)return;
  double dt=rxActive?nowJC()-rxActive:0;
- unsigned a=rxActive?1+(unsigned)MIN(65534.0,MAX(0.0,(rxActive-rxBorn)*1000)):0;
- uint64_t word=rxEncode(rxEpoch,code,rxRead,rxCount,a,(unsigned)MIN(4095.0,MAX(0.0,dt*1000)));
+ uint64_t word=rxEncode(rxEpoch,code,rxRead,rxCount,rxLoadBits,rxActiveBits,rxActive?1:0,(unsigned)MIN(2047.0,MAX(0.0,dt*1000)));
  if(notify_set_state(rxClient,word)==NOTIFY_STATUS_OK)notify_post(rxName);
 }
 static void rxEnd(unsigned code){
@@ -118,7 +136,7 @@ static void rxStart(void){
  int t=-1;uint64_t word=0;
  if(notify_register_check(rxName,&t)!=NOTIFY_STATUS_OK)return;
  if(notify_get_state(t,&word)!=NOTIFY_STATUS_OK || !(word>>40) || (word&63)){notify_cancel(t);return;}
- rxClient=t;rxEpoch=(unsigned)(word>>40);rxSend(1);
+ rxClient=t;rxEpoch=(unsigned)(word>>40);
  afterJC(305,^{if(rxClient>=0){notify_cancel(rxClient);rxClient=-1;}});
 }
 static bool freshJC(double issued,double now){return issued>0 && now>=issued && now-issued<4.0;}
@@ -797,7 +815,11 @@ static JCOfferWait *offerWait;
 }
 -(void)activate{
  if(done || active)return;
- active=YES;began=nowJC();if(receiverJC==2){rxActive=began;rxActiveConfig=relayConfigJC(relayEnabled());rxSend(3);}
+ active=YES;began=nowJC();if(receiverJC==2){
+  rxActive=began;rxActiveBits=jcSample();int check=jcDecision(rxActiveBits);
+  if(check!=1){[self stop];rxEnd(check==0?27:28);return;}
+  rxSend(3);
+ }
  @try{
   // Do not inspect windows or start timers before the first activation.
   // Install touch and window guards before consuming any offer.
@@ -834,12 +856,15 @@ static JCOfferWait *offerWait;
  @autoreleasepool {
   receiverJC=targetJC(NSBundle.mainBundle.bundleIdentifier);
   if(receiverJC){
-   if(receiverJC==2)rxBorn=nowJC();
    dispatch_async(dispatch_get_main_queue(),^{
-    rxStart();
-    CFPreferencesAppSynchronize(domain);
-    BOOL activeGate=relayEnabled();
-    if(!activeGate){rxEnd(2);return;}
+    if(receiverJC==2){
+     rxStart();rxLoadBits=jcSample();int check=jcDecision(rxLoadBits);
+     if(check<0){rxEnd(2);return;}
+     rxSend(check==0?26:1);
+    }else{
+     CFPreferencesAppSynchronize(domain);
+     if(!relayEnabled())return;
+    }
     offerWait=[JCOfferWait new];[offerWait begin];
     __block id activeObs=nil;
     activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
