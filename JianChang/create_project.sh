@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.13
+Version: 1.0.14
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -90,7 +90,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.13] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.14] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -307,7 +307,7 @@ static UIWindow *keyboardSurface(BOOL create){
 -(BOOL)prepare;
 -(BOOL)intact;
 -(void)close;
--(void)watchDismissal;
+-(void)watchDismissal:(BOOL)desktopExit;
 @end
 @implementation JCQuietSurface
 -(BOOL)prepare{
@@ -330,10 +330,12 @@ static UIWindow *keyboardSurface(BOOL create){
  [target.layer removeAnimationForKey:JCQuietKey];target=nil;
 }
 -(void)endNotice:(NSNotification *)n{[self close];}
--(void)watchDismissal{
+-(void)watchDismissal:(BOOL)desktopExit{
  if(released)return;
- for(NSString *name in @[UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable])
+ for(NSString *name in @[UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIApplicationProtectedDataWillBecomeUnavailable])
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(endNotice:) name:name object:nil];
+ // Losing desktop activation is the transition we must cover, not a dismissal.
+ if(!desktopExit)[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(endNotice:) name:UIApplicationWillResignActiveNotification object:nil];
  afterJC(0.46,^{[self close];});
 }
 @end
@@ -351,6 +353,9 @@ typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
 -(void)schedule:(double)seconds;
 -(void)finish:(NSString *)result;
 @end
+static bool jcDesktopTail(bool inApp,bool yielding,bool quiet,bool requested,bool owned,bool evidence,bool unlocked){
+ return !inApp && !yielding && quiet && requested && owned && evidence && unlocked;
+}
 static JCOnce *session;
 @implementation JCOnce
 -(void)finish:(NSString *)result{
@@ -361,8 +366,16 @@ static JCOnce *session;
  [NSNotificationCenter.defaultCenter removeObserver:self];
  UITextField *owned=field;field=nil;
  JCQuietSurface *guard=surface;surface=nil;
- BOOL tail=!yieldNow && guard && owned.isFirstResponder && host.isKeyWindow && screenJC()==JCHome;
- if(tail)[guard watchDismissal];else [guard close];
+ BOOL focused=owned.isFirstResponder;
+ BOOL tail=!yieldNow && guard && focused && host.isKeyWindow && screenJC()==JCHome;
+ // Cover only this process's existing warmup surface. Never create another one here.
+ BOOL desktopExit=NO;
+ if(!minis && guard && owned && start>0 && !yieldNow){
+  JCScreen state=screenJC();
+  BOOL safe=UIApplication.sharedApplication.protectedDataAvailable && (state==JCHome || state==JCBusy || state==JCCover);
+  desktopExit=jcDesktopTail(minis,yieldNow,quiet,start>0,owned!=nil,focused || shown>0 || changes>0,safe);
+ }
+ if(desktopExit || tail)[guard watchDismissal:desktopExit];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
  if(minis){
@@ -382,13 +395,13 @@ static JCOnce *session;
 }
 -(void)editorStarted:(NSNotification *)n{
  if(minis && n.object!=field){yieldNow=YES;[self finish:@"用户输入优先"];return;}
- if(phase==JCRequested && n.object!=field)[self finish:@"已退出：其他输入框接管"];
+ if(phase==JCRequested && n.object!=field){yieldNow=YES;[self finish:@"已退出：其他输入框接管"];}
 }
 -(void)interrupted:(NSNotification *)n{
  if(phase==JCDelay && [n.name isEqual:UIWindowDidResignKeyNotification])[notes focusEvent:n];
  if(phase==JCWaiting || phase==JCClosed)return;
  if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=host)return;
- if(minis)yieldNow=YES;
+ if(minis || [n.name isEqual:UIApplicationProtectedDataWillBecomeUnavailable])yieldNow=YES;
  [self finish:@"已中止：桌面或焦点改变"];
 }
 -(void)keyboard:(NSNotification *)n{
@@ -567,7 +580,7 @@ static JCOnce *session;
   JCOnce *current=session;
   if(!current)return;
   if(current->phase==JCWaiting){current->checking=nowJC();[current wake:nil];}
-  else if(screenJC()!=JCHome)[current finish:@"已取消：锁屏状态改变"];
+  else if(screenJC()!=JCHome){current->yieldNow=YES;[current finish:@"已取消：锁屏状态改变"];}
  })==NOTIFY_STATUS_OK)lockToken=token;
  [self wake:nil];
  afterJC(300,^{if(session && session->phase==JCWaiting)[session finish:@"5 分钟内未等到可用桌面，已跳过"];});
@@ -724,9 +737,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.13</string>
+	<string>1.0.14</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.13</string>
+	<string>1.0.14</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -746,7 +759,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。仅限静默预热和立即档。解锁后直接打开 Minis Pro，桌面未请求时才尝试接力。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.13 · Minis 接力</string>
+			<string>键畅 1.0.14 · Minis 接力</string>
 		</dict>
 		<dict>
 			<key>cell</key>
