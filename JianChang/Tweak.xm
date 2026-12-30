@@ -33,7 +33,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.20] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.21] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -68,7 +68,7 @@ static uint64_t rxEncode(unsigned epoch,unsigned code,unsigned mark,unsigned cou
  return ((uint64_t)epoch<<40)|((uint64_t)activation<<24)|((uint64_t)elapsed<<12)|((count>7?7:count)<<9)|(mark<<6)|code;
 }
 static void rxSave(NSString *v){
- CFPreferencesSetAppValue(CFSTR("JCNotesTrace119"),(__bridge CFStringRef)v,domain);
+ CFPreferencesSetAppValue(CFSTR("JCNotesTrace120"),(__bridge CFStringRef)v,domain);
  CFPreferencesAppSynchronize(domain);
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}

@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.20
+Version: 1.0.21
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -99,7 +99,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.20] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.21] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -134,7 +134,7 @@ static uint64_t rxEncode(unsigned epoch,unsigned code,unsigned mark,unsigned cou
  return ((uint64_t)epoch<<40)|((uint64_t)activation<<24)|((uint64_t)elapsed<<12)|((count>7?7:count)<<9)|(mark<<6)|code;
 }
 static void rxSave(NSString *v){
- CFPreferencesSetAppValue(CFSTR("JCNotesTrace119"),(__bridge CFStringRef)v,domain);
+ CFPreferencesSetAppValue(CFSTR("JCNotesTrace120"),(__bridge CFStringRef)v,domain);
  CFPreferencesAppSynchronize(domain);
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
@@ -966,9 +966,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.20</string>
+	<string>1.0.21</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.20</string>
+	<string>1.0.21</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -988,7 +988,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.20 · 接力配置诊断</string>
+			<string>键畅 1.0.21 · 接力配置诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
