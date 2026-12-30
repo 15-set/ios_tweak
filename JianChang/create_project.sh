@@ -455,7 +455,8 @@ static NSString *jcOffset(double start,double point){
  NSString *waitTrace,*lastWaitState;
  int focusReply; double focusTime,willTime,frameTime;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
- BOOL earlyOpt,earlyTried; NSString *earlyReport;
+ NSString *handoffFailure;
+ BOOL earlyOpt,earlyTried,handoffSent; NSString *earlyReport;
  JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
@@ -464,14 +465,26 @@ static NSString *jcOffset(double start,double point){
 -(void)tick;
 -(void)schedule:(double)seconds;
 -(void)finish:(NSString *)result;
+-(void)tryNotesHandoff;
 @end
 static bool jcDesktopTail(bool inApp,bool yielding,bool quiet,bool requested,bool owned,bool evidence,bool unlocked){
  return !inApp && !yielding && quiet && requested && owned && evidence && unlocked;
 }
 static JCOnce *session;
 @implementation JCOnce
+-(void)tryNotesHandoff{
+ if(receiverJC || phase!=JCWaiting)return;
+ int target=frontJC();
+ if(target!=2)return;
+ pendingApp=appJC(2);
+ if(!relayEnabled() || !optJC(2)){handoffFailure=@"备忘录接力门控未通过";return;}
+ if(screenJC()!=JCBusy || frontJC()!=2){handoffFailure=@"前台或解锁状态已变化";return;}
+ handoffFailure=offerJC(2);
+ handoffSent=handoffFailure==nil;
+}
 -(void)finish:(NSString *)result{
  if(phase==JCClosed)return;
+ if(!receiverJC && phase==JCWaiting && !pendingApp && frontJC()==2) [self tryNotesHandoff];
  double stopTime=nowJC();
  phase=JCClosed;
  if(rxWatch>=0)afterJC(5,^{rxClose();});
@@ -507,10 +520,10 @@ static JCOnce *session;
   NSString *reply=focusReply>0?@"接受":focusReply<0?@"拒绝":@"未返回或异常";
   header=[NSString stringWithFormat:@"%@\n%@\n请求后 %.0f ms 结束\n输入法就绪状态未知",route,stage,(stopTime-start)*1000.0];
   result=[NSString stringWithFormat:@"请求时间线（从请求起算）\n聚焦：%@ · %@\n即将显示：%@\n首次位置或尺寸变化：%@\n显示完成：%@\n结束：%@\n%@",reply,jcOffset(start,focusTime),jcOffset(start,willTime),jcOffset(start,frameTime),jcOffset(start,shown),jcOffset(start,stopTime),result];
+ if(pendingApp){
+  header=handoffSent?[NSString stringWithFormat:@"桌面未请求\n已向%@发送接力通知，等待接收端接手",pendingApp]:[NSString stringWithFormat:@"桌面未请求\n%@接力未发出：%@",pendingApp,handoffFailure?:@"等待阶段结束"];
  }else if(receiverJC){
   header=[NSString stringWithFormat:@"桌面未请求 · %@已接手\n未请求：%@",appJC(receiverJC),result];
- }else if(pendingApp){
-  header=[NSString stringWithFormat:@"桌面未请求\n暂未收到%@接手记录",pendingApp];
  }else{
   header=[NSString stringWithFormat:@"桌面未请求 · 未交接\n%@",result];
  }
@@ -666,15 +679,20 @@ static JCOnce *session;
    NSString *app=appJC(target);
    if(!optJC(target)){[self finish:[app stringByAppendingString:@"接力开关未开启"]];return;}
    pendingApp=app;
-   [self finish:[NSString stringWithFormat:@"检测到%@，桌面未请求",app]];
    NSString *reason=offerJC(target);
+   handoffFailure=reason;handoffSent=reason==nil;
+   [self finish:[NSString stringWithFormat:@"检测到%@，桌面未请求",app]];
    if(reason)statusLine([NSString stringWithFormat:@"桌面未请求 · %@未交接\n%@\n—— 详情 ——\n%@\n未交接：%@",app,reason,handoffDetail,reason]);
    return;
   }
   if(receiverJC && (s!=JCHome || !host.isKeyWindow || !field.isFirstResponder)){yieldNow=YES;[self finish:@"焦点已改变"];return;}
   if(receiverJC && t-start>=1.15){[self finish:@"接力到达时限"];return;}
   if(phase==JCWaiting){
-   if(s==JCBusy){[self finish:@"已跳过：已打开 App"];return;}
+   if(s==JCBusy){
+    int target=frontJC();
+    if(target==2){[self tryNotesHandoff];[self finish:@"等待阶段识别到备忘录"];return;}
+    [self finish:@"已跳过：已打开 App"];return;
+   }
    if(s==JCHome){firstHome=t;phase=JCDelay;}
    else if(t-checking>=4.0){
     checking=0;
