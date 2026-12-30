@@ -27,7 +27,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.34] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.35] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -242,7 +242,94 @@ static NSString *times133(void){
  NSString *mode=prep==2?@"复用预备框":prep==1?@"预备框未用":@"未提前准备";
  return [NSString stringWithFormat:@"%@ · 激活后请求 %@\n获焦 %@ · 显示通知 %@",mode,ms133(v),ms133(v>>12),ms133(v>>24)];
 }
-static void rxClose(void){if(timelineToken133>=0){notify_cancel(timelineToken133);timelineToken133=-1;}while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
+// Notes-only, one shot. Events are ordered; times are relative to finish entry.
+static int slots135[4]={-1,-1,-1,-1};
+static NSString *channel135(unsigned i){return [NSString stringWithFormat:@"com.local.jianchang.handoff135.%u.%u",rxEpoch,i];}
+static void close135(void){
+ for(unsigned i=0;i<4;i++){int &t=slots135[i];if(t>=0)notify_cancel(t);t=-1;}
+}
+static void open135(void){
+ for(unsigned i=0;i<4;i++){
+  int t=-1;if(notify_register_check(channel135(i).UTF8String,&t)!=NOTIFY_STATUS_OK){close135();return;}
+  slots135[i]=t;notify_set_state(t,0);
+ }
+}
+static bool post135(unsigned i,uint64_t bits){
+ int t=-1;if(notify_register_check(channel135(i).UTF8String,&t)!=NOTIFY_STATUS_OK)return false;
+ bool ok=notify_set_state(t,((uint64_t)rxEpoch<<40)|bits)==NOTIFY_STATUS_OK;notify_cancel(t);return ok;
+}
+static unsigned event135(unsigned kind,double dt){
+ return kind>=1 && kind<=7 && dt>=0 && dt<=0.9 ? (kind<<10)|(unsigned)(dt*1000+0.5) : 0;
+}
+static NSString *read135(void){
+ uint64_t v[4]={0};
+ for(unsigned i=0;i<4;i++){
+  if(slots135[i]<0 || notify_get_state(slots135[i],&v[i])!=NOTIFY_STATUS_OK || (v[i]>>40)!=rxEpoch)return @"交接记录未回传";
+ }
+ NSArray *why=@[@"其他",@"触摸",@"其他框编辑",@"焦点变化",@"窗口或前台变化",@"键盘将收",@"到达时限",@"显示后退出"];
+ NSArray *labels=@[@"",@"请求让焦",@"结束预热编辑",@"其他框编辑",@"将收",@"已收",@"将显",@"已显"];
+ unsigned count=(v[0]>>4)&15;
+ if(count>9)return @"交接记录无效";
+ NSMutableArray *lines=[NSMutableArray array];
+ for(unsigned j=0;j<count;j++){
+  unsigned e=(v[1+j/3]>>(13*(j%3)))&8191;
+  if(!(e>>10) || (e&1023)>900)return @"交接记录无效";
+  [lines addObject:[NSString stringWithFormat:@"%@ +%u",labels[e>>10],e&1023]];
+ }
+ return [NSString stringWithFormat:@"退出：%@ · %@焦点\n退出后事件（ms）%@%@\n%@%@",why[v[0]&7],(v[0]&8)?@"仍有":@"无",(v[0]&256)?@" · 提前截止":@"",(v[0]&512)?@" · 截断":@"",count?[lines componentsJoinedByString:@" → "]:@"未观察到事件",(v[0]&1024)?@"（让焦返回否）":@""];
+}
+@interface JCTrace135 : NSObject {
+ @public unsigned meta; double origin;
+ @private __weak UITextField *warm; unsigned used; uint64_t data[3]; BOOL done;
+}
+-(void)begin:(UITextField *)f;
+-(void)mark:(unsigned)kind;
+-(void)end:(BOOL)early;
+@end
+@implementation JCTrace135
+-(void)mark:(unsigned)kind{
+ if(done)return;
+ unsigned e=event135(kind,nowJC()-origin);if(!e)return;
+ if(used>=9){meta|=512;return;}
+ data[used/3]|=(uint64_t)e<<(13*(used%3));used++;
+}
+-(void)end:(BOOL)early{
+ if(done)return;done=YES;
+ [NSNotificationCenter.defaultCenter removeObserver:self];
+ for(unsigned i=0;i<3;i++)if(!post135(i+1,data[i]))return;
+ post135(0,meta|(used<<4)|(early?256:0));
+}
+-(void)notice:(NSNotification *)n{
+ if(![NSThread isMainThread] || done)return;
+ NSString *k=n.name;
+ if([k isEqual:UIApplicationWillResignActiveNotification] || [k isEqual:UIApplicationProtectedDataWillBecomeUnavailable] || [k isEqual:UISceneWillDeactivateNotification]){[self end:YES];return;}
+ if([k isEqual:UITextFieldTextDidEndEditingNotification]){if(n.object && n.object==warm)[self mark:2];return;}
+ if([k isEqual:UITextFieldTextDidBeginEditingNotification] || [k isEqual:UITextViewTextDidBeginEditingNotification]){if(n.object && n.object!=warm)[self mark:3];return;}
+ NSNumber *local=n.userInfo[UIKeyboardIsLocalUserInfoKey];if(local && !local.boolValue)return;
+ if([k isEqual:UIKeyboardWillHideNotification])[self mark:4];
+ else if([k isEqual:UIKeyboardDidHideNotification])[self mark:5];
+ else if([k isEqual:UIKeyboardWillShowNotification])[self mark:6];
+ else if([k isEqual:UIKeyboardDidShowNotification])[self mark:7];
+}
+-(void)begin:(UITextField *)f{
+ warm=f;
+ for(NSString *k in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UITextFieldTextDidEndEditingNotification,UIKeyboardWillHideNotification,UIKeyboardDidHideNotification,UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification])
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(notice:) name:k object:nil];
+ afterJC(0.9,^{[self end:NO];});
+}
+@end
+static JCTrace135 *observe135(NSString *why,UITextField *f,BOOL focused,double start){
+ if(receiverJC!=2 || rxClient<0 || !rxActive || ![NSThread isMainThread])return nil;
+ @try{
+  JCTrace135 *a=[JCTrace135 new];
+  a->origin=start;
+  a->meta=([why isEqual:@"触摸优先"]?1:[why isEqual:@"用户输入优先"]?2:[why isEqual:@"焦点已改变"]?3:[why isEqual:@"已中止：桌面或焦点改变"]?4:[why isEqual:@"键盘提前收起"]?5:[why isEqual:@"接力到达时限"]?6:[why hasPrefix:@"收到键盘显示通知"]?7:0)|(focused?8:0);
+  UIApplication *app=UIApplication.sharedApplication;
+  if(!app.protectedDataAvailable || app.applicationState!=UIApplicationStateActive || (a->meta&7)==4){[a end:YES];return nil;}
+  [a begin:f];return a;
+ }@catch(NSException *e){return nil;}
+}
+static void rxClose(void){close135();if(timelineToken133>=0){notify_cancel(timelineToken133);timelineToken133=-1;}while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static BOOL notesAuthorizedPendingJC;
 static void rxStart(void);
 static void rxSend(unsigned code);
@@ -272,9 +359,16 @@ static void rxListen(void){
   NSString *tm=did?[NSString stringWithFormat:@"激活后 %u%@ ms 回报",e,e==2047?@"+":@""]:@"未记录激活";
   NSString *line=[NSString stringWithFormat:@"备忘录：%@\n%@\n加载：%@\n激活：%@\n%@\n标记：%@（读取 %u 次%@）",why[code],rxDesktop,jcDescribe(load),did?jcDescribe(act):@"未采样",tm,reads[mark],count,count==7?@"或更多":@""];
   if(code>=29 && code<=33)line=[NSString stringWithFormat:@"备忘录：%@\n%@\n%@ · 标记%@（%u 次）",why[code],times133(),tm,reads[mark],count];
-  unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){NSString *cls=readClass132();rxSave(cls?[line stringByAppendingFormat:@"\n激活窗口：%@",cls]:line);}});
+  unsigned revision=rxReports;
+  BOOL handoff135=code>=29 && code<=33;
+  afterJC(handoff135?1.30:0.42,^{
+   if(rxWatch!=token || revision!=rxReports)return;
+   NSString *cls=readClass132();
+   NSString *text=handoff135?[line stringByAppendingFormat:@"\n%@",read135()]:line;
+   rxSave(cls?[text stringByAppendingFormat:@"\n激活窗口：%@",cls]:text);
+  });
  })!=NOTIFY_STATUS_OK){rxSave(@"备忘录：诊断监听注册失败");return;}
- rxWatch=t;openClass132();
+ rxWatch=t;openClass132();open135();
  int clockToken=-1;if(notify_register_check(timelineName133,&clockToken)==NOTIFY_STATUS_OK){timelineToken133=clockToken;notify_set_state(clockToken,0);}
  if(notify_set_state(t,(uint64_t)rxEpoch<<40)!=NOTIFY_STATUS_OK){rxClose();rxSave(@"备忘录：诊断通道初始化失败");return;}
  rxSave(@"备忘录：未收到加载回报（无法判断是否加载）");
@@ -646,6 +740,7 @@ static JCOnce *session;
  UITextField *owned=field;field=nil;
  JCQuietSurface *guard=surface;surface=nil;
  BOOL focused=owned.isFirstResponder;
+ JCTrace135 *diag135=receiverJC==2?observe135(result,owned,focused,stopTime):nil;
  BOOL tail=!yieldNow && guard && focused && host.isKeyWindow && screenJC()==JCHome;
  // Cover only this process's existing warmup surface. Never create another one here.
  BOOL desktopExit=NO;
@@ -655,7 +750,11 @@ static JCOnce *session;
   desktopExit=jcDesktopTail(receiverJC,yieldNow,quiet,start>0,owned!=nil,focused || shown>0 || changes>0,safe);
  }
  if(desktopExit || tail)[guard watchDismissal:desktopExit];else [guard close];
- if(owned.isFirstResponder)[owned resignFirstResponder];
+ if(owned.isFirstResponder){
+  [diag135 mark:1];
+  BOOL released135=[owned resignFirstResponder];
+  if(diag135 && !released135)diag135->meta|=1024;
+ }
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
  NSString *header=nil;
  if(start>0){
