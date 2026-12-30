@@ -109,28 +109,50 @@ static CFStringRef keyJC(int t){return t==2?CFSTR("JCNotesOffer"):CFSTR("JCOffer
 static const char *readyJC(int t){return t==2?"com.local.jianchang.notes118":"com.local.jianchang.offer115";}
 static const char *notesAuthNameJC="com.local.jianchang.notes.auth131";
 static const char *notesOfferNameJC="com.local.jianchang.notes.offer131";
-static void publishNotesAuthJC(BOOL allowed){
- int t=-1;if(notify_register_check(notesAuthNameJC,&t)!=NOTIFY_STATUS_OK)return;
- uint64_t old=0;notify_get_state(t,&old);uint64_t generation=((old>>33)+1)&0x7fffffffULL;if(!generation)generation=1;
- uint64_t expiry=allowed?(uint64_t)(nowJC()*1000.0)+2500:0;
- uint64_t word=(generation<<33)|((expiry&0xffffffffULL)<<1)|(allowed?1:0);
- notify_set_state(t,word);notify_post(notesAuthNameJC);notify_cancel(t);
+// SpringBoard owns the two registrations for the whole short offer window.
+static int authOwnerJC=-1,stampOwnerJC=-1;
+static uint64_t issuedNotesJC,acceptedNotesJC;
+static uint64_t notesMSJC(void){return (uint64_t)(nowJC()*1000.0);}
+static void revokeNotesJC(void){
+ issuedNotesJC=0;
+ if(authOwnerJC>=0){notify_set_state(authOwnerJC,0);notify_cancel(authOwnerJC);authOwnerJC=-1;}
+ if(stampOwnerJC>=0){notify_set_state(stampOwnerJC,0);notify_cancel(stampOwnerJC);stampOwnerJC=-1;}
+}
+static BOOL issueNotesJC(void){
+ revokeNotesJC();
+ int a=-1,b=-1;
+ if(notify_register_check(notesAuthNameJC,&a)!=NOTIFY_STATUS_OK)return NO;
+ authOwnerJC=a;
+ if(notify_register_check(notesOfferNameJC,&b)!=NOTIFY_STATUS_OK){revokeNotesJC();return NO;}
+ stampOwnerJC=b;
+ uint64_t ms=notesMSJC();issuedNotesJC=ms;
+ if(!ms || notify_set_state(b,ms)!=NOTIFY_STATUS_OK || notify_set_state(a,ms+2500)!=NOTIFY_STATUS_OK || notify_post(notesAuthNameJC)!=NOTIFY_STATUS_OK){revokeNotesJC();return NO;}
+ afterJC(2.5,^{if(issuedNotesJC==ms)revokeNotesJC();});
+ return YES;
+}
+static uint64_t notesReadJC(const char *name){
+ int t=-1;uint64_t word=0;
+ if(notify_register_check(name,&t)!=NOTIFY_STATUS_OK)return 0;
+ BOOL ok=notify_get_state(t,&word)==NOTIFY_STATUS_OK;notify_cancel(t);return ok?word:0;
+}
+static BOOL notesTimeJC(uint64_t expiry,uint64_t now,uint64_t issued){
+ return expiry>now && expiry-now<=2500 && (!issued || expiry-2500==issued);
 }
 static BOOL notesAuthValidJC(void){
- int t=-1;uint64_t word=0;if(notify_register_check(notesAuthNameJC,&t)!=NOTIFY_STATUS_OK)return NO;
- BOOL ok=notify_get_state(t,&word)==NOTIFY_STATUS_OK && (word&1);notify_cancel(t);if(!ok)return NO;
- uint64_t expiry=(word>>1)&0xffffffffULL,now=(uint64_t)(nowJC()*1000.0);return expiry>=now && expiry-now<=2500;
-}
-static void publishNotesOfferJC(double stamp){
- int t=-1;if(notify_register_check(notesOfferNameJC,&t)!=NOTIFY_STATUS_OK)return;
- uint64_t ms=stamp>0?(uint64_t)(stamp*1000.0):0,word=((ms&0x7fffffffffffffffULL)<<1)|(stamp>0?1:0);
- notify_set_state(t,word);notify_post(notesOfferNameJC);notify_cancel(t);
+ uint64_t expiry=notesReadJC(notesAuthNameJC);
+ return notesTimeJC(expiry,notesMSJC(),acceptedNotesJC);
 }
 static BOOL consumeNotesOfferJC(double *stamp){
- int t=-1;uint64_t word=0;if(notify_register_check(notesOfferNameJC,&t)!=NOTIFY_STATUS_OK)return NO;
- BOOL ok=notify_get_state(t,&word)==NOTIFY_STATUS_OK && (word&1);notify_cancel(t);if(!ok)return NO;
- uint64_t ms=word>>1,now=(uint64_t)(nowJC()*1000.0);if(ms>now || now-ms>=4000)return NO;
+ if(acceptedNotesJC)return NO;
+ uint64_t ms=notesReadJC(notesOfferNameJC),expiry=notesReadJC(notesAuthNameJC);
+ if(!ms || !notesTimeJC(expiry,notesMSJC(),ms))return NO;
  if(stamp)*stamp=(double)ms/1000.0;return YES;
+}
+static BOOL clearNotesOfferJC(void){
+ int t=-1;uint64_t ms=0;
+ if(notify_register_check(notesOfferNameJC,&t)!=NOTIFY_STATUS_OK)return NO;
+ BOOL ok=notify_get_state(t,&ms)==NOTIFY_STATUS_OK && ms && notesTimeJC(notesReadJC(notesAuthNameJC),notesMSJC(),ms) && notify_set_state(t,0)==NOTIFY_STATUS_OK;
+ notify_cancel(t);if(ok)acceptedNotesJC=ms;return ok;
 }
 static bool canRelayJC(int t,bool m,bool n){return t==1?m:(t==2 && n);}
 static BOOL optJC(int t){return canRelayJC(t,flag(CFSTR("JCRelay"),NO),flag(CFSTR("JCNotesRelay"),NO));}
@@ -160,7 +182,7 @@ static NSString *jcDescribe(unsigned v){
  return [NSString stringWithFormat:@"总%@ 静默%@ 接力%@ %@",(v&3)?state[v&3]:@"默认开",state[(v>>2)&3],state[(v>>4)&3],mode[(v>>6)&3]];
 }
 static BOOL relayEnabled(void){
- if(receiverJC==2)return jcDecision(jcSample())==1;
+ if(receiverJC==2)return notesAuthValidJC() && jcDecision(jcSample())>=0 && (jcBoolState(CFSTR("JCWarmOnce"))&1)==0;
  if(!enabled() || !flag(CFSTR("JCQuiet"),NO))return NO;
  id mode=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  if(mode && ![[mode description] isEqualToString:@"0"])return NO;
@@ -188,8 +210,6 @@ static void rxSave(NSString *v){
  CFPreferencesAppSynchronize(domain);
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
-@class JCOfferWait;
-extern JCOfferWait *offerWait;
 static BOOL notesAuthorizedPendingJC;
 static void rxStart(void);
 static void rxSend(unsigned code);
@@ -199,7 +219,7 @@ static int notesAuthWatchJC=-1;
 static void watchNotesAuthJC(void){
  if(notesAuthWatchJC>=0)return;
  if(notify_register_dispatch(notesAuthNameJC,&notesAuthWatchJC,dispatch_get_main_queue(),^(int t){
-  if(t!=notesAuthWatchJC || !notesAuthValidJC())return;
+  if(t!=notesAuthWatchJC || !notesAuthValidJC() || acceptedNotesJC)return;
   notesAuthorizedPendingJC=YES;rxStart();rxSend(1);
   if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)startNotesOfferJC();
  })!=NOTIFY_STATUS_OK)notesAuthWatchJC=-1;
@@ -212,7 +232,7 @@ static void rxListen(void){
   uint64_t word=0;
   if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
   unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,load=(word>>32)&255,act=(word>>24)&255,did=(word>>23)&1,e=(word>>12)&2047;
-  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"等待桌面授权",@"桌面未授权",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常"];
+  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"等待桌面授权",@"桌面未授权",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常",@"已接手，未发起聚焦",@"已请求，未收到显示完成通知",@"已请求，收到显示完成通知",@"接手后用户操作或焦点变化，已让出",@"系统拒绝聚焦"];
   NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
   if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
   rxReports++;
@@ -261,6 +281,7 @@ static NSString *offerJC(int t){
  @try{
   if(!relayEnabled() || !optJC(t))return @"接力设置已改变";
   if(screenJC()!=JCBusy || frontJC()!=t)return @"前台已切换";
+  if(t==2)return (warmEnabled() && issueNotesJC())?nil:@"未开启单次预热或短时标记写入失败";
   if(!stampJC(t,nowJC())){stampJC(t,0);return @"接力标记写入失败";}
   notify_post(readyJC(t));
   return nil;
@@ -535,13 +556,11 @@ static JCOnce *session;
  if(receiverJC || (phase!=JCWaiting && phase!=JCDelay))return;
  if(screenJC()!=JCBusy || frontJC()!=2)return;
  pendingApp=appJC(2);
- if(!relayEnabled() || !optJC(2)){publishNotesAuthJC(NO);publishNotesOfferJC(0);handoffFailure=@"备忘录接力门控未通过";return;}
+ if(!warmEnabled() || !relayEnabled() || !optJC(2)){revokeNotesJC();handoffFailure=@"备忘录接力门控未通过";return;}
  if(notesOfferAttempted)return;
- double issued=nowJC();publishNotesAuthJC(YES);publishNotesOfferJC(issued);
  handoffFailure=offerJC(2);
  handoffSent=handoffFailure==nil;
- if(!handoffSent){publishNotesAuthJC(NO);publishNotesOfferJC(0);}
- else afterJC(2.35,^{if(self->phase==JCWaiting || self->phase==JCDelay){publishNotesAuthJC(NO);publishNotesOfferJC(0);}});
+ if(!handoffSent)revokeNotesJC();
  notesOfferAttempted=handoffSent;
 }
 -(void)retryNotesHandoff{
@@ -599,6 +618,7 @@ static JCOnce *session;
   header=[NSString stringWithFormat:@"桌面未请求 · 未交接\n%@",result];
  }
  if(receiverJC){
+  if(receiverJC==2)rxEnd(shown>0?31:yieldNow?32:!start?29:focusReply<0?33:30);
   session=nil;
   statusLine([NSString stringWithFormat:@"%@\n—— 详情 ——\n%@接力 · 激活后 %.0f ms 接手\n%@\n%@，接手后 %.0f ms 退出",header,appJC(receiverJC),jcPickupMS,result,start?@"已尝试聚焦":@"未请求",(stopTime-firstHome)*1000]);return;
  }
@@ -679,7 +699,7 @@ static JCOnce *session;
 }
 -(void)request:(UIWindow *)w{
  if(phase!=JCDelay)return;
- if(phase!=JCDelay || !warmEnabled()){[self finish:@"开关关闭或非桌面预热阶段"];return;}
+ if(phase!=JCDelay || (receiverJC==2?!relayEnabled():!warmEnabled())){[self finish:@"开关关闭或非桌面预热阶段"];return;}
  if(hasEditor(w) || screenJC()!=JCHome || !w.isKeyWindow){[self finish:@"已跳过：已有输入或不在桌面"];return;}
  if(quiet){
   if(UIAccessibilityIsVoiceOverRunning()){[self finish:@"旁白正在使用，未请求键盘"];return;}
@@ -704,6 +724,7 @@ static JCOnce *session;
  if(phase!=JCRequested)return;
  if(!w.isKeyWindow || screenJC()!=JCHome || (receiverJC && (hasEditor(w) || w.rootViewController.presentedViewController))){[self finish:@"请求前窗口已切换"];return;}
  if(phase!=JCRequested || !field)return;
+ if(receiverJC==2 && !relayEnabled()){[self finish:@"请求前接力已失效"];return;}
  start=nowJC();
  BOOL accepted=[field becomeFirstResponder];
  focusTime=nowJC();focusReply=accepted?1:-1;
@@ -910,12 +931,12 @@ static JCOfferWait *offerWait;
   if(!valid){if(rxCount==1)rxSend(token<0?19:20);return;}
   if(done || session || nowJC()-began>=jcPickupWindow(receiverJC)){[self stop];rxEnd(session?22:24);return;}
   [self stop];
-  if(receiverJC==2){int t=-1;if(notify_register_check(notesOfferNameJC,&t)==NOTIFY_STATUS_OK){notify_set_state(t,0);notify_cancel(t);}}
+  if(receiverJC==2){if(!clearNotesOfferJC()){rxEnd(15);return;}}
   else if(!stampJC(receiverJC,0)){rxEnd(15);return;}
   if((receiverJC==2?!notesAuthValidJC():!relayEnabled()) || screenJC()!=JCHome || session){rxEnd(16);return;}
   if(nowJC()-began>=jcPickupWindow(receiverJC)){rxEnd(25);return;}
   jcPickupMS=(nowJC()-began)*1000.0;
-  session=[JCOnce new];[session relay];rxEnd(17);
+  rxSend(17);session=[JCOnce new];[session relay];
  }@catch(NSException *e){[self stop];rxEnd(18);[session finish:@"接力条件不可用"];}
 }
 -(void)offerNotice:(int)unused{
@@ -963,8 +984,8 @@ static JCOfferWait *offerWait;
 static void startNotesOfferJC(void){
  if(receiverJC!=2 || offerWait || !notesAuthorizedPendingJC || !notesAuthValidJC())return;
  offerWait=[JCOfferWait new];
- if([offerWait activate]){[offerWait begin];notesAuthorizedPendingJC=NO;return;}
- [offerWait stop];offerWait=nil;publishNotesAuthJC(NO);publishNotesOfferJC(0);
+ notesAuthorizedPendingJC=NO;
+ [offerWait begin];[offerWait activate];
 }
 %ctor {
  @autoreleasepool {
@@ -972,8 +993,8 @@ static void startNotesOfferJC(void){
   if(receiverJC){
    dispatch_async(dispatch_get_main_queue(),^{
     if(receiverJC==2){
-     rxLoadBits=jcSample();rxListen();watchNotesAuthJC();
-     if(notesAuthValidJC()){notesAuthorizedPendingJC=YES;rxStart();rxSend(1);}
+     rxLoadBits=jcSample();watchNotesAuthJC();rxStart();rxSend(1);
+     if(notesAuthValidJC())notesAuthorizedPendingJC=YES;
      __block id activeObs=nil;
      activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
       [NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;
