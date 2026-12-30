@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.36
+Version: 1.0.37
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -93,7 +93,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.36] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.37] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -342,8 +342,13 @@ static NSString *read135(void){
   if(!(e>>10) || (e&1023)>900)return @"交接记录无效";
   [lines addObject:[NSString stringWithFormat:@"%@ +%u",labels[e>>10],e&1023]];
  }
+ unsigned elapsed137=(unsigned)((v[0]>>24)&255);
  unsigned span136=(unsigned)((v[0]>>12)&4095);
  NSString *coverText136=span136?[NSString stringWithFormat:@" · 遮挡 %@",ms133(span136)]:@"";
+ if(elapsed137){
+  NSString *mode=(v[0]&7)==2 && !(v[0]&8)?@"编辑接管":(v[0]&7)==1?@"回退清理":@"其他退出";
+  coverText136=[coverText136 stringByAppendingFormat:@"\n早触 %@ · %u%@ ms",mode,elapsed137-1,elapsed137==255?@"+":@""];
+ }
  return [NSString stringWithFormat:@"退出：%@ · %@焦点%@\n退出后事件（ms）%@%@\n%@%@",why[v[0]&7],(v[0]&8)?@"仍有":@"无",coverText136,(v[0]&256)?@" · 提前截止":@"",(v[0]&512)?@" · 截断":@"",count?[lines componentsJoinedByString:@" → "]:@"未观察到事件",(v[0]&1024)?@"（让焦返回否）":@""];
 }
 @interface JCTrace135 : NSObject {
@@ -771,7 +776,11 @@ static int jcObservedStage(int focus,double will,double frame,double did){
 static NSString *jcOffset(double start,double point){
  return point>=start && start>0?[NSString stringWithFormat:@"%.0f ms",(point-start)*1000.0]:@"未记录";
 }
+static bool jcEarly137(int target,bool requested,bool silent,bool accepted,bool shown,bool focused,bool pending){
+ return target==2 && requested && silent && accepted && !shown && focused && !pending;
+}
 @interface JCOnce : NSObject<UITextFieldDelegate,UIGestureRecognizerDelegate>{
+ double touch137;
  UITapGestureRecognizer *yieldTap; BOOL yieldNow;
  NSString *handoffDetail; NSString *pendingApp;
  NSString *waitTrace,*lastWaitState;
@@ -828,6 +837,10 @@ static JCOnce *session;
  JCQuietSurface *guard=surface;surface=nil;
  BOOL focused=owned.isFirstResponder;
  JCTrace135 *diag135=receiverJC==2?observe135(result,owned,focused,stopTime):nil;
+ if(touch137 && diag135){
+  unsigned elapsed137=(unsigned)MIN(255ULL,tick133(touch137,stopTime));
+  diag135->meta|=elapsed137<<24;
+ }
  BOOL tail=!yieldNow && guard && focused && host.isKeyWindow && screenJC()==JCHome;
  // Cover only this process's existing warmup surface. Never create another one here.
  BOOL desktopExit=NO;
@@ -925,8 +938,40 @@ static JCOnce *session;
 -(BOOL)textField:(UITextField *)tf shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)value{
  return NO;
 }
+// Allow UIKit to transfer focus normally. Never ask the editor to become first responder.
+-(BOOL)tryEarly137:(UITouch *)touch{
+ @try{
+  if(!jcEarly137(receiverJC,phase==JCRequested && start>0,quiet,focusReply>0,shown>0,field.isFirstResponder,touch137>0))return NO;
+  UIApplication *app=UIApplication.sharedApplication;
+  if(!host.isKeyWindow || touch.window!=host || field.window!=host || !touch.view || ![surface intact] || app.applicationState!=UIApplicationStateActive || !app.protectedDataAvailable || UIAccessibilityIsVoiceOverRunning())return NO;
+  if(host.rootViewController.presentedViewController || host.windowScene.activationState!=UISceneActivationStateForegroundActive)return NO;
+  for(UIView *v=touch.view;v && v!=host;v=v.superview){
+   if([v isKindOfClass:UITextView.class]){if(![(UITextView *)v isEditable])return NO;break;}
+   if([v isKindOfClass:UITextField.class])break;
+   if([v isKindOfClass:UIControl.class] || [v isKindOfClass:UINavigationBar.class] || [v isKindOfClass:UIToolbar.class] || [v isKindOfClass:UITabBar.class])return NO;
+  }
+  if(session!=self || phase!=JCRequested || !field.isFirstResponder || shown>0)return NO;
+  touch137=nowJC();
+  afterJC(0.18,^{
+   if(session!=self || self->phase!=JCRequested || !self->touch137)return;
+   [self finish:self->field.isFirstResponder?@"触摸优先":@"焦点已改变"];
+  });
+  return YES;
+ }@catch(NSException *e){return NO;}
+}
+-(void)textFieldDidEndEditing:(UITextField *)tf{
+ if(receiverJC!=2 || !touch137 || phase!=JCRequested || tf!=field)return;
+ // Let didBeginEditing run before removing the old field from its view hierarchy.
+ dispatch_async(dispatch_get_main_queue(),^{
+  if(session==self && self->phase==JCRequested && self->field==tf && !tf.isFirstResponder)[self finish:@"焦点已改变"];
+ });
+}
 -(BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
- if(g==yieldTap){yieldNow=YES;[self finish:@"触摸优先"];}
+ if(g==yieldTap){
+  yieldNow=YES;
+  if(receiverJC==2 && [self tryEarly137:touch])return NO;
+  [self finish:@"触摸优先"];
+ }
  return NO;
 }
 -(void)relay{
@@ -1424,9 +1469,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.36</string>
+	<string>1.0.37</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.36</string>
+	<string>1.0.37</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1446,7 +1491,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.36 · 备忘录点击防闪</string>
+			<string>键畅 1.0.37 · 备忘录早触交接</string>
 		</dict>
 		<dict>
 			<key>cell</key>
