@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.14
+Version: 1.0.15
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -90,7 +90,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.14] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.15] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -104,10 +104,14 @@ static BOOL stampJC(double value){
  CFPreferencesSetAppValue(CFSTR("JCOffer"),value>0?(__bridge CFNumberRef)@(value):NULL,domain);
  return CFPreferencesAppSynchronize(domain);
 }
+static const char *const jcReadyName="com.local.jianchang.offer115";
+static double jcPickupMS;
 static BOOL offerJC(void){
  @try{
   id a=[UIApplication.sharedApplication _accessibilityFrontMostApplication];
-  return [a respondsToSelector:@selector(bundleIdentifier)] && [[a bundleIdentifier] isEqualToString:@"com.openminis.app"] && stampJC(nowJC());
+  if(![a respondsToSelector:@selector(bundleIdentifier)] || ![[a bundleIdentifier] isEqualToString:@"com.openminis.app"] || !stampJC(nowJC()))return NO;
+  notify_post(jcReadyName); // hint only: receiver still validates the stored offer
+  return YES;
  }@catch(NSException *e){return NO;}
 }
 static JCScreen screenJC(void){
@@ -380,7 +384,7 @@ static JCOnce *session;
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
  if(minis){
   session=nil;
-  statusLine([NSString stringWithFormat:@"Minis 接力 · %@\n%@，接手后 %.0f ms 退出",result,start?@"已发请求":@"未请求",(nowJC()-firstHome)*1000]);return;
+  statusLine([NSString stringWithFormat:@"Minis 接力 · 激活后 %.0f ms 接手\n%@\n%@，接手后 %.0f ms 退出",jcPickupMS,result,start?@"已发请求":@"未请求",(nowJC()-firstHome)*1000]);return;
  }
  if(firstWindow>0)result=[result stringByAppendingFormat:@"\n检测到桌面至首次找到可用窗口：%.0f ms",(firstWindow-firstHome)*1000.0];
  if(start>0){
@@ -594,16 +598,72 @@ static void installJC(void){
   session=[JCOnce new];[session startWatching];
  });
 }
-static void activateRelay(void){
- static BOOL claimed;
+static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,double age){
+ return !done && !busy && enabledNow && active && age>=0 && age<0.32;
+}
+// Only the first activation. All callbacks are serialized on the main queue.
+@interface JCOfferWait : NSObject<UIGestureRecognizerDelegate>{
+ int token; BOOL done; double began; UITapGestureRecognizer *probe; __weak UIWindow *window;
+}
+-(void)begin;
+@end
+@implementation JCOfferWait
+-(void)stop{
+ if(done)return;
+ done=YES;
+ if(token>=0){notify_cancel(token);token=-1;}
+ [NSNotificationCenter.defaultCenter removeObserver:self];
+ UITapGestureRecognizer *g=probe;probe=nil;
+ if(g)afterJC(0,^{[g.view removeGestureRecognizer:g];g.delegate=nil;});
+}
+-(void)cancelOffer:(NSNotification *)n{
+ if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=window)return;
+ [self stop];
+}
+-(BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
+ [self stop];return NO;
+}
+-(void)pickup{
+ if(done)return;
  @try{
-  if(claimed || session || !relayEnabled())return;
+  if(!jcPickupAllowed(done,session!=nil,relayEnabled(),screenJC()==JCHome,nowJC()-began)){[self stop];return;}
+  if(probe && (!window.isKeyWindow || window.windowScene.keyWindow!=window || window.rootViewController.presentedViewController || hasEditor(window))){[self stop];return;}
   id issued=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCOffer"),domain));
   if(![issued isKindOfClass:NSNumber.class] || !freshJC([issued doubleValue],nowJC()))return;
-  claimed=YES;
-  if(!stampJC(0) || screenJC()!=JCHome)return;
+  if(done || session || nowJC()-began>=0.32){[self stop];return;}
+  [self stop];
+  if(!stampJC(0) || screenJC()!=JCHome || session || nowJC()-began>=0.32)return;
+  jcPickupMS=(nowJC()-began)*1000.0;
   session=[JCOnce new];[session relay];
- }@catch(NSException *e){[session finish:@"接力条件不可用"];}
+ }@catch(NSException *e){[self stop];[session finish:@"接力条件不可用"];}
+}
+-(void)begin{
+ token=-1;began=nowJC();
+ @try{
+  int t=-1;
+  if(notify_register_dispatch(jcReadyName,&t,dispatch_get_main_queue(),^(int unused){[self pickup];})==NOTIFY_STATUS_OK)token=t;
+  [self pickup];if(done)return;
+  // A late offer is optional; do not wait without a safe way to yield to a tap.
+  for(UIScene *sc in UIApplication.sharedApplication.connectedScenes){
+   if(![sc isKindOfClass:UIWindowScene.class] || sc.activationState!=UISceneActivationStateForegroundActive)continue;
+   UIWindowScene *ws=(UIWindowScene *)sc;
+   if(ws.screen!=UIScreen.mainScreen)continue;
+   if(window || !ws.keyWindow){[self stop];return;}
+   window=ws.keyWindow;
+  }
+  UIWindow *w=window;
+  if(!w.isKeyWindow || ![w isMemberOfClass:UIWindow.class] || w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController || hasEditor(w)){[self stop];return;}
+  for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
+   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelOffer:) name:name object:nil];
+  probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
+  afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
+  afterJC(0.32,^{[self stop];});
+ }@catch(NSException *e){[self stop];}
+}
+@end
+static void activateRelay(void){
+ static dispatch_once_t first;
+ dispatch_once(&first,^{[[JCOfferWait new] begin];});
 }
 %ctor {
  @autoreleasepool {
@@ -737,9 +797,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.14</string>
+	<string>1.0.15</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.14</string>
+	<string>1.0.15</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -759,7 +819,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。仅限静默预热和立即档。解锁后直接打开 Minis Pro，桌面未请求时才尝试接力。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.14 · Minis 接力</string>
+			<string>键畅 1.0.15 · Minis 接力</string>
 		</dict>
 		<dict>
 			<key>cell</key>
