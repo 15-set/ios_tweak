@@ -21,9 +21,7 @@ static NSString *configJC(CFStringRef key,BOOL def){
  Boolean valid=false; Boolean value=CFPreferencesGetAppBooleanValue(key,domain,&valid);
  return [NSString stringWithFormat:@"%@=%@",(__bridge NSString *)key,valid?(value?@"开":@"关"):(def?@"未读(默认开)":@"未读(默认关)")];
 }
-static NSString *relayConfigJC(void){
- return [NSString stringWithFormat:@"%@；%@；%@；%@；%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain))?:@"JCWait=未读"];
-}
+
 static BOOL enabled(void){
  CFPreferencesAppSynchronize(domain);
  return flag(CFSTR("JCEnabled"),YES) && flag(CFSTR("JCWarmOnce"),NO);
@@ -33,7 +31,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.21] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.22] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -55,6 +53,11 @@ static BOOL relayEnabled(void){
  id mode=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  if(mode && ![[mode description] isEqualToString:@"0"])return NO;
  return receiverJC?optJC(receiverJC):(optJC(1)||optJC(2));
+}
+static NSString *relayConfigJC(void){
+ id raw=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
+ NSString *mode=raw?[NSString stringWithFormat:@"JCWait=%@ (%@)",raw,[raw class]]:@"JCWait=未读";
+ return [NSString stringWithFormat:@"%@；%@；%@；%@；%@；enabled()=%@；relayEnabled()=%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),mode,enabled()?@"YES":@"NO",relayEnabled()?@"YES":@"NO"];
 }
 // Diagnostic only. A cumulative status tolerates coalesced Darwin notifications.
 // The word is never used for authorization, input or relay decisions.
@@ -753,7 +756,8 @@ static void activateRelay(void){
    if(receiverJC==2)rxBorn=nowJC();
    dispatch_async(dispatch_get_main_queue(),^{
     rxStart();
-    if(!relayEnabled()){rxActiveConfig=relayConfigJC();rxEnd(2);return;}
+    if(receiverJC==2)rxActiveConfig=relayConfigJC();
+    if(!relayEnabled()){rxEnd(2);return;}
     if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){activateRelay();return;}
     __block id obs=nil;
     obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
