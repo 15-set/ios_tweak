@@ -454,6 +454,7 @@ static JCOnce *session;
   NSString *reply=focusReply>0?@"接受":focusReply<0?@"拒绝":@"未返回或异常";
   header=[NSString stringWithFormat:@"%@\n%@\n请求后 %.0f ms 结束\n输入法就绪状态未知",route,stage,(stopTime-start)*1000.0];
   result=[NSString stringWithFormat:@"请求时间线（从请求起算）\n聚焦：%@ · %@\n即将显示：%@\n首次位置或尺寸变化：%@\n显示完成：%@\n结束：%@\n%@",reply,jcOffset(start,focusTime),jcOffset(start,willTime),jcOffset(start,frameTime),jcOffset(start,shown),jcOffset(start,stopTime),result];
+ }
  if(pendingApp){
   header=handoffSent?[NSString stringWithFormat:@"桌面未请求\n已向%@发送接力通知，等待接收端接手",pendingApp]:[NSString stringWithFormat:@"桌面未请求\n%@接力未发出：%@",pendingApp,handoffFailure?:@"等待阶段结束"];
  }else if(receiverJC){
