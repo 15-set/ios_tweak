@@ -27,7 +27,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.32] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.33] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -182,7 +182,33 @@ static NSString *readClass132(void){
  }
  return nil;
 }
-static void rxClose(void){while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
+// A single diagnostic snapshot, written only after yielding/cleanup.
+static int timelineToken133=-1;
+static const char *timelineName133="com.local.jianchang.timing133";
+static uint64_t tick133(double origin,double t){
+ if(origin<=0 || t<origin)return 0;
+ double ms=(t-origin)*1000.0;
+ return ms>=4094?4095:1+(uint64_t)(ms+0.5);
+}
+static uint64_t pack133(unsigned epoch,double origin,double request,double focus,double show){
+ return ((uint64_t)epoch<<40)|tick133(origin,request)|(tick133(origin,focus)<<12)|(tick133(origin,show)<<24);
+}
+static void sendTiming133(double request,double focus,double show){
+ if(rxClient<0 || !rxActive)return;
+ int t=-1;if(notify_register_check(timelineName133,&t)!=NOTIFY_STATUS_OK)return;
+ notify_set_state(t,pack133(rxEpoch,rxActive,request,focus,show));notify_cancel(t);
+}
+static NSString *ms133(uint64_t value){
+ unsigned n=(unsigned)(value&4095);
+ if(!n)return @"未记录";
+ return n==4095?@"≥4094 ms":[NSString stringWithFormat:@"%u ms",n-1];
+}
+static NSString *times133(void){
+ uint64_t v=0;
+ if(timelineToken133<0 || notify_get_state(timelineToken133,&v)!=NOTIFY_STATUS_OK || (v>>40)!=rxEpoch)return @"时间线未回传";
+ return [NSString stringWithFormat:@"激活后：请求 %@ · 获焦 %@\n显示完成通知 %@",ms133(v),ms133(v>>12),ms133(v>>24)];
+}
+static void rxClose(void){if(timelineToken133>=0){notify_cancel(timelineToken133);timelineToken133=-1;}while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static BOOL notesAuthorizedPendingJC;
 static void rxStart(void);
 static void rxSend(unsigned code);
@@ -211,9 +237,11 @@ static void rxListen(void){
   rxReports++;
   NSString *tm=did?[NSString stringWithFormat:@"激活后 %u%@ ms 回报",e,e==2047?@"+":@""]:@"未记录激活";
   NSString *line=[NSString stringWithFormat:@"备忘录：%@\n%@\n加载：%@\n激活：%@\n%@\n标记：%@（读取 %u 次%@）",why[code],rxDesktop,jcDescribe(load),did?jcDescribe(act):@"未采样",tm,reads[mark],count,count==7?@"或更多":@""];
+  if(code>=29 && code<=33)line=[NSString stringWithFormat:@"备忘录：%@\n%@\n%@ · 标记%@（%u 次）",why[code],times133(),tm,reads[mark],count];
   unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){NSString *cls=readClass132();rxSave(cls?[line stringByAppendingFormat:@"\n激活窗口：%@",cls]:line);}});
  })!=NOTIFY_STATUS_OK){rxSave(@"备忘录：诊断监听注册失败");return;}
  rxWatch=t;openClass132();
+ int clockToken=-1;if(notify_register_check(timelineName133,&clockToken)==NOTIFY_STATUS_OK){timelineToken133=clockToken;notify_set_state(clockToken,0);}
  if(notify_set_state(t,(uint64_t)rxEpoch<<40)!=NOTIFY_STATUS_OK){rxClose();rxSave(@"备忘录：诊断通道初始化失败");return;}
  rxSave(@"备忘录：未收到加载回报（无法判断是否加载）");
  afterJC(305,^{rxClose();});
@@ -532,7 +560,7 @@ static NSString *jcOffset(double start,double point){
  UITapGestureRecognizer *yieldTap; BOOL yieldNow;
  NSString *handoffDetail; NSString *pendingApp;
  NSString *waitTrace,*lastWaitState;
- int focusReply; double focusTime,willTime,frameTime;
+ int focusReply; double focusTime,willTime,frameTime,confirmed133;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  NSString *handoffFailure;
  double notesRetryUntil;
@@ -619,7 +647,10 @@ static JCOnce *session;
   header=[NSString stringWithFormat:@"桌面未请求 · 未交接\n%@",result];
  }
  if(receiverJC){
-  if(receiverJC==2)rxEnd(shown>0?31:yieldNow?32:!start?29:focusReply<0?33:30);
+  if(receiverJC==2){
+   sendTiming133(start,confirmed133,shown);
+   rxEnd(shown>0?31:yieldNow?32:!start?29:focusReply<0?33:30);
+  }
   session=nil;
   statusLine([NSString stringWithFormat:@"%@\n—— 详情 ——\n%@接力 · 激活后 %.0f ms 接手\n%@\n%@，接手后 %.0f ms 退出",header,appJC(receiverJC),jcPickupMS,result,start?@"已尝试聚焦":@"未请求",(stopTime-firstHome)*1000]);return;
  }
@@ -636,6 +667,7 @@ static JCOnce *session;
  statusLine([NSString stringWithFormat:@"%@\n—— 详情 ——\n%@",header,handoffDetail]);session=nil;
 }
 -(void)editorStarted:(NSNotification *)n{
+ if(receiverJC==2 && start>0 && field && n.object==field && !confirmed133 && field.isFirstResponder)confirmed133=nowJC();
  if(receiverJC && n.object!=field){yieldNow=YES;[self finish:@"用户输入优先"];return;}
  if(phase==JCRequested && n.object!=field){yieldNow=YES;[self finish:@"已退出：其他输入框接管"];}
 }
@@ -687,7 +719,7 @@ static JCOnce *session;
   for(NSString *n in @[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIKeyboardWillChangeFrameNotification,UIKeyboardDidChangeFrameNotification,UIKeyboardWillHideNotification])[nc addObserver:self selector:@selector(keyboard:) name:n object:nil];
   for(NSString *n in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification,UISceneWillDeactivateNotification])[nc addObserver:self selector:@selector(interrupted:) name:n object:nil];
   yieldTap=[UITapGestureRecognizer new];yieldTap.delaysTouchesBegan=NO;yieldTap.delegate=self;yieldTap.cancelsTouchesInView=NO;yieldTap.delaysTouchesEnded=NO;[w addGestureRecognizer:yieldTap];
-  afterJC(0.08,^{
+  dispatch_block_t attempt=^{
    @try{
     if(self->phase!=JCDelay)return;
     if(nowJC()-self->firstHome>0.32 || !relayEnabled() || w.windowScene.keyWindow!=w || w.rootViewController.presentedViewController || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"状态变化，放弃"];return;}
@@ -695,7 +727,9 @@ static JCOnce *session;
     [self request:w];
     if(self->phase==JCRequested)[self schedule:0.04];
    }@catch(NSException *e){[self finish:@"请求异常，已退出"];}
-  });
+  };
+  if(receiverJC==2)dispatch_async(dispatch_get_main_queue(),attempt);
+  else afterJC(0.08,attempt);
  }@catch(NSException *e){[self finish:@"场景不可用"];}
 }
 -(void)request:(UIWindow *)w{
@@ -729,6 +763,7 @@ static JCOnce *session;
  start=nowJC();
  BOOL accepted=[field becomeFirstResponder];
  focusTime=nowJC();focusReply=accepted?1:-1;
+ if(receiverJC==2 && accepted && !confirmed133 && field.isFirstResponder)confirmed133=focusTime;
  if(!accepted){[self finish:@"系统未允许临时输入框聚焦"];return;}
  afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
 }
