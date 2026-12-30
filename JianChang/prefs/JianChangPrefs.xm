@@ -20,13 +20,33 @@
     CFPreferencesAppSynchronize(domain);
     id result=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWarmResult"),domain));
     NSString *msg=[result isKindOfClass:[NSString class]]?result:@"暂无记录。请开启注销后拉起一次，再注销并解锁。";
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"上次预热" message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    NSArray *parts=[msg componentsSeparatedByString:@"\n—— 详情 ——\n"];
+    NSString *detail=parts.count==2?parts.lastObject:nil;
+    NSString *summary=detail?parts.firstObject:msg;
+    id trace=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCNotesTrace120"),domain));
+    if([trace isKindOfClass:NSString.class] && [trace length] && [msg containsString:@"备忘录"]) summary=[summary stringByAppendingFormat:@"\n\n%@",trace];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"上次预热" message:summary preferredStyle:UIAlertControllerStyleAlert];
+    if(detail.length){
+        __weak JianChangListController *owner=self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"查看详情" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            void (^show)(void)=^{
+                JianChangListController *vc=owner;
+                if(!vc.viewIfLoaded.window || vc.presentedViewController)return;
+                UIAlertController *info=[UIAlertController alertControllerWithTitle:@"预热详情" message:detail preferredStyle:UIAlertControllerStyleAlert];
+                [info addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [vc presentViewController:info animated:YES completion:nil];
+            };
+            UIViewController *current=owner.presentedViewController;
+            if([current isKindOfClass:UIAlertController.class])[current dismissViewControllerAnimated:YES completion:show];
+            else show();
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];

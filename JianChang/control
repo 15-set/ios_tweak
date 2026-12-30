@@ -1,6 +1,6 @@
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.15
+Version: 1.0.20
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King

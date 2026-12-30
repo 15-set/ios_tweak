@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。仅限静默预热和立即档。解锁后直接打开 Minis Pro，桌面未请求时才尝试接力。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
+			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.15 · Minis 接力</string>
+			<string>键畅 1.0.20 · 接力配置诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -71,6 +71,18 @@
 			<string>JCRelay</string>
 			<key>label</key>
 			<string>Minis Pro 接力（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCNotesRelay</string>
+			<key>label</key>
+			<string>备忘录接力（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

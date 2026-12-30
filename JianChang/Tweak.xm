@@ -16,6 +16,14 @@ static BOOL flag(CFStringRef key,BOOL def){
  Boolean valid=false; Boolean val=CFPreferencesGetAppBooleanValue(key,domain,&valid);
  return valid?val:def;
 }
+// Report diagnostics only; never authorize a handoff from a fallback/default value.
+static NSString *configJC(CFStringRef key,BOOL def){
+ Boolean valid=false; Boolean value=CFPreferencesGetAppBooleanValue(key,domain,&valid);
+ return [NSString stringWithFormat:@"%@=%@",(__bridge NSString *)key,valid?(value?@"开":@"关"):(def?@"未读(默认开)":@"未读(默认关)")];
+}
+static NSString *relayConfigJC(void){
+ return [NSString stringWithFormat:@"%@；%@；%@；%@；%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain))?:@"JCWait=未读"];
+}
 static BOOL enabled(void){
  CFPreferencesAppSynchronize(domain);
  return flag(CFSTR("JCEnabled"),YES) && flag(CFSTR("JCWarmOnce"),NO);
@@ -25,33 +33,112 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.15] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.20] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
 typedef NS_ENUM(int,JCScreen){JCUnknown,JCLocked,JCCover,JCBusy,JCHome};
-static BOOL minis;
+// 0: SpringBoard, 1: Minis, 2: Notes. No shared offer slot.
+static int receiverJC;
+static int targetJC(NSString *bid){
+ if([bid isEqualToString:@"com.openminis.app"])return 1;
+ if([bid isEqualToString:@"com.apple.mobilenotes"])return 2;
+ return 0;
+}
+static NSString *appJC(int t){return t==2?@"备忘录":@"Minis";}
+static CFStringRef keyJC(int t){return t==2?CFSTR("JCNotesOffer"):CFSTR("JCOffer");}
+static const char *readyJC(int t){return t==2?"com.local.jianchang.notes118":"com.local.jianchang.offer115";}
+static bool canRelayJC(int t,bool m,bool n){return t==1?m:(t==2 && n);}
+static BOOL optJC(int t){return canRelayJC(t,flag(CFSTR("JCRelay"),NO),flag(CFSTR("JCNotesRelay"),NO));}
 static BOOL relayEnabled(void){
- return enabled() && flag(CFSTR("JCQuiet"),NO) && flag(CFSTR("JCRelay"),NO);
+ if(!enabled() || !flag(CFSTR("JCQuiet"),NO))return NO;
+ id mode=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
+ if(mode && ![[mode description] isEqualToString:@"0"])return NO;
+ return receiverJC?optJC(receiverJC):(optJC(1)||optJC(2));
+}
+// Diagnostic only. A cumulative status tolerates coalesced Darwin notifications.
+// The word is never used for authorization, input or relay decisions.
+static const char *rxName="com.local.jianchang.rx119";
+static NSString *rxLoadConfig,*rxActiveConfig;
+static int rxWatch=-1,rxClient=-1;
+static unsigned rxEpoch,rxReports;
+static double rxBorn,rxActive;
+static int rxRead,rxCount;
+static uint64_t rxEncode(unsigned epoch,unsigned code,unsigned mark,unsigned count,unsigned activation,unsigned elapsed){
+ return ((uint64_t)epoch<<40)|((uint64_t)activation<<24)|((uint64_t)elapsed<<12)|((count>7?7:count)<<9)|(mark<<6)|code;
+}
+static void rxSave(NSString *v){
+ CFPreferencesSetAppValue(CFSTR("JCNotesTrace119"),(__bridge CFStringRef)v,domain);
+ CFPreferencesAppSynchronize(domain);
+}
+static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
+static void rxListen(void){
+ if(!flag(CFSTR("JCNotesRelay"),NO) || !relayEnabled()){rxSave([NSString stringWithFormat:@"备忘录未监听\n加载时：%@",relayConfigJC()]);return;}
+ rxLoadConfig=relayConfigJC();
+ rxEpoch=1+(unsigned)(((uint64_t)(nowJC()*1000))%0xfffffe);
+ int t=-1;
+ if(notify_register_dispatch(rxName,&t,dispatch_get_main_queue(),^(int token){
+  uint64_t word=0;
+  if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
+  unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,a=(word>>24)&65535,e=(word>>12)&4095;
+  NSArray *why=@[@"等待回报",@"已加载，等待激活",@"接收端开关未开启或配置不可读",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时"];
+  NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
+  if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
+  rxReports++;
+  NSString *tm=a?[NSString stringWithFormat:@"加载后 %u ms 激活 · 激活后 %u ms 回报",a-1,e]:@"未记录激活";
+  NSString *line=[NSString stringWithFormat:@"备忘录接收端 · 已加载\n加载时：%@\n激活时：%@\n%@\n标记：%@（读取 %u 次%@）\n%@",rxLoadConfig?:@"未采样",rxActiveConfig?:@"未采样",tm,reads[mark],count,count==7?@"或更多":@"",why[code]];
+  unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){rxSave(line);}});
+ })!=NOTIFY_STATUS_OK){rxSave(@"备忘录：诊断监听注册失败");return;}
+ rxWatch=t;
+ if(notify_set_state(t,(uint64_t)rxEpoch<<40)!=NOTIFY_STATUS_OK){rxClose();rxSave(@"备忘录：诊断通道初始化失败");return;}
+ rxSave(@"备忘录：未收到加载回报（无法判断是否加载）");
+ afterJC(305,^{rxClose();});
+}
+static void rxSend(unsigned code){
+ if(receiverJC!=2 || rxClient<0)return;
+ double dt=rxActive?nowJC()-rxActive:0;
+ unsigned a=rxActive?1+(unsigned)MIN(65534.0,MAX(0.0,(rxActive-rxBorn)*1000)):0;
+ uint64_t word=rxEncode(rxEpoch,code,rxRead,rxCount,a,(unsigned)MIN(4095.0,MAX(0.0,dt*1000)));
+ if(notify_set_state(rxClient,word)==NOTIFY_STATUS_OK)notify_post(rxName);
+}
+static void rxEnd(unsigned code){
+ if(rxClient<0)return;
+ rxSend(code);notify_cancel(rxClient);rxClient=-1;
+}
+static void rxStart(void){
+ if(receiverJC!=2)return;
+ int t=-1;uint64_t word=0;
+ if(notify_register_check(rxName,&t)!=NOTIFY_STATUS_OK)return;
+ if(notify_get_state(t,&word)!=NOTIFY_STATUS_OK || !(word>>40) || (word&63)){notify_cancel(t);return;}
+ rxClient=t;rxEpoch=(unsigned)(word>>40);rxSend(1);
+ afterJC(305,^{if(rxClient>=0){notify_cancel(rxClient);rxClient=-1;}});
 }
 static bool freshJC(double issued,double now){return issued>0 && now>=issued && now-issued<4.0;}
-static BOOL stampJC(double value){
- CFPreferencesSetAppValue(CFSTR("JCOffer"),value>0?(__bridge CFNumberRef)@(value):NULL,domain);
+static BOOL stampJC(int t,double value){
+ if(t!=1 && t!=2)return NO;
+ CFPreferencesSetAppValue(keyJC(t),value>0?(__bridge CFNumberRef)@(value):NULL,domain);
  return CFPreferencesAppSynchronize(domain);
 }
-static const char *const jcReadyName="com.local.jianchang.offer115";
 static double jcPickupMS;
-static BOOL offerJC(void){
+static int frontJC(void){
  @try{
   id a=[UIApplication.sharedApplication _accessibilityFrontMostApplication];
-  if(![a respondsToSelector:@selector(bundleIdentifier)] || ![[a bundleIdentifier] isEqualToString:@"com.openminis.app"] || !stampJC(nowJC()))return NO;
-  notify_post(jcReadyName); // hint only: receiver still validates the stored offer
-  return YES;
- }@catch(NSException *e){return NO;}
+  return [a respondsToSelector:@selector(bundleIdentifier)]?targetJC([a bundleIdentifier]):0;
+ }@catch(NSException *e){return 0;}
+}
+static JCScreen screenJC(void);
+static NSString *offerJC(int t){
+ @try{
+  if(!relayEnabled() || !optJC(t))return @"接力设置已改变";
+  if(screenJC()!=JCBusy || frontJC()!=t)return @"前台已切换";
+  if(!stampJC(t,nowJC())){stampJC(t,0);return @"接力标记写入失败";}
+  notify_post(readyJC(t));
+  return nil;
+ }@catch(NSException *e){return @"交接异常";}
 }
 static JCScreen screenJC(void){
  @try{
-  if(minis){
+  if(receiverJC){
    UIApplication *a=UIApplication.sharedApplication;
    return a.applicationState==UIApplicationStateActive && a.protectedDataAvailable && !UIAccessibilityIsVoiceOverRunning()?JCHome:JCBusy;
   }
@@ -279,8 +366,20 @@ static UIWindow *keyboardSurface(BOOL create){
 }
 @end
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
+static int jcObservedStage(int focus,double will,double frame,double did){
+ if(did>0)return 5;
+ if(will>0)return 4;
+ if(frame>0)return 3;
+ if(focus>0)return 2;
+ return focus<0?1:0;
+}
+static NSString *jcOffset(double start,double point){
+ return point>=start && start>0?[NSString stringWithFormat:@"%.0f ms",(point-start)*1000.0]:@"未记录";
+}
 @interface JCOnce : NSObject<UITextFieldDelegate,UIGestureRecognizerDelegate>{
  UITapGestureRecognizer *yieldTap; BOOL yieldNow;
+ NSString *handoffDetail; NSString *pendingApp;
+ int focusReply; double focusTime,willTime,frameTime;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  BOOL earlyOpt,earlyTried; NSString *earlyReport;
  JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
@@ -299,7 +398,9 @@ static JCOnce *session;
 @implementation JCOnce
 -(void)finish:(NSString *)result{
  if(phase==JCClosed)return;
+ double stopTime=nowJC();
  phase=JCClosed;
+ if(rxWatch>=0)afterJC(5,^{rxClose();});
  if(yieldTap){UITapGestureRecognizer *tap=yieldTap;tap.delegate=nil;yieldTap=nil;afterJC(0,^{[tap.view removeGestureRecognizer:tap];});}
  if(lockToken>=0){notify_cancel(lockToken);lockToken=-1;}
  [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -309,38 +410,60 @@ static JCOnce *session;
  BOOL tail=!yieldNow && guard && focused && host.isKeyWindow && screenJC()==JCHome;
  // Cover only this process's existing warmup surface. Never create another one here.
  BOOL desktopExit=NO;
- if(!minis && guard && owned && start>0 && !yieldNow){
+ if(!receiverJC && guard && owned && start>0 && !yieldNow){
   JCScreen state=screenJC();
   BOOL safe=UIApplication.sharedApplication.protectedDataAvailable && (state==JCHome || state==JCBusy || state==JCCover);
-  desktopExit=jcDesktopTail(minis,yieldNow,quiet,start>0,owned!=nil,focused || shown>0 || changes>0,safe);
+  desktopExit=jcDesktopTail(receiverJC,yieldNow,quiet,start>0,owned!=nil,focused || shown>0 || changes>0,safe);
  }
  if(desktopExit || tail)[guard watchDismissal:desktopExit];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
- if(minis){
+ NSString *header=nil;
+ if(start>0){
+  NSString *route=receiverJC?[NSString stringWithFormat:@"桌面未请求 · %@已接手",appJC(receiverJC)]:@"桌面发起请求 · 未接力";
+  NSString *stage=nil;
+  switch(jcObservedStage(focusReply,willTime,frameTime,shown)){
+   case 5:stage=@"收到显示完成通知";break;
+   case 4:stage=@"收到即将显示通知，未见完成";break;
+   case 3:stage=@"仅收到键盘位置或尺寸变化";break;
+   case 2:stage=@"已聚焦，未见有效键盘通知";break;
+   case 1:stage=@"系统拒绝聚焦";break;
+   default:stage=@"退出时未记录聚焦结果";break;
+  }
+  NSString *reply=focusReply>0?@"接受":focusReply<0?@"拒绝":@"未返回或异常";
+  header=[NSString stringWithFormat:@"%@\n%@\n请求后 %.0f ms 结束\n输入法就绪状态未知",route,stage,(stopTime-start)*1000.0];
+  result=[NSString stringWithFormat:@"请求时间线（从请求起算）\n聚焦：%@ · %@\n即将显示：%@\n首次位置或尺寸变化：%@\n显示完成：%@\n结束：%@\n%@",reply,jcOffset(start,focusTime),jcOffset(start,willTime),jcOffset(start,frameTime),jcOffset(start,shown),jcOffset(start,stopTime),result];
+ }else if(receiverJC){
+  header=[NSString stringWithFormat:@"桌面未请求 · %@已接手\n未请求：%@",appJC(receiverJC),result];
+ }else if(pendingApp){
+  header=[NSString stringWithFormat:@"桌面未请求\n暂未收到%@接手记录",pendingApp];
+ }else{
+  header=[NSString stringWithFormat:@"桌面未请求 · 未交接\n%@",result];
+ }
+ if(receiverJC){
   session=nil;
-  statusLine([NSString stringWithFormat:@"Minis 接力 · 激活后 %.0f ms 接手\n%@\n%@，接手后 %.0f ms 退出",jcPickupMS,result,start?@"已发请求":@"未请求",(nowJC()-firstHome)*1000]);return;
+  statusLine([NSString stringWithFormat:@"%@\n—— 详情 ——\n%@接力 · 激活后 %.0f ms 接手\n%@\n%@，接手后 %.0f ms 退出",header,appJC(receiverJC),jcPickupMS,result,start?@"已尝试聚焦":@"未请求",(stopTime-firstHome)*1000]);return;
  }
  if(firstWindow>0)result=[result stringByAppendingFormat:@"\n检测到桌面至首次找到可用窗口：%.0f ms",(firstWindow-firstHome)*1000.0];
  if(start>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面至请求：%.0f ms",(start-firstHome)*1000.0];
-  if(!shown)result=[result stringByAppendingFormat:@"\n请求后 %.0f ms 退出，未收到显示通知",(nowJC()-start)*1000.0];
  }else if(firstHome>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面后 %.0f ms 退出，未发起请求",(nowJC()-firstHome)*1000.0];
  }
  if(earlyOpt)result=[NSString stringWithFormat:@"前置初始化：%@\n桌面：%@",earlyReport?:@"未触发",result];
  if(notes)result=[result stringByAppendingString:[notes report]];
- statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
+ handoffDetail=quiet?[@"静默 · " stringByAppendingString:result]:result;
+ statusLine([NSString stringWithFormat:@"%@\n—— 详情 ——\n%@",header,handoffDetail]);session=nil;
 }
 -(void)editorStarted:(NSNotification *)n{
- if(minis && n.object!=field){yieldNow=YES;[self finish:@"用户输入优先"];return;}
+ if(receiverJC && n.object!=field){yieldNow=YES;[self finish:@"用户输入优先"];return;}
  if(phase==JCRequested && n.object!=field){yieldNow=YES;[self finish:@"已退出：其他输入框接管"];}
 }
 -(void)interrupted:(NSNotification *)n{
  if(phase==JCDelay && [n.name isEqual:UIWindowDidResignKeyNotification])[notes focusEvent:n];
  if(phase==JCWaiting || phase==JCClosed)return;
  if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=host)return;
- if(minis || [n.name isEqual:UIApplicationProtectedDataWillBecomeUnavailable])yieldNow=YES;
+ if(receiverJC || [n.name isEqual:UIApplicationProtectedDataWillBecomeUnavailable])yieldNow=YES;
  [self finish:@"已中止：桌面或焦点改变"];
 }
 -(void)keyboard:(NSNotification *)n{
@@ -353,6 +476,8 @@ static JCOnce *session;
  NSValue *end=n.userInfo[UIKeyboardFrameEndUserInfoKey];
  if(!end || CGRectGetHeight(CGRectIntersection(end.CGRectValue,UIScreen.mainScreen.bounds))<90)return;
  changed=nowJC();changes++;
+ if(!willTime && [n.name isEqual:UIKeyboardWillShowNotification])willTime=changed;
+ if(!frameTime && ([n.name isEqual:UIKeyboardWillChangeFrameNotification] || [n.name isEqual:UIKeyboardDidChangeFrameNotification]))frameTime=changed;
  if([n.name isEqual:UIKeyboardDidShowNotification] && !shown)shown=changed;
 }
 -(BOOL)textField:(UITextField *)tf shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)value{
@@ -370,7 +495,7 @@ static JCOnce *session;
    if(![s isKindOfClass:UIWindowScene.class] || s.activationState!=UISceneActivationStateForegroundActive)continue;
    UIWindowScene *ws=(UIWindowScene *)s;
    if(ws.screen!=UIScreen.mainScreen)continue;
-   if(w){[self finish:@"多个前台场景"];return;}
+   if(w || !ws.keyWindow){[self finish:@"多个前台场景或主窗口不可用"];return;}
    w=ws.keyWindow;
    for(UIWindow *v in ws.windows)if(!v.hidden && hasEditor(v)){[self finish:@"已有输入"];return;}
   }
@@ -381,11 +506,12 @@ static JCOnce *session;
   for(NSString *n in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])[nc addObserver:self selector:@selector(editorStarted:) name:n object:nil];
   for(NSString *n in @[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIKeyboardWillChangeFrameNotification,UIKeyboardDidChangeFrameNotification,UIKeyboardWillHideNotification])[nc addObserver:self selector:@selector(keyboard:) name:n object:nil];
   for(NSString *n in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification,UISceneWillDeactivateNotification])[nc addObserver:self selector:@selector(interrupted:) name:n object:nil];
-  yieldTap=[UITapGestureRecognizer new];yieldTap.delegate=self;yieldTap.cancelsTouchesInView=NO;yieldTap.delaysTouchesEnded=NO;[w addGestureRecognizer:yieldTap];
+  yieldTap=[UITapGestureRecognizer new];yieldTap.delaysTouchesBegan=NO;yieldTap.delegate=self;yieldTap.cancelsTouchesInView=NO;yieldTap.delaysTouchesEnded=NO;[w addGestureRecognizer:yieldTap];
   afterJC(0.08,^{
    @try{
     if(self->phase!=JCDelay)return;
     if(nowJC()-self->firstHome>0.32 || !relayEnabled() || w.windowScene.keyWindow!=w || w.rootViewController.presentedViewController || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"状态变化，放弃"];return;}
+    if(self->phase!=JCDelay)return;
     [self request:w];
     if(self->phase==JCRequested)[self schedule:0.04];
    }@catch(NSException *e){[self finish:@"请求异常，已退出"];}
@@ -417,9 +543,12 @@ static JCOnce *session;
  }
  [w addSubview:field];
  if(phase!=JCRequested)return;
- if(!w.isKeyWindow || screenJC()!=JCHome || (minis && (hasEditor(w) || w.rootViewController.presentedViewController))){[self finish:@"请求前窗口已切换"];return;}
+ if(!w.isKeyWindow || screenJC()!=JCHome || (receiverJC && (hasEditor(w) || w.rootViewController.presentedViewController))){[self finish:@"请求前窗口已切换"];return;}
+ if(phase!=JCRequested || !field)return;
  start=nowJC();
- if(![field becomeFirstResponder]){[self finish:@"系统未允许临时输入框聚焦"];return;}
+ BOOL accepted=[field becomeFirstResponder];
+ focusTime=nowJC();focusReply=accepted?1:-1;
+ if(!accepted){[self finish:@"系统未允许临时输入框聚焦"];return;}
  afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
 }
 // UIKit may send several wake notifications during one window transition.
@@ -440,13 +569,19 @@ static JCOnce *session;
  if(phase==JCClosed)return;
  @try{
   double t=nowJC();JCScreen s=screenJC();
-  if(!minis && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5 && relayEnabled()){
-   [self finish:@"桌面未请求，等待 Minis 接力回报"];
-   if(screenJC()!=JCBusy || !offerJC())statusLine(@"桌面未请求，未交接：非 Minis 或无法确认前台");
+  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5 && relayEnabled()){
+   int target=frontJC();
+   if(!target){[self finish:@"未识别到支持接力的前台应用"];return;}
+   NSString *app=appJC(target);
+   if(!optJC(target)){[self finish:[app stringByAppendingString:@"接力开关未开启"]];return;}
+   pendingApp=app;
+   [self finish:[NSString stringWithFormat:@"检测到%@，桌面未请求",app]];
+   NSString *reason=offerJC(target);
+   if(reason)statusLine([NSString stringWithFormat:@"桌面未请求 · %@未交接\n%@\n—— 详情 ——\n%@\n未交接：%@",app,reason,handoffDetail,reason]);
    return;
   }
-  if(minis && (s!=JCHome || !host.isKeyWindow || !field.isFirstResponder)){yieldNow=YES;[self finish:@"焦点已改变"];return;}
-  if(minis && t-start>=1.15){[self finish:@"接力到达时限"];return;}
+  if(receiverJC && (s!=JCHome || !host.isKeyWindow || !field.isFirstResponder)){yieldNow=YES;[self finish:@"焦点已改变"];return;}
+  if(receiverJC && t-start>=1.15){[self finish:@"接力到达时限"];return;}
   if(phase==JCWaiting){
    if(s==JCBusy){[self finish:@"已跳过：已打开 App"];return;}
    if(s==JCHome){firstHome=t;phase=JCDelay;}
@@ -528,8 +663,9 @@ static JCOnce *session;
 static void installJC(void){
  static dispatch_once_t once;
  dispatch_once(&once,^{
-  stampJC(0);
-  if(!enabled())return;
+  stampJC(1,0);stampJC(2,0);
+  if(!enabled()){rxSave(nil);return;}
+  rxListen();
   session=[JCOnce new];[session startWatching];
  });
 }
@@ -554,58 +690,70 @@ static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,doub
 -(void)cancelOffer:(NSNotification *)n{
  if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=window)return;
  [self stop];
+ rxEnd(([n.name isEqual:UITextFieldTextDidBeginEditingNotification] || [n.name isEqual:UITextViewTextDidBeginEditingNotification] || [n.name isEqual:UIKeyboardWillShowNotification] || [n.name isEqual:UIKeyboardWillChangeFrameNotification])?6:7);
 }
 -(BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
- [self stop];return NO;
+ [self stop];rxEnd(5);return NO;
 }
 -(void)pickup{
  if(done)return;
  @try{
-  if(!jcPickupAllowed(done,session!=nil,relayEnabled(),screenJC()==JCHome,nowJC()-began)){[self stop];return;}
-  if(probe && (!window.isKeyWindow || window.windowScene.keyWindow!=window || window.rootViewController.presentedViewController || hasEditor(window))){[self stop];return;}
-  id issued=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCOffer"),domain));
-  if(![issued isKindOfClass:NSNumber.class] || !freshJC([issued doubleValue],nowJC()))return;
-  if(done || session || nowJC()-began>=0.32){[self stop];return;}
+  BOOL busy=session!=nil,enabledNow=relayEnabled(),active=screenJC()==JCHome;
+  if(!jcPickupAllowed(done,busy,enabledNow,active,nowJC()-began)){[self stop];rxEnd(busy?22:!enabledNow?21:!active?23:4);return;}
+  if(probe && (!window.isKeyWindow || window.windowScene.keyWindow!=window || window.rootViewController.presentedViewController || hasEditor(window))){[self stop];rxEnd(13);return;}
+  id issued=CFBridgingRelease(CFPreferencesCopyAppValue(keyJC(receiverJC),domain));
+  BOOL valid=[issued isKindOfClass:NSNumber.class] && freshJC([issued doubleValue],nowJC());
+  if(receiverJC==2){rxCount++;rxRead=!issued?1:![issued isKindOfClass:NSNumber.class]?2:valid?4:3;}
+  if(!valid){if(rxCount==1)rxSend(token<0?19:20);return;}
+  if(done || session || nowJC()-began>=0.32){[self stop];rxEnd(session?22:24);return;}
   [self stop];
-  if(!stampJC(0) || screenJC()!=JCHome || session || nowJC()-began>=0.32)return;
+  if(!stampJC(receiverJC,0)){rxEnd(15);return;}
+  if(!relayEnabled() || screenJC()!=JCHome || session){rxEnd(16);return;}
+  if(nowJC()-began>=0.32){rxEnd(25);return;}
   jcPickupMS=(nowJC()-began)*1000.0;
-  session=[JCOnce new];[session relay];
- }@catch(NSException *e){[self stop];[session finish:@"接力条件不可用"];}
+  session=[JCOnce new];[session relay];rxEnd(17);
+ }@catch(NSException *e){[self stop];rxEnd(18);[session finish:@"接力条件不可用"];}
 }
 -(void)begin{
- token=-1;began=nowJC();
+ token=-1;began=nowJC();if(receiverJC==2){rxActive=began;rxSend(3);}
  @try{
   int t=-1;
-  if(notify_register_dispatch(jcReadyName,&t,dispatch_get_main_queue(),^(int unused){[self pickup];})==NOTIFY_STATUS_OK)token=t;
+  if(notify_register_dispatch(readyJC(receiverJC),&t,dispatch_get_main_queue(),^(int unused){[self pickup];})==NOTIFY_STATUS_OK)token=t;
   [self pickup];if(done)return;
   // A late offer is optional; do not wait without a safe way to yield to a tap.
   for(UIScene *sc in UIApplication.sharedApplication.connectedScenes){
    if(![sc isKindOfClass:UIWindowScene.class] || sc.activationState!=UISceneActivationStateForegroundActive)continue;
    UIWindowScene *ws=(UIWindowScene *)sc;
    if(ws.screen!=UIScreen.mainScreen)continue;
-   if(window || !ws.keyWindow){[self stop];return;}
+   if(window || !ws.keyWindow){[self stop];rxEnd(8);return;}
    window=ws.keyWindow;
   }
   UIWindow *w=window;
-  if(!w.isKeyWindow || ![w isMemberOfClass:UIWindow.class] || w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController || hasEditor(w)){[self stop];return;}
+  if(!w.isKeyWindow){[self stop];rxEnd(9);return;}
+  if(![w isMemberOfClass:UIWindow.class]){[self stop];rxEnd(10);return;}
+  if(w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController){[self stop];rxEnd(11);return;}
+  if(hasEditor(w)){[self stop];rxEnd(12);return;}
   for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelOffer:) name:name object:nil];
   probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
   afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
-  afterJC(0.32,^{[self stop];});
- }@catch(NSException *e){[self stop];}
+  afterJC(0.32,^{if(!self->done){[self stop];rxEnd(4);}});
+ }@catch(NSException *e){[self stop];rxEnd(18);}
 }
 @end
 static void activateRelay(void){
+ if(receiverJC==2)rxActiveConfig=relayConfigJC();
  static dispatch_once_t first;
  dispatch_once(&first,^{[[JCOfferWait new] begin];});
 }
 %ctor {
  @autoreleasepool {
-  if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.openminis.app"]){
-   minis=YES;
+  receiverJC=targetJC(NSBundle.mainBundle.bundleIdentifier);
+  if(receiverJC){
+   if(receiverJC==2)rxBorn=nowJC();
    dispatch_async(dispatch_get_main_queue(),^{
-    if(!relayEnabled())return;
+    rxStart();
+    if(!relayEnabled()){rxActiveConfig=relayConfigJC();rxEnd(2);return;}
     if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){activateRelay();return;}
     __block id obs=nil;
     obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
