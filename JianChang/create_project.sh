@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.12
+Version: 1.0.13
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -55,6 +55,7 @@ cat > "$DEST/JianChang.plist" <<'JC_EOF'
 		<key>Bundles</key>
 		<array>
 			<string>com.apple.springboard</string>
+			<string>com.openminis.app</string>
 		</array>
 	</dict>
 </dict>
@@ -89,13 +90,32 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.12] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.13] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
 typedef NS_ENUM(int,JCScreen){JCUnknown,JCLocked,JCCover,JCBusy,JCHome};
+static BOOL minis;
+static BOOL relayEnabled(void){
+ return enabled() && flag(CFSTR("JCQuiet"),NO) && flag(CFSTR("JCRelay"),NO);
+}
+static bool freshJC(double issued,double now){return issued>0 && now>=issued && now-issued<4.0;}
+static BOOL stampJC(double value){
+ CFPreferencesSetAppValue(CFSTR("JCOffer"),value>0?(__bridge CFNumberRef)@(value):NULL,domain);
+ return CFPreferencesAppSynchronize(domain);
+}
+static BOOL offerJC(void){
+ @try{
+  id a=[UIApplication.sharedApplication _accessibilityFrontMostApplication];
+  return [a respondsToSelector:@selector(bundleIdentifier)] && [[a bundleIdentifier] isEqualToString:@"com.openminis.app"] && stampJC(nowJC());
+ }@catch(NSException *e){return NO;}
+}
 static JCScreen screenJC(void){
  @try{
+  if(minis){
+   UIApplication *a=UIApplication.sharedApplication;
+   return a.applicationState==UIApplicationStateActive && a.protectedDataAvailable && !UIAccessibilityIsVoiceOverRunning()?JCHome:JCBusy;
+  }
   Class c=NSClassFromString(@"SBLockScreenManager");
   id lock=[c respondsToSelector:@selector(sharedInstance)]?[c sharedInstance]:nil;
   UIApplication *app=UIApplication.sharedApplication;
@@ -318,13 +338,15 @@ static UIWindow *keyboardSurface(BOOL create){
 }
 @end
 typedef NS_ENUM(int,JCPhase){JCWaiting,JCDelay,JCRequested,JCClosed};
-@interface JCOnce : NSObject<UITextFieldDelegate>{
+@interface JCOnce : NSObject<UITextFieldDelegate,UIGestureRecognizerDelegate>{
+ UITapGestureRecognizer *yieldTap; BOOL yieldNow;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  BOOL earlyOpt,earlyTried; NSString *earlyReport;
  JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
 }
 -(void)startWatching;
+-(void)relay;
 -(void)tick;
 -(void)schedule:(double)seconds;
 -(void)finish:(NSString *)result;
@@ -334,14 +356,19 @@ static JCOnce *session;
 -(void)finish:(NSString *)result{
  if(phase==JCClosed)return;
  phase=JCClosed;
+ if(yieldTap){UITapGestureRecognizer *tap=yieldTap;tap.delegate=nil;yieldTap=nil;afterJC(0,^{[tap.view removeGestureRecognizer:tap];});}
  if(lockToken>=0){notify_cancel(lockToken);lockToken=-1;}
  [NSNotificationCenter.defaultCenter removeObserver:self];
  UITextField *owned=field;field=nil;
  JCQuietSurface *guard=surface;surface=nil;
- BOOL tail=guard && owned.isFirstResponder && host.isKeyWindow && screenJC()==JCHome;
+ BOOL tail=!yieldNow && guard && owned.isFirstResponder && host.isKeyWindow && screenJC()==JCHome;
  if(tail)[guard watchDismissal];else [guard close];
  if(owned.isFirstResponder)[owned resignFirstResponder];
  [owned removeFromSuperview];owned.delegate=nil;host=nil;
+ if(minis){
+  session=nil;
+  statusLine([NSString stringWithFormat:@"Minis 接力 · %@\n%@，接手后 %.0f ms 退出",result,start?@"已发请求":@"未请求",(nowJC()-firstHome)*1000]);return;
+ }
  if(firstWindow>0)result=[result stringByAppendingFormat:@"\n检测到桌面至首次找到可用窗口：%.0f ms",(firstWindow-firstHome)*1000.0];
  if(start>0){
   result=[result stringByAppendingFormat:@"\n检测到桌面至请求：%.0f ms",(start-firstHome)*1000.0];
@@ -354,12 +381,14 @@ static JCOnce *session;
  statusLine(quiet?[@"静默 · " stringByAppendingString:result]:result);session=nil;
 }
 -(void)editorStarted:(NSNotification *)n{
+ if(minis && n.object!=field){yieldNow=YES;[self finish:@"用户输入优先"];return;}
  if(phase==JCRequested && n.object!=field)[self finish:@"已退出：其他输入框接管"];
 }
 -(void)interrupted:(NSNotification *)n{
  if(phase==JCDelay && [n.name isEqual:UIWindowDidResignKeyNotification])[notes focusEvent:n];
  if(phase==JCWaiting || phase==JCClosed)return;
  if([n.name isEqual:UIWindowDidResignKeyNotification] && n.object!=host)return;
+ if(minis)yieldNow=YES;
  [self finish:@"已中止：桌面或焦点改变"];
 }
 -(void)keyboard:(NSNotification *)n{
@@ -377,7 +406,42 @@ static JCOnce *session;
 -(BOOL)textField:(UITextField *)tf shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)value{
  return NO;
 }
+-(BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
+ if(g==yieldTap){yieldNow=YES;[self finish:@"触摸优先"];}
+ return NO;
+}
+-(void)relay{
+ lockToken=-1;phase=JCDelay;quiet=YES;firstHome=nowJC();
+ @try{
+  UIWindow *w=nil;
+  for(UIScene *s in UIApplication.sharedApplication.connectedScenes){
+   if(![s isKindOfClass:UIWindowScene.class] || s.activationState!=UISceneActivationStateForegroundActive)continue;
+   UIWindowScene *ws=(UIWindowScene *)s;
+   if(ws.screen!=UIScreen.mainScreen)continue;
+   if(w){[self finish:@"多个前台场景"];return;}
+   w=ws.keyWindow;
+   for(UIWindow *v in ws.windows)if(!v.hidden && hasEditor(v)){[self finish:@"已有输入"];return;}
+  }
+  Class k=NSClassFromString(@"UIKeyboard");
+  if(!w.isKeyWindow || w.hidden || w.alpha<0.9 || !w.userInteractionEnabled || w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController || ![w isMemberOfClass:UIWindow.class] || !k || !jcMatches(k,@selector(hasInputOrAssistantViewsOnScreen),'B') || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"主窗口不合适或键盘已在使用"];return;}
+  host=w;
+  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+  for(NSString *n in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])[nc addObserver:self selector:@selector(editorStarted:) name:n object:nil];
+  for(NSString *n in @[UIKeyboardWillShowNotification,UIKeyboardDidShowNotification,UIKeyboardWillChangeFrameNotification,UIKeyboardDidChangeFrameNotification,UIKeyboardWillHideNotification])[nc addObserver:self selector:@selector(keyboard:) name:n object:nil];
+  for(NSString *n in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UIWindowDidResignKeyNotification,UISceneWillDeactivateNotification])[nc addObserver:self selector:@selector(interrupted:) name:n object:nil];
+  yieldTap=[UITapGestureRecognizer new];yieldTap.delegate=self;yieldTap.cancelsTouchesInView=NO;yieldTap.delaysTouchesEnded=NO;[w addGestureRecognizer:yieldTap];
+  afterJC(0.08,^{
+   @try{
+    if(self->phase!=JCDelay)return;
+    if(nowJC()-self->firstHome>0.32 || !relayEnabled() || w.windowScene.keyWindow!=w || w.rootViewController.presentedViewController || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"状态变化，放弃"];return;}
+    [self request:w];
+    if(self->phase==JCRequested)[self schedule:0.04];
+   }@catch(NSException *e){[self finish:@"请求异常，已退出"];}
+  });
+ }@catch(NSException *e){[self finish:@"场景不可用"];}
+}
 -(void)request:(UIWindow *)w{
+ if(phase!=JCDelay)return;
  if(!enabled()){[self finish:@"开关已关闭"];return;}
  if(hasEditor(w) || screenJC()!=JCHome || !w.isKeyWindow){[self finish:@"已跳过：已有输入或不在桌面"];return;}
  if(quiet){
@@ -401,7 +465,7 @@ static JCOnce *session;
  }
  [w addSubview:field];
  if(phase!=JCRequested)return;
- if(!w.isKeyWindow || screenJC()!=JCHome){[self finish:@"请求前桌面已切换"];return;}
+ if(!w.isKeyWindow || screenJC()!=JCHome || (minis && (hasEditor(w) || w.rootViewController.presentedViewController))){[self finish:@"请求前窗口已切换"];return;}
  start=nowJC();
  if(![field becomeFirstResponder]){[self finish:@"系统未允许临时输入框聚焦"];return;}
  afterJC(2.5,^{if(session && session->phase==JCRequested)[session finish:@"达到 2.5 秒上限，已退出"];});
@@ -424,6 +488,13 @@ static JCOnce *session;
  if(phase==JCClosed)return;
  @try{
   double t=nowJC();JCScreen s=screenJC();
+  if(!minis && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5 && relayEnabled()){
+   [self finish:@"桌面未请求，等待 Minis 接力回报"];
+   if(screenJC()!=JCBusy || !offerJC())statusLine(@"桌面未请求，未交接：非 Minis 或无法确认前台");
+   return;
+  }
+  if(minis && (s!=JCHome || !host.isKeyWindow || !field.isFirstResponder)){yieldNow=YES;[self finish:@"焦点已改变"];return;}
+  if(minis && t-start>=1.15){[self finish:@"接力到达时限"];return;}
   if(phase==JCWaiting){
    if(s==JCBusy){[self finish:@"已跳过：已打开 App"];return;}
    if(s==JCHome){firstHome=t;phase=JCDelay;}
@@ -505,12 +576,35 @@ static JCOnce *session;
 static void installJC(void){
  static dispatch_once_t once;
  dispatch_once(&once,^{
+  stampJC(0);
   if(!enabled())return;
   session=[JCOnce new];[session startWatching];
  });
 }
+static void activateRelay(void){
+ static BOOL claimed;
+ @try{
+  if(claimed || session || !relayEnabled())return;
+  id issued=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCOffer"),domain));
+  if(![issued isKindOfClass:NSNumber.class] || !freshJC([issued doubleValue],nowJC()))return;
+  claimed=YES;
+  if(!stampJC(0) || screenJC()!=JCHome)return;
+  session=[JCOnce new];[session relay];
+ }@catch(NSException *e){[session finish:@"接力条件不可用"];}
+}
 %ctor {
  @autoreleasepool {
+  if([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.openminis.app"]){
+   minis=YES;
+   dispatch_async(dispatch_get_main_queue(),^{
+    if(!relayEnabled())return;
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){activateRelay();return;}
+    __block id obs=nil;
+    obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+     [NSNotificationCenter.defaultCenter removeObserver:obs];obs=nil;activateRelay();
+    }];
+   });return;
+  }
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   dispatch_async(dispatch_get_main_queue(),^{
    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){installJC();return;}
@@ -588,7 +682,7 @@ cat > "$DEST/prefs/JianChangPrefs.xm" <<'JC_EOF'
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
@@ -630,9 +724,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.12</string>
+	<string>1.0.13</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.12</string>
+	<string>1.0.13</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -650,9 +744,9 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。提前初始化仅在静默预热、立即档下尝试一次，不切换主窗口。接口返回不代表微信输入法已启动。关闭后只保留原预热。</string>
+			<string>修改后请注销。仅限静默预热和立即档。解锁后直接打开 Minis Pro，桌面未请求时才尝试接力。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.12 · 桌面焦点诊断</string>
+			<string>键畅 1.0.13 · Minis 接力</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -701,6 +795,18 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<string>JCInitOnce</string>
 			<key>label</key>
 			<string>提前初始化键盘（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCRelay</string>
+			<key>label</key>
+			<string>Minis Pro 接力（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

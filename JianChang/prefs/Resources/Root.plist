@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。提前初始化仅在静默预热、立即档下尝试一次，不切换主窗口。接口返回不代表微信输入法已启动。关闭后只保留原预热。</string>
+			<string>修改后请注销。仅限静默预热和立即档。解锁后直接打开 Minis Pro，桌面未请求时才尝试接力。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.12 · 桌面焦点诊断</string>
+			<string>键畅 1.0.13 · Minis 接力</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -59,6 +59,18 @@
 			<string>JCInitOnce</string>
 			<key>label</key>
 			<string>提前初始化键盘（实验）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.local.jianchang</string>
+			<key>key</key>
+			<string>JCRelay</string>
+			<key>label</key>
+			<string>Minis Pro 接力（实验）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
