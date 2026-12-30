@@ -189,24 +189,20 @@ static void rxSave(NSString *v){
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 @class JCOfferWait;
-static JCOfferWait *offerWait;
+extern JCOfferWait *offerWait;
 static BOOL notesAuthorizedPendingJC;
+static void rxStart(void);
+static void rxSend(unsigned code);
+static void rxEnd(unsigned code);
 static void startNotesOfferJC(void);
 static int notesAuthWatchJC=-1;
 static void watchNotesAuthJC(void){
  if(notesAuthWatchJC>=0)return;
  if(notify_register_dispatch(notesAuthNameJC,&notesAuthWatchJC,dispatch_get_main_queue(),^(int t){
   if(t!=notesAuthWatchJC || !notesAuthValidJC())return;
-  notesAuthorizedPendingJC=YES;
-  rxStart();rxSend(1);
+  notesAuthorizedPendingJC=YES;rxStart();rxSend(1);
   if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive)startNotesOfferJC();
  })!=NOTIFY_STATUS_OK)notesAuthWatchJC=-1;
-}
-static void startNotesOfferJC(void){
- if(receiverJC!=2 || offerWait || !notesAuthorizedPendingJC || !notesAuthValidJC())return;
- offerWait=[JCOfferWait new];
- if([offerWait activate]){[offerWait begin];notesAuthorizedPendingJC=NO;return;}
- [offerWait stop];offerWait=nil;publishNotesAuthJC(NO);publishNotesOfferJC(0);
 }
 static void rxListen(void){
  rxDesktop=relayConfigJC(YES);
@@ -964,6 +960,12 @@ static JCOfferWait *offerWait;
  }@catch(NSException *e){[self stop];rxEnd(18);}
 }
 @end
+static void startNotesOfferJC(void){
+ if(receiverJC!=2 || offerWait || !notesAuthorizedPendingJC || !notesAuthValidJC())return;
+ offerWait=[JCOfferWait new];
+ if([offerWait activate]){[offerWait begin];notesAuthorizedPendingJC=NO;return;}
+ [offerWait stop];offerWait=nil;publishNotesAuthJC(NO);publishNotesOfferJC(0);
+}
 %ctor {
  @autoreleasepool {
   receiverJC=targetJC(NSBundle.mainBundle.bundleIdentifier);
