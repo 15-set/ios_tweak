@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.25
+Version: 1.0.26
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -97,7 +97,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.25] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.26] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -121,6 +121,7 @@ static BOOL relayEnabled(void){
  return receiverJC?optJC(receiverJC):(optJC(1)||optJC(2));
 }
 static NSString *relayConfigJC(BOOL gate){
+ CFPreferencesAppSynchronize(domain);
  id raw=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  NSString *mode=raw?[NSString stringWithFormat:@"JCWait=%@ (%@)",raw,[raw class]]:@"JCWait=未读";
  BOOL en=flag(CFSTR("JCEnabled"),YES),warm=flag(CFSTR("JCWarmOnce"),NO),quiet=flag(CFSTR("JCQuiet"),NO),notes=flag(CFSTR("JCNotesRelay"),NO);
@@ -153,7 +154,7 @@ static void rxListen(void){
   uint64_t word=0;
   if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
   unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,a=(word>>24)&65535,e=(word>>12)&4095;
-  NSArray *why=@[@"等待回报",@"已加载，等待激活",@"接收端开关未开启或配置不可读",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时"];
+  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"已加载，等待激活",@"接收端配置未通过门控检查",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时"];
   NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
   if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
   rxReports++;
@@ -813,7 +814,7 @@ static JCOfferWait *offerWait;
 }
 -(void)activate{
  if(done || active)return;
- active=YES;began=nowJC();if(receiverJC==2){rxActive=began;rxSend(3);}
+ active=YES;began=nowJC();if(receiverJC==2){rxActive=began;rxActiveConfig=relayConfigJC(relayEnabled());rxSend(3);}
  @try{
   // Do not inspect windows or start timers before the first activation.
   // Install touch and window guards before consuming any offer.
@@ -833,7 +834,6 @@ static JCOfferWait *offerWait;
   for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cancelOffer:) name:name object:nil];
   probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
-  // Read once even without a delivered notice: the sender may precede registration.
   [self pickup];if(done)return;
   afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
   afterJC(0.32,^{if(!self->done){[self stop];rxEnd(4);}});
@@ -856,14 +856,17 @@ static JCOfferWait *offerWait;
     rxStart();
     CFPreferencesAppSynchronize(domain);
     BOOL activeGate=relayEnabled();
-    if(receiverJC==2)rxActiveConfig=relayConfigJC(activeGate);
     if(!activeGate){rxEnd(2);return;}
     offerWait=[JCOfferWait new];[offerWait begin];
-    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[offerWait activate];return;}
-    __block id obs=nil;
-    obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-     [NSNotificationCenter.defaultCenter removeObserver:obs];obs=nil;[offerWait activate];
+    __block id activeObs=nil;
+    activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+     if(offerWait) [offerWait activate];
     }];
+    __block id sceneObs=nil;
+    sceneObs=[NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+     if(offerWait && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) [offerWait activate];
+    }];
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[offerWait activate];return;}
    });return;
   }
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
@@ -1005,9 +1008,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.25</string>
+	<string>1.0.26</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.25</string>
+	<string>1.0.26</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1027,7 +1030,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.25 · 接力门控诊断</string>
+			<string>键畅 1.0.26 · 接力门控诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
