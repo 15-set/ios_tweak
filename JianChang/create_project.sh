@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.26
+Version: 1.0.28
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -97,7 +97,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.26] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.28] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -456,6 +456,8 @@ static NSString *jcOffset(double start,double point){
  int focusReply; double focusTime,willTime,frameTime;
  JCPhase phase; int lockToken; double firstHome,firstWindow,start,shown,changed,delay,checking;
  NSString *handoffFailure;
+ double notesRetryUntil;
+ BOOL notesOfferAttempted;
  BOOL earlyOpt,earlyTried,handoffSent; NSString *earlyReport;
  JCWindowNote *notes; NSUInteger ticket; BOOL quiet; JCQuietSurface *surface;
  NSUInteger changes; UITextField *field; __weak UIWindow *host;
@@ -473,18 +475,26 @@ static bool jcDesktopTail(bool inApp,bool yielding,bool quiet,bool requested,boo
 static JCOnce *session;
 @implementation JCOnce
 -(void)tryNotesHandoff{
- if(receiverJC || phase!=JCWaiting)return;
- int target=frontJC();
- if(target!=2)return;
+ if(receiverJC || (phase!=JCWaiting && phase!=JCDelay))return;
+ if(screenJC()!=JCBusy || frontJC()!=2)return;
  pendingApp=appJC(2);
  if(!relayEnabled() || !optJC(2)){handoffFailure=@"备忘录接力门控未通过";return;}
- if(screenJC()!=JCBusy || frontJC()!=2){handoffFailure=@"前台或解锁状态已变化";return;}
+ if(notesOfferAttempted)return;
  handoffFailure=offerJC(2);
  handoffSent=handoffFailure==nil;
+ notesOfferAttempted=handoffSent;
+}
+-(void)retryNotesHandoff{
+ if(receiverJC || (phase!=JCWaiting && phase!=JCDelay) || handoffSent)return;
+ if(screenJC()!=JCBusy || frontJC()!=2)return;
+ [self tryNotesHandoff];
+ if(handoffSent)return;
+ if(nowJC()<notesRetryUntil){[self schedule:0.10];return;}
+ [self finish:@"备忘录接力窗口结束，未确认接收端" ];
 }
 -(void)finish:(NSString *)result{
  if(phase==JCClosed)return;
- if(!receiverJC && phase==JCWaiting && !pendingApp && frontJC()==2) [self tryNotesHandoff];
+ if(!receiverJC && (phase==JCWaiting || phase==JCDelay) && !pendingApp && frontJC()==2) [self tryNotesHandoff];
  double stopTime=nowJC();
  phase=JCClosed;
  if(rxWatch>=0)afterJC(5,^{rxClose();});
@@ -674,11 +684,23 @@ static JCOnce *session;
    NSString *state=[NSString stringWithFormat:@"忙态/%@/%@",front,window];
    if(![state isEqualToString:lastWaitState]){lastWaitState=state;NSString *entry=[NSString stringWithFormat:@"%.0fms %@",(t-firstHome)*1000,state];waitTrace=waitTrace.length?[waitTrace stringByAppendingFormat:@"；%@",entry]:entry;}
   }
-  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5 && relayEnabled()){
+  if(!receiverJC && phase==JCDelay && delay==0 && quiet && !start && s==JCBusy && t-firstHome<=5){
    int target=frontJC();
+   if(target==2){
+    pendingApp=appJC(2);
+    if(!relayEnabled() || !optJC(2)){
+     handoffFailure=relayConfigJC(NO);
+     [self finish:@"检测到备忘录，但接力门控未通过"];return;
+    }
+    [self tryNotesHandoff];
+    if(handoffSent){[self finish:@"检测到备忘录，桌面未请求"];return;}
+    if(!notesRetryUntil)notesRetryUntil=nowJC()+0.80;
+    if(nowJC()<notesRetryUntil){[self schedule:0.10];return;}
+    [self finish:[NSString stringWithFormat:@"检测到备忘录，接力未发出：%@",handoffFailure?:@"未知原因"]];return;
+   }
    if(!target){[self finish:@"未识别到支持接力的前台应用"];return;}
    NSString *app=appJC(target);
-   if(!optJC(target)){[self finish:[app stringByAppendingString:@"接力开关未开启"]];return;}
+   if(!relayEnabled() || !optJC(target)){[self finish:[app stringByAppendingString:@"接力门控未通过"]];return;}
    pendingApp=app;
    NSString *reason=offerJC(target);
    handoffFailure=reason;handoffSent=reason==nil;
@@ -780,8 +802,13 @@ static void installJC(void){
  });
 }
 static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,double age){
- return !done && !busy && enabledNow && active && age>=0 && age<0.32;
+ return !done && !busy && enabledNow && active && age>=0 && age<1.00;
 }
+static bool jcNotesOfferShouldWait(bool notes,bool gate,bool sent,bool alreadyAttempted,double elapsed){
+ return notes && gate && !sent && !alreadyAttempted && elapsed>=0 && elapsed<0.80;
+}
+static double jcPickupWindow(int receiver){return receiver==2?1.00:0.32;}
+
 // Only the first activation. All callbacks are serialized on the main queue.
 @interface JCOfferWait : NSObject<UIGestureRecognizerDelegate>{
  int token; BOOL done,active; double began; UITapGestureRecognizer *probe; __weak UIWindow *window;
@@ -811,17 +838,19 @@ static JCOfferWait *offerWait;
  if(done)return;
  @try{
   BOOL busy=session!=nil,enabledNow=relayEnabled(),active=screenJC()==JCHome;
-  if(!jcPickupAllowed(done,busy,enabledNow,active,nowJC()-began)){[self stop];rxEnd(busy?22:!enabledNow?21:!active?23:4);return;}
+  double pickupAge=nowJC()-began;
+  BOOL pickupAllowed=receiverJC==2?(!done && !busy && enabledNow && active && pickupAge>=0 && pickupAge<jcPickupWindow(receiverJC)):jcPickupAllowed(done,busy,enabledNow,active,pickupAge);
+  if(!pickupAllowed){[self stop];rxEnd(busy?22:!enabledNow?21:!active?23:4);return;}
   if(probe && (!window.isKeyWindow || window.windowScene.keyWindow!=window || window.rootViewController.presentedViewController || hasEditor(window))){[self stop];rxEnd(13);return;}
   id issued=CFBridgingRelease(CFPreferencesCopyAppValue(keyJC(receiverJC),domain));
   BOOL valid=[issued isKindOfClass:NSNumber.class] && freshJC([issued doubleValue],nowJC());
   if(receiverJC==2){rxCount++;rxRead=!issued?1:![issued isKindOfClass:NSNumber.class]?2:valid?4:3;}
   if(!valid){if(rxCount==1)rxSend(token<0?19:20);return;}
-  if(done || session || nowJC()-began>=0.32){[self stop];rxEnd(session?22:24);return;}
+  if(done || session || nowJC()-began>=jcPickupWindow(receiverJC)){[self stop];rxEnd(session?22:24);return;}
   [self stop];
   if(!stampJC(receiverJC,0)){rxEnd(15);return;}
   if(!relayEnabled() || screenJC()!=JCHome || session){rxEnd(16);return;}
-  if(nowJC()-began>=0.32){rxEnd(25);return;}
+  if(nowJC()-began>=jcPickupWindow(receiverJC)){rxEnd(25);return;}
   jcPickupMS=(nowJC()-began)*1000.0;
   session=[JCOnce new];[session relay];rxEnd(17);
  }@catch(NSException *e){[self stop];rxEnd(18);[session finish:@"接力条件不可用"];}
@@ -855,7 +884,7 @@ static JCOfferWait *offerWait;
   probe=[UITapGestureRecognizer new];probe.cancelsTouchesInView=NO;probe.delaysTouchesBegan=NO;probe.delaysTouchesEnded=NO;probe.delegate=self;[w addGestureRecognizer:probe];
   [self pickup];if(done)return;
   afterJC(0.18,^{[self pickup];}); // one fallback, no repeating timer
-  afterJC(0.32,^{if(!self->done){[self stop];rxEnd(4);}});
+  afterJC(jcPickupWindow(receiverJC),^{if(!self->done){[self stop];rxEnd(4);}});
  }@catch(NSException *e){[self stop];rxEnd(18);}
 }
 -(void)begin{
@@ -879,13 +908,10 @@ static JCOfferWait *offerWait;
     offerWait=[JCOfferWait new];[offerWait begin];
     __block id activeObs=nil;
     activeObs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+     [NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;
      if(offerWait) [offerWait activate];
     }];
-    __block id sceneObs=nil;
-    sceneObs=[NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-     if(offerWait && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) [offerWait activate];
-    }];
-    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[offerWait activate];return;}
+    if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){[NSNotificationCenter.defaultCenter removeObserver:activeObs];activeObs=nil;[offerWait activate];return;}
    });return;
   }
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
@@ -1027,9 +1053,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.26</string>
+	<string>1.0.28</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.26</string>
+	<string>1.0.28</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1049,7 +1075,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.26 · 接力门控诊断</string>
+			<string>键畅 1.0.28 · 备忘录接力诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>

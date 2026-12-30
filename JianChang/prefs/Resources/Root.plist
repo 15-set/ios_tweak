@@ -10,7 +10,7 @@
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.26 · 接力门控诊断</string>
+			<string>键畅 1.0.28 · 备忘录接力诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
