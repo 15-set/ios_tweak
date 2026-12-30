@@ -36,7 +36,7 @@ JC_EOF
 cat > "$DEST/control" <<'JC_EOF'
 Package: com.local.jianchang
 Name: JianChang
-Version: 1.0.37
+Version: 1.0.38
 Architecture: iphoneos-arm64e
 Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
 Maintainer: King
@@ -93,7 +93,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.37] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.38] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -345,6 +345,14 @@ static NSString *read135(void){
  unsigned elapsed137=(unsigned)((v[0]>>24)&255);
  unsigned span136=(unsigned)((v[0]>>12)&4095);
  NSString *coverText136=span136?[NSString stringWithFormat:@" · 遮挡 %@",ms133(span136)]:@"";
+ unsigned gate=(unsigned)((v[0]>>32)&255),reason=gate&31,kind=gate>>5;
+ if(reason){
+  NSArray *reasons=@[@"未触发",@"非备忘录",@"尚未请求",@"非静默",@"聚焦未获接受",@"已收显示通知",@"预热框无焦点",@"已在交接",@"主窗口失焦",@"触摸跨窗口",@"预热框窗口变化",@"无触摸视图",@"遮挡已失效",@"应用未激活",@"数据不可用",@"旁白开启",@"弹窗在前",@"场景未激活",@"文本区不可编辑",@"命中普通控件",@"命中导航栏",@"命中工具栏",@"命中标签栏",@"任务已切换",@"请求阶段已变",@"复查已失焦",@"复查已显示",@"判断异常",@"已进入交接"];
+  NSArray *hits=@[@"未检查",@"可编辑文本区",@"不可编辑文本区",@"输入框",@"普通控件",@"导航栏",@"工具或标签栏",@"其他视图"];
+  NSString *detail=reason<reasons.count?reasons[reason]:@"未知条件";
+  coverText136=[coverText136 stringByAppendingFormat:@"\n早触判断：%@",detail];
+  if(kind && (reason<18 || reason>22))coverText136=[coverText136 stringByAppendingFormat:@" · %@",hits[kind]];
+ }
  if(elapsed137){
   NSString *mode=(v[0]&7)==2 && !(v[0]&8)?@"编辑接管":(v[0]&7)==1?@"回退清理":@"其他退出";
   coverText136=[coverText136 stringByAppendingFormat:@"\n早触 %@ · %u%@ ms",mode,elapsed137-1,elapsed137==255?@"+":@""];
@@ -352,7 +360,7 @@ static NSString *read135(void){
  return [NSString stringWithFormat:@"退出：%@ · %@焦点%@\n退出后事件（ms）%@%@\n%@%@",why[v[0]&7],(v[0]&8)?@"仍有":@"无",coverText136,(v[0]&256)?@" · 提前截止":@"",(v[0]&512)?@" · 截断":@"",count?[lines componentsJoinedByString:@" → "]:@"未观察到事件",(v[0]&1024)?@"（让焦返回否）":@""];
 }
 @interface JCTrace135 : NSObject {
- @public unsigned meta; double origin;
+ @public uint64_t meta; double origin;
  @private __weak UITextField *warm; unsigned used; uint64_t data[3]; BOOL done;
 }
 -(void)begin:(UITextField *)f;
@@ -391,12 +399,12 @@ static NSString *read135(void){
  afterJC(0.9,^{[self end:NO];});
 }
 @end
-static JCTrace135 *observe135(NSString *why,UITextField *f,BOOL focused,double start){
+static JCTrace135 *observe135(NSString *why,UITextField *f,BOOL focused,double start,unsigned gate){
  if(receiverJC!=2 || rxClient<0 || !rxActive || ![NSThread isMainThread])return nil;
  @try{
   JCTrace135 *a=[JCTrace135 new];
   a->origin=start;
-  a->meta=([why isEqual:@"触摸优先"]?1:[why isEqual:@"用户输入优先"]?2:[why isEqual:@"焦点已改变"]?3:[why isEqual:@"已中止：桌面或焦点改变"]?4:[why isEqual:@"键盘提前收起"]?5:[why isEqual:@"接力到达时限"]?6:[why hasPrefix:@"收到键盘显示通知"]?7:0)|(focused?8:0);
+  a->meta=((uint64_t)(gate&255)<<32)|([why isEqual:@"触摸优先"]?1:[why isEqual:@"用户输入优先"]?2:[why isEqual:@"焦点已改变"]?3:[why isEqual:@"已中止：桌面或焦点改变"]?4:[why isEqual:@"键盘提前收起"]?5:[why isEqual:@"接力到达时限"]?6:[why hasPrefix:@"收到键盘显示通知"]?7:0)|(focused?8:0);
   UIApplication *app=UIApplication.sharedApplication;
   if(!app.protectedDataAvailable || app.applicationState!=UIApplicationStateActive || (a->meta&7)==4){[a end:YES];return nil;}
   [a begin:f];return a;
@@ -780,7 +788,7 @@ static bool jcEarly137(int target,bool requested,bool silent,bool accepted,bool 
  return target==2 && requested && silent && accepted && !shown && focused && !pending;
 }
 @interface JCOnce : NSObject<UITextFieldDelegate,UIGestureRecognizerDelegate>{
- double touch137;
+ double touch137; unsigned gate138;
  UITapGestureRecognizer *yieldTap; BOOL yieldNow;
  NSString *handoffDetail; NSString *pendingApp;
  NSString *waitTrace,*lastWaitState;
@@ -836,7 +844,7 @@ static JCOnce *session;
  UITextField *owned=field;field=nil;
  JCQuietSurface *guard=surface;surface=nil;
  BOOL focused=owned.isFirstResponder;
- JCTrace135 *diag135=receiverJC==2?observe135(result,owned,focused,stopTime):nil;
+ JCTrace135 *diag135=receiverJC==2?observe135(result,owned,focused,stopTime,gate138):nil;
  if(touch137 && diag135){
   unsigned elapsed137=(unsigned)MIN(255ULL,tick133(touch137,stopTime));
   diag135->meta|=elapsed137<<24;
@@ -939,25 +947,47 @@ static JCOnce *session;
  return NO;
 }
 // Allow UIKit to transfer focus normally. Never ask the editor to become first responder.
+-(BOOL)reject138:(unsigned)reason hit:(unsigned)kind{
+ if(!gate138)gate138=(kind<<5)|reason;
+ return NO;
+}
 -(BOOL)tryEarly137:(UITouch *)touch{
+ unsigned kind=0;
  @try{
-  if(!jcEarly137(receiverJC,phase==JCRequested && start>0,quiet,focusReply>0,shown>0,field.isFirstResponder,touch137>0))return NO;
+  BOOL requested=phase==JCRequested && start>0,focused=field.isFirstResponder;
+  if(!jcEarly137(receiverJC,requested,quiet,focusReply>0,shown>0,focused,touch137>0))return [self reject138:(receiverJC!=2?1:!requested?2:!quiet?3:focusReply<=0?4:shown>0?5:!focused?6:7) hit:0];
   UIApplication *app=UIApplication.sharedApplication;
-  if(!host.isKeyWindow || touch.window!=host || field.window!=host || !touch.view || ![surface intact] || app.applicationState!=UIApplicationStateActive || !app.protectedDataAvailable || UIAccessibilityIsVoiceOverRunning())return NO;
-  if(host.rootViewController.presentedViewController || host.windowScene.activationState!=UISceneActivationStateForegroundActive)return NO;
+  if(!host.isKeyWindow)return [self reject138:8 hit:0];
+  if(touch.window!=host)return [self reject138:9 hit:0];
+  if(field.window!=host)return [self reject138:10 hit:0];
+  if(!touch.view)return [self reject138:11 hit:0];
+  if(![surface intact])return [self reject138:12 hit:0];
+  if(app.applicationState!=UIApplicationStateActive)return [self reject138:13 hit:0];
+  if(!app.protectedDataAvailable)return [self reject138:14 hit:0];
+  if(UIAccessibilityIsVoiceOverRunning())return [self reject138:15 hit:0];
+  if(host.rootViewController.presentedViewController)return [self reject138:16 hit:0];
+  if(host.windowScene.activationState!=UISceneActivationStateForegroundActive)return [self reject138:17 hit:0];
+  kind=7;
   for(UIView *v=touch.view;v && v!=host;v=v.superview){
-   if([v isKindOfClass:UITextView.class]){if(![(UITextView *)v isEditable])return NO;break;}
-   if([v isKindOfClass:UITextField.class])break;
-   if([v isKindOfClass:UIControl.class] || [v isKindOfClass:UINavigationBar.class] || [v isKindOfClass:UIToolbar.class] || [v isKindOfClass:UITabBar.class])return NO;
+   if([v isKindOfClass:UITextView.class]){if(![(UITextView *)v isEditable])return [self reject138:18 hit:2];kind=1;break;}
+   if([v isKindOfClass:UITextField.class]){kind=3;break;}
+   if([v isKindOfClass:UIControl.class])return [self reject138:19 hit:4];
+   if([v isKindOfClass:UINavigationBar.class])return [self reject138:20 hit:5];
+   if([v isKindOfClass:UIToolbar.class])return [self reject138:21 hit:6];
+   if([v isKindOfClass:UITabBar.class])return [self reject138:22 hit:6];
   }
-  if(session!=self || phase!=JCRequested || !field.isFirstResponder || shown>0)return NO;
+  if(session!=self)return [self reject138:23 hit:kind];
+  if(phase!=JCRequested)return [self reject138:24 hit:kind];
+  if(!field.isFirstResponder)return [self reject138:25 hit:kind];
+  if(shown>0)return [self reject138:26 hit:kind];
   touch137=nowJC();
   afterJC(0.18,^{
    if(session!=self || self->phase!=JCRequested || !self->touch137)return;
    [self finish:self->field.isFirstResponder?@"触摸优先":@"焦点已改变"];
   });
+  if(!gate138)gate138=(kind<<5)|28;
   return YES;
- }@catch(NSException *e){return NO;}
+ }@catch(NSException *e){return [self reject138:27 hit:kind];}
 }
 -(void)textFieldDidEndEditing:(UITextField *)tf{
  if(receiverJC!=2 || !touch137 || phase!=JCRequested || tf!=field)return;
@@ -1469,9 +1499,9 @@ cat > "$DEST/prefs/Resources/Info.plist" <<'JC_EOF'
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.37</string>
+	<string>1.0.38</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.37</string>
+	<string>1.0.38</string>
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
 </dict>
@@ -1491,7 +1521,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>footerText</key>
 			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
 			<key>label</key>
-			<string>键畅 1.0.37 · 备忘录早触交接</string>
+			<string>键畅 1.0.38 · 备忘录早触诊断</string>
 		</dict>
 		<dict>
 			<key>cell</key>
