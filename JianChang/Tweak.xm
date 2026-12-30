@@ -31,7 +31,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.22] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.23] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -54,10 +54,11 @@ static BOOL relayEnabled(void){
  if(mode && ![[mode description] isEqualToString:@"0"])return NO;
  return receiverJC?optJC(receiverJC):(optJC(1)||optJC(2));
 }
-static NSString *relayConfigJC(void){
+static NSString *relayConfigJC(BOOL gate){
  id raw=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWait"),domain));
  NSString *mode=raw?[NSString stringWithFormat:@"JCWait=%@ (%@)",raw,[raw class]]:@"JCWait=未读";
- return [NSString stringWithFormat:@"%@；%@；%@；%@；%@；enabled()=%@；relayEnabled()=%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),mode,enabled()?@"YES":@"NO",relayEnabled()?@"YES":@"NO"];
+ BOOL en=flag(CFSTR("JCEnabled"),YES),warm=flag(CFSTR("JCWarmOnce"),NO),quiet=flag(CFSTR("JCQuiet"),NO),notes=flag(CFSTR("JCNotesRelay"),NO);
+ return [NSString stringWithFormat:@"%@；%@；%@；%@；%@；enabled()=%@；relayEnabled()=%@",configJC(CFSTR("JCEnabled"),YES),configJC(CFSTR("JCWarmOnce"),NO),configJC(CFSTR("JCQuiet"),NO),configJC(CFSTR("JCNotesRelay"),NO),mode,(en&&warm)?@"YES":@"NO",gate?@"YES":@"NO"];
 }
 // Diagnostic only. A cumulative status tolerates coalesced Darwin notifications.
 // The word is never used for authorization, input or relay decisions.
@@ -76,8 +77,10 @@ static void rxSave(NSString *v){
 }
 static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static void rxListen(void){
- if(!flag(CFSTR("JCNotesRelay"),NO) || !relayEnabled()){rxSave([NSString stringWithFormat:@"备忘录未监听\n加载时：%@",relayConfigJC()]);return;}
- rxLoadConfig=relayConfigJC();
+ CFPreferencesAppSynchronize(domain);
+ BOOL loadGate=flag(CFSTR("JCNotesRelay"),NO) && relayEnabled();
+ if(!loadGate){rxSave([NSString stringWithFormat:@"备忘录未监听\n加载时：%@",relayConfigJC(loadGate)]);return;}
+ rxLoadConfig=relayConfigJC(loadGate);
  rxEpoch=1+(unsigned)(((uint64_t)(nowJC()*1000))%0xfffffe);
  int t=-1;
  if(notify_register_dispatch(rxName,&t,dispatch_get_main_queue(),^(int token){
@@ -745,7 +748,7 @@ static bool jcPickupAllowed(bool done,bool busy,bool enabledNow,bool active,doub
 }
 @end
 static void activateRelay(void){
- if(receiverJC==2)rxActiveConfig=relayConfigJC();
+ if(receiverJC==2){BOOL activeGate=relayEnabled();rxActiveConfig=relayConfigJC(activeGate);}
  static dispatch_once_t first;
  dispatch_once(&first,^{[[JCOfferWait new] begin];});
 }
@@ -756,8 +759,10 @@ static void activateRelay(void){
    if(receiverJC==2)rxBorn=nowJC();
    dispatch_async(dispatch_get_main_queue(),^{
     rxStart();
-    if(receiverJC==2)rxActiveConfig=relayConfigJC();
-    if(!relayEnabled()){rxEnd(2);return;}
+    CFPreferencesAppSynchronize(domain);
+    BOOL activeGate=relayEnabled();
+    if(receiverJC==2)rxActiveConfig=relayConfigJC(activeGate);
+    if(!activeGate){rxEnd(2);return;}
     if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){activateRelay();return;}
     __block id obs=nil;
     obs=[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){

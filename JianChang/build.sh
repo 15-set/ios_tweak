@@ -8,7 +8,7 @@ if [ ! -f "$THEOS/makefiles/common.mk" ]; then
     exit 1
 fi
 make clean package
-DEB="$(ls -t packages/com.local.jianchang_1.0.22_iphoneos-arm64e.deb 2>/dev/null | head -1)"
+DEB="$(ls -t packages/com.local.jianchang_1.0.23_iphoneos-arm64e.deb 2>/dev/null | head -1)"
 if [ -f "$DEB" ]; then
     echo "DEB: $(pwd)/$DEB"
     shasum -a 256 "$DEB" || true
