@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <notify.h>
+#include <string.h>
 #import <QuartzCore/QuartzCore.h>
 
 // No keyboard process injection, input-mode override or hidden key window.
@@ -26,7 +27,7 @@ static void statusLine(NSString *line){
  NSString *msg=[NSString stringWithFormat:@"%@  %@",[fmt stringFromDate:[NSDate date]],line];
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)msg,domain);
  CFPreferencesAppSynchronize(domain);
- if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.31] %@",msg);
+ if(flag(CFSTR("JCLog"),NO))NSLog(@"[JianChang 1.0.32] %@",msg);
 }
 static double nowJC(void){return NSProcessInfo.processInfo.systemUptime;}
 static void afterJC(double t,dispatch_block_t work){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(t*NSEC_PER_SEC)),dispatch_get_main_queue(),work);}
@@ -143,7 +144,45 @@ static void rxSave(NSString *v){
  CFPreferencesSetAppValue(CFSTR("JCNotesTrace120"),(__bridge CFStringRef)v,domain);
  CFPreferencesAppSynchronize(domain);
 }
-static void rxClose(void){if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
+// Diagnostic only. Scope slots to this desktop report; no keyboard data.
+static int classSlots132[8],classCount132;
+static NSString *slotName132(unsigned index){
+ return [NSString stringWithFormat:@"com.local.jianchang.window132.%u.%u",rxEpoch,index];
+}
+static void openClass132(void){
+ for(unsigned i=0;i<8;i++){
+  int t=-1;
+  if(notify_register_check(slotName132(i).UTF8String,&t)!=NOTIFY_STATUS_OK)break;
+  classSlots132[classCount132++]=t;notify_set_state(t,0);
+ }
+}
+static void sendClass132(NSString *name){
+ if(receiverJC!=2 || rxClient<0 || !name.length)return;
+ NSData *data=[name dataUsingEncoding:NSUTF8StringEncoding];
+ NSUInteger n=MIN((NSUInteger)63,data.length);
+ uint8_t bytes[64]={0};bytes[0]=(uint8_t)n;
+ [data getBytes:bytes length:n];
+ if(data.length>63){bytes[61]='.';bytes[62]='.';bytes[63]='.';}
+ for(int i=(int)n/8;i>=0;i--){
+  int t=-1;uint64_t word=0;memcpy(&word,bytes+i*8,8);
+  if(notify_register_check(slotName132((unsigned)i).UTF8String,&t)!=NOTIFY_STATUS_OK)return;
+  BOOL ok=notify_set_state(t,word)==NOTIFY_STATUS_OK;notify_cancel(t);if(!ok)return;
+ }
+}
+static NSString *readClass132(void){
+ uint8_t bytes[64]={0};
+ for(int i=0;i<classCount132;i++){
+  uint64_t word=0;if(notify_get_state(classSlots132[i],&word)!=NOTIFY_STATUS_OK)return nil;
+  memcpy(bytes+i*8,&word,8);
+  if(!bytes[0] || bytes[0]>63)return nil;
+  if(i==bytes[0]/8){
+   for(unsigned j=1;j<=bytes[0];j++)if(bytes[j]<32 || bytes[j]==127)return nil;
+   return [[NSString alloc] initWithBytes:bytes+1 length:bytes[0] encoding:NSUTF8StringEncoding];
+  }
+ }
+ return nil;
+}
+static void rxClose(void){while(classCount132>0)notify_cancel(classSlots132[--classCount132]);if(rxWatch>=0){notify_cancel(rxWatch);rxWatch=-1;}}
 static BOOL notesAuthorizedPendingJC;
 static void rxStart(void);
 static void rxSend(unsigned code);
@@ -166,15 +205,15 @@ static void rxListen(void){
   uint64_t word=0;
   if(token!=rxWatch || notify_get_state(token,&word)!=NOTIFY_STATUS_OK || (word>>40)!=rxEpoch)return;
   unsigned code=word&63,mark=(word>>6)&7,count=(word>>9)&7,load=(word>>32)&255,act=(word>>24)&255,did=(word>>23)&1,e=(word>>12)&2047;
-  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"等待桌面授权",@"桌面未授权",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"窗口不是标准 UIWindow",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常",@"已接手，未发起聚焦",@"已请求，未收到显示完成通知",@"已请求，收到显示完成通知",@"接手后用户操作或焦点变化，已让出",@"系统拒绝聚焦"];
+  NSArray *why=@[@"接收端尚未回报（不代表设置关闭）",@"等待桌面授权",@"桌面未授权",@"已激活，检查标记",@"超时：未能接手",@"用户触摸，已让出",@"开始编辑或键盘活动",@"窗口失焦或离开前台",@"多个场景或无主窗口",@"未取得活动主窗口",@"主窗口类型或显示条件不合适",@"窗口层级或控制器不合适",@"已有编辑框聚焦",@"等待期间窗口或输入状态变化",@"接力条件不满足",@"标记清除失败",@"清除后设置或前台变化",@"已接手，详见预热结果",@"接收时异常",@"监听注册失败，仍尝试补查",@"等待标记",@"接力开关未读到或关闭",@"已有接力任务",@"前台或解锁条件不符",@"读取后已超时",@"消费标记后超时",@"缺必要开关，等待激活复查",@"激活复查仍缺必要开关，未请求",@"激活时关闭、非立即或值异常",@"已接手，未发起聚焦",@"已请求，未收到显示完成通知",@"已请求，收到显示完成通知",@"接手后用户操作或焦点变化，已让出",@"系统拒绝聚焦"];
   NSArray *reads=@[@"尚未读取",@"未读到",@"类型不符",@"过期或时间无效",@"有效"];
   if(!code || code>=why.count || mark>=reads.count || rxReports>=10)return;
   rxReports++;
   NSString *tm=did?[NSString stringWithFormat:@"激活后 %u%@ ms 回报",e,e==2047?@"+":@""]:@"未记录激活";
   NSString *line=[NSString stringWithFormat:@"备忘录：%@\n%@\n加载：%@\n激活：%@\n%@\n标记：%@（读取 %u 次%@）",why[code],rxDesktop,jcDescribe(load),did?jcDescribe(act):@"未采样",tm,reads[mark],count,count==7?@"或更多":@""];
-  unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){rxSave(line);}});
+  unsigned revision=rxReports;afterJC(0.42,^{if(rxWatch==token && revision==rxReports){NSString *cls=readClass132();rxSave(cls?[line stringByAppendingFormat:@"\n激活窗口：%@",cls]:line);}});
  })!=NOTIFY_STATUS_OK){rxSave(@"备忘录：诊断监听注册失败");return;}
- rxWatch=t;
+ rxWatch=t;openClass132();
  if(notify_set_state(t,(uint64_t)rxEpoch<<40)!=NOTIFY_STATUS_OK){rxClose();rxSave(@"备忘录：诊断通道初始化失败");return;}
  rxSave(@"备忘录：未收到加载回报（无法判断是否加载）");
  afterJC(305,^{rxClose();});
@@ -240,6 +279,34 @@ static JCScreen screenJC(void){
  }@catch(NSException *ex){return JCUnknown;}
 }
 #import <objc/runtime.h>
+// Notes only: never select a different window to work around a failed guard.
+static bool jcClassPolicy132(int target,bool exact,bool kind,bool content,bool auxiliary){
+ if(target!=2)return exact;
+ return kind && content && !auxiliary;
+}
+static BOOL jcRelayWindow132(UIWindow *w){
+ BOOL exact=[w isMemberOfClass:UIWindow.class];
+ if(receiverJC!=2)return exact;
+ if(![w isKindOfClass:UIWindow.class])return NO;
+ UIWindowScene *scene=w.windowScene;
+ if(!scene || scene.activationState!=UISceneActivationStateForegroundActive || scene.screen!=UIScreen.mainScreen || scene.keyWindow!=w || !w.isKeyWindow)return NO;
+ if(w.hidden || w.alpha<0.9 || !w.userInteractionEnabled || w.windowLevel!=UIWindowLevelNormal)return NO;
+ UIViewController *root=w.rootViewController;
+ if(!root || root.presentedViewController || root.viewIfLoaded.window!=w)return NO;
+ CGRect area=[w convertRect:w.bounds toCoordinateSpace:scene.coordinateSpace];
+ CGRect bounds=scene.coordinateSpace.bounds;
+ BOOL content=!CGRectIsEmpty(bounds) && CGRectContainsRect(CGRectInset(area,-1,-1),bounds);
+ BOOL aux=NO;
+ for(Class c=object_getClass(w);c && c!=UIWindow.class;c=class_getSuperclass(c)){
+  NSString *name=NSStringFromClass(c).lowercaseString;
+  if([name containsString:@"panel"] || [name containsString:@"overlay"] || [name containsString:@"keyboard"] || [name containsString:@"texteffects"] || [name containsString:@"alert"] || [name containsString:@"floating"] || [name containsString:@"remote"]){aux=YES;break;}
+  const char *file=class_getImageName(c);
+  NSString *path=file?[NSString stringWithUTF8String:file]:nil;
+  NSString *appDir=[NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
+  if(![path hasPrefix:appDir] && ![path hasPrefix:@"/System/Library/"]){aux=YES;break;}
+ }
+ return jcClassPolicy132(receiverJC,exact,YES,content,aux);
+}
 // iOS 15 UIKeyboard. Never ask an inactive window to take focus.
 @interface NSObject (JCSystemKeyboard)
 + (void)initImplementationNow __attribute__((objc_method_family(none)));
@@ -613,7 +680,7 @@ static JCOnce *session;
    for(UIWindow *v in ws.windows)if(!v.hidden && hasEditor(v)){[self finish:@"已有输入"];return;}
   }
   Class k=NSClassFromString(@"UIKeyboard");
-  if(!w.isKeyWindow || w.hidden || w.alpha<0.9 || !w.userInteractionEnabled || w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController || ![w isMemberOfClass:UIWindow.class] || !k || !jcMatches(k,@selector(hasInputOrAssistantViewsOnScreen),'B') || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"主窗口不合适或键盘已在使用"];return;}
+  if(!w.isKeyWindow || w.hidden || w.alpha<0.9 || !w.userInteractionEnabled || w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController || !jcRelayWindow132(w) || !k || !jcMatches(k,@selector(hasInputOrAssistantViewsOnScreen),'B') || [k hasInputOrAssistantViewsOnScreen]){[self finish:@"主窗口不合适或键盘已在使用"];return;}
   host=w;
   NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
   for(NSString *n in @[UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification])[nc addObserver:self selector:@selector(editorStarted:) name:n object:nil];
@@ -658,7 +725,7 @@ static JCOnce *session;
  if(phase!=JCRequested)return;
  if(!w.isKeyWindow || screenJC()!=JCHome || (receiverJC && (hasEditor(w) || w.rootViewController.presentedViewController))){[self finish:@"请求前窗口已切换"];return;}
  if(phase!=JCRequested || !field)return;
- if(receiverJC==2 && !relayEnabled()){[self finish:@"请求前接力已失效"];return;}
+ if(receiverJC==2 && (!relayEnabled() || !jcRelayWindow132(w))){[self finish:@"请求前接力或窗口已失效"];return;}
  start=nowJC();
  BOOL accepted=[field becomeFirstResponder];
  focusTime=nowJC();focusReply=accepted?1:-1;
@@ -894,8 +961,9 @@ static JCOfferWait *offerWait;
    window=ws.keyWindow;
   }
   UIWindow *w=window;
+  if(receiverJC==2 && w)sendClass132(NSStringFromClass(object_getClass(w)));
   if(!w.isKeyWindow){[self stop];rxEnd(9);return NO;}
-  if(![w isMemberOfClass:UIWindow.class]){[self stop];rxEnd(10);return NO;}
+  if(!jcRelayWindow132(w)){[self stop];rxEnd(10);return NO;}
   if(w.windowLevel!=UIWindowLevelNormal || !w.rootViewController || w.rootViewController.presentedViewController){[self stop];rxEnd(11);return NO;}
   if(hasEditor(w)){[self stop];rxEnd(12);return NO;}
   for(NSString *name in @[UIApplicationWillResignActiveNotification,UIApplicationProtectedDataWillBecomeUnavailable,UISceneWillDeactivateNotification,UIWindowDidResignKeyNotification,UITextFieldTextDidBeginEditingNotification,UITextViewTextDidBeginEditingNotification,UIKeyboardWillShowNotification,UIKeyboardWillChangeFrameNotification])
