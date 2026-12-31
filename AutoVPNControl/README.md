@@ -2,6 +2,12 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.27-manualvpn changes
+
+- Removes automatic matching of the most recently connected VPN and its settings row.
+- Restores the configured VPN picker; selecting a row persists `selectedVPN` and marks it with a checkmark.
+- App rules, manual connect/disconnect, and respring recovery use the manually selected VPN; active VPN status scans no longer change the target.
+
 ## What 0.4.26-respringlock changes
 
 - Keeps automatic matching of the most recently connected VPN during normal use.

@@ -12,22 +12,34 @@ static id AVReadPrefObject(NSString *key) {
     return result;
 }
 
-#pragma mark - VPN observation list (read-only)
+static void AVWritePrefObject(NSString *key, id value) {
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kAVPrefDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
+}
+
+static NSString *AVManualSelectedVPN(void) {
+    id value = AVReadPrefObject(@"selectedVPN");
+    return [value isKindOfClass:[NSString class]] && [value length] ? value : @"LightXtreme VPN";
+}
+
+#pragma mark - VPN picker
 
 @interface AVVPNListController : UITableViewController
 @property (nonatomic, strong) NSArray *names;
+@property (nonatomic, copy) NSString *selected;
 @end
 
 @implementation AVVPNListController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"本机已配置 VPN";
+    self.title = @"选择要使用的 VPN";
     self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                                                                              target:self
                                                                              action:@selector(refreshList)];
     self.navigationItem.rightBarButtonItem = refresh;
+    self.selected = AVManualSelectedVPN();
     [self loadNames];
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                          CFSTR("com.15set.autovpncontrol.refreshvpns"), NULL, NULL, true);
@@ -76,7 +88,7 @@ static id AVReadPrefObject(NSString *key) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (!self.names.count)
         return @"未读取到 VPN 配置。请确认系统“设置 → VPN”中已有配置，然后返回桌面等待几秒，再回来点右上角刷新。";
-    return @"仅用于查看本机已配置的 VPN，点击不会选择或连接。自动匹配跟随最近在系统中连接过的 VPN。";
+    return @"选择后，自动规则和手动测试按钮都会使用这个 VPN；不会再根据最近连接记录自动切换。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -88,13 +100,21 @@ static id AVReadPrefObject(NSString *key) {
     }
     NSString *name = indexPath.row < (NSInteger)self.names.count ? self.names[indexPath.row] : @"";
     cell.textLabel.text = name;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.accessoryType = [name isEqualToString:self.selected] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:NO];
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.row >= (NSInteger)self.names.count) return;
+    NSString *name = self.names[indexPath.row];
+    self.selected = name;
+    AVWritePrefObject(@"selectedVPN", name);
+    [self.tableView reloadData];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.navigationController popViewControllerAnimated:YES];
+    });
 }
 
 @end

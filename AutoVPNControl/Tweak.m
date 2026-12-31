@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.26-respringlock";
+static NSString * const kAVBuild = @"0.4.27-manualvpn";
 
 /* NEVPNStatus */
 enum {
@@ -125,33 +125,10 @@ static BOOL AVEnabled(void) {
     return AVFlag(@"enabled");
 }
 
-static NSString *AVRecentConnectedVPN(void) {
-    id value = AVPref(@"lastConnectedVPN", @"");
-    if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) return value;
-    return nil;
-}
-
-
 static NSString *AVSelectedVPN(void) {
     if (sRespringRecoveryLock && sRespringTargetVPN.length) return sRespringTargetVPN;
-    NSString *recent = AVRecentConnectedVPN();
-    return recent.length ? recent : kAVDefaultVPN;
-}
-
-/* 只记录成功配置；通常由真实系统连接事件更新 lastConnectedVPN。 */
-static void AVWriteRecentVPN(NSString *name, NSString *reason) {
-    if (![name isKindOfClass:[NSString class]] || !name.length) return;
-    if (sRespringRecoveryLock && sRespringTargetVPN.length &&
-        ![name isEqualToString:sRespringTargetVPN]) {
-        AVLog([NSString stringWithFormat:@"auto-match ignored during respring recovery name=%@ locked=%@",
-               name, sRespringTargetVPN]);
-        return;
-    }
-    NSString *recent = AVRecentConnectedVPN();
-    if ([name isEqualToString:recent ?: @""]) return;
-    AVWritePref(@"lastConnectedVPN", name);
-    AVLog([NSString stringWithFormat:@"auto-match recent-vpn=%@ (%@, previous=%@)",
-           name, reason, recent ?: @"(none)"]);
+    id value = AVPref(@"selectedVPN", kAVDefaultVPN);
+    return [value isKindOfClass:[NSString class]] && [(NSString *)value length] ? value : kAVDefaultVPN;
 }
 
 
@@ -404,9 +381,8 @@ static void AVHandleStatusChange(long status) {
 
 static void AVScanActiveVPNManagers(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    /* 0.4.21: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
-       只在状态边沿（用户刚在系统/VPN App 里连上或断开）时改写真相源，静态旧连接绝不反复
-       覆盖最近的操作；设置页已无手动选择，只有观察用途。 */
+    /* Periodic VPN status scan: observe state edges for diagnostics and respring recovery only.
+       It never changes the user-selected VPN target. */
     /* 0.4.22: 锁屏或总开关关闭时放慢全量 status 扫描；连接边沿仍由 NEVPNStatusDidChangeNotification 即时捕获。 */
     NSTimeInterval minScanGap = (sLastEnabled && !sLocked) ? 2.5 : 6.0;
     if ((now - sLastManagerScanAt) < minScanGap) return;
@@ -445,8 +421,8 @@ static void AVScanActiveVPNManagers(void) {
     }
     if ((now - sLastManagerScanLogAt) > 60.0 || edgeName.length) {
         sLastManagerScanLogAt = now;
-        AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu selected=%@ recent=%@ detail=%@",
-               (unsigned long)sVPNNames.count, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)",
+        AVLog([NSString stringWithFormat:@"vpn scan configs=%lu selected=%@ detail=%@",
+               (unsigned long)sVPNNames.count, AVSelectedVPN(),
                [details componentsJoinedByString:@", "]]);
     }
     if (edgeName.length) {
@@ -455,7 +431,7 @@ static void AVScanActiveVPNManagers(void) {
         if ([edgeName isEqualToString:AVSelectedVPN()] && AVStatusActive(edgeTo)) {
             sWasConnectedBeforeRespring = NO;
             if (sRespringRecoveryLock) {
-                AVLog([NSString stringWithFormat:@"respring-restore connected target=%@; unlocking automatic match", sRespringTargetVPN]);
+                AVLog([NSString stringWithFormat:@"respring-restore connected target=%@; recovery unlocked", sRespringTargetVPN]);
                 sRespringRecoveryLock = NO;
                 sRespringTargetVPN = nil;
             }
@@ -561,7 +537,6 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
     if (ok) {
-        AVWriteRecentVPN(name, @"connect success");
         AVWritePref(@"lastSuccessfulVPN", name);
         /* manager2: 仅诊断，3 秒后仍未进入连接态时打一行状态；不重置加载、不重建、不循环重试。 */
         NSString *stallName = [name copy];
@@ -1081,7 +1056,7 @@ static void AVTick(void) {
     AVObserveStatus();
     AVApplyTickSchedule();
 
-    /* 0.4.21: 已移除设置页手动选择分支；真相源只有系统连接/断开边沿写入的 lastConnectedVPN。 */
+    /* Manual VPN selection is the only normal target; respring recovery may temporarily lock that same target. */
     AVScanActiveVPNManagers();
 
     BOOL enabled = AVEnabled();
@@ -1164,7 +1139,7 @@ static BOOL AVSystemVPNActive(void) {
 
 static void AVSystemVPNChanged(void) {
     BOOL active = AVSystemVPNActive();
-    AVLog([NSString stringWithFormat:@"system-vpn changed active=%d selected=%@ recent=%@", active ? 1 : 0, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)"]);
+    AVLog([NSString stringWithFormat:@"system-vpn changed active=%d selected=%@", active ? 1 : 0, AVSelectedVPN()]);
     if (active) AVUpdateStatusPref();
 }
 
@@ -1264,9 +1239,6 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
                     sRespringTargetVPN = nil;
                     sWasConnectedBeforeRespring = NO;
                     sStartupStateDecided = YES;
-                    AVLog(@"respring-restore connected target; automatic matching unlocked");
-                } else {
-                    AVWriteRecentVPN(changedName, @"status notification");
                 }
             }
             AVObserveStatus();

@@ -48,7 +48,7 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
 
 - (void)avRefreshVisibleRows {
     if (!self.isViewLoaded || !self.view.window) return;
-    for (NSString *identifier in @[@"statusRow", @"ssidRow", @"autoMatchRow"]) {
+    for (NSString *identifier in @[@"statusRow", @"ssidRow"]) {
         PSSpecifier *spec = [self specifierForID:identifier];
         if (spec) [self reloadSpecifier:spec animated:NO];
     }
@@ -57,6 +57,12 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
+    PSSpecifier *vpnSpec = [self specifierForID:@"vpnSelection"];
+    NSString *selectedVPN = [self stringPreference:@"selectedVPN"];
+    if (vpnSpec && selectedVPN.length) {
+        [vpnSpec setProperty:[NSString stringWithFormat:@"选择要使用的 VPN（当前：%@）", selectedVPN] forKey:@"label"];
+        [self reloadSpecifier:vpnSpec animated:NO];
+    }
     [self avRefreshVisibleRows];
 }
 
@@ -163,8 +169,8 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
         if ([result isKindOfClass:[NSString class]]) text = result;
     }
     if (text.length) return text;
-    NSString *recent = [self stringPreference:@"lastConnectedVPN"];
-    if (recent.length) return [NSString stringWithFormat:@"状态未知（最近匹配：%@）", recent];
+    NSString *selected = [self stringPreference:@"selectedVPN"];
+    if (selected.length) return [NSString stringWithFormat:@"状态未知（当前选择：%@）", selected];
     return @"尚未获取（等待 SpringBoard 上报）";
 }
 
@@ -238,7 +244,7 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
                       @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
                       @"protectManual", @"avoidOtherVPN",
-                      @"lastConnectedVPN"];
+                      @"selectedVPN", @"lastConnectedVPN"];
     for (NSString *key in keys)
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
