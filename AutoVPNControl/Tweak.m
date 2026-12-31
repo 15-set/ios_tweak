@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.31-instant";
+static NSString * const kAVBuild = @"0.4.32-eco";
 
 /* NEVPNStatus */
 enum {
@@ -1153,12 +1153,19 @@ static void AVWriteLogTailToPrefs(void) {
 
 /* 0.4.22 省电：自适应主轮询——启用且解锁 2s，锁屏 10s，总开关关闭 6s。
    系统 VPN 状态变化走 NEVPNStatusDidChangeNotification 事件驱动，降频不丢边沿。 */
+static NSTimeInterval AVEcoInterval(BOOL enabled, BOOL locked, BOOL fast, BOOL active) {
+    if (!enabled) return 60.0; // preference-only fallback if Darwin notification was missed
+    if (locked) return 30.0;
+    if (fast) return 0.4;
+    return active ? 2.0 : 6.0;
+}
+
 static void AVApplyTickSchedule(void) {
     if (!sTimerKeepAlive) return;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    NSTimeInterval target;
-    if (now < sFastUntil && sLastEnabled && !sLocked) target = 0.4;
-    else target = sLastEnabled ? (sLocked ? 10.0 : 2.0) : 6.0;
+    BOOL active = sBusy || sConnectedByUs || sBoundVPN || sRespringRecoveryLock ||
+                  AVStatusActive(sLastObservedStatus) || sLastObservedStatus == 5;
+    NSTimeInterval target = AVEcoInterval(sLastEnabled, sLocked, now < sFastUntil, active);
     if (target == sTickInterval) return;
     sTickInterval = target;
     dispatch_source_set_timer(sTimerKeepAlive,
@@ -1184,6 +1191,7 @@ static void AVLockStateChanged(int token) {
         }
     } else if (!sLocked && wasLocked) {
         AVLog(@"lock state=unlocked");
+        sFastUntil = [NSDate date].timeIntervalSince1970 + 2.0;
         sLastSignature = nil;
     }
     AVApplyTickSchedule();
@@ -1234,12 +1242,6 @@ static void AVTick(void) {
         AVFinish();
     }
 
-    AVObserveStatus();
-    AVApplyTickSchedule();
-
-    /* 0.4.21: 已移除设置页手动选择分支；真相源只有系统连接/断开边沿写入的 lastConnectedVPN。 */
-    AVScanActiveVPNManagers();
-
     BOOL enabled = AVEnabled();
     if (enabled != sLastEnabled) {
         sLastEnabled = enabled;
@@ -1248,6 +1250,13 @@ static void AVTick(void) {
         AVLog(enabled ? @"rule-switch enabled=1" : @"rule-switch enabled=0");
         AVApplyTickSchedule();
     }
+
+    if (!enabled) return;
+    AVObserveStatus();
+    AVApplyTickSchedule();
+
+    /* 0.4.21: 已移除设置页手动选择分支；真相源只有系统连接/断开边沿写入的 lastConnectedVPN。 */
+    AVScanActiveVPNManagers();
 
     AVSyncTarget();
 
@@ -1259,7 +1268,6 @@ static void AVTick(void) {
     }
 
     AVRefreshDerivedListsIfNeeded(NO);
-    if (!enabled) return;
     if (!AVHasConfiguredRules()) return;
 
     AVAutoEvaluateForeground();
@@ -1277,13 +1285,20 @@ static void AVStartAutomaticRules(void) {
             }
         });
         dispatch_resume(sTimerKeepAlive);
+        static int prefsToken;
+        notify_register_dispatch("com.15set.autovpncontrol.rulechange", &prefsToken, dispatch_get_main_queue(), ^(int token) {
+            (void)token;
+            CFPreferencesAppSynchronize((__bridge CFStringRef)kAVDomain);
+            AVTick();
+        });
 
         notify_register_dispatch("com.apple.springboard.lockstate", &sLockToken, dispatch_get_main_queue(), ^(int token) {
             AVLockStateChanged(token);
         });
         uint64_t initialState = 0;
         if (notify_get_state(sLockToken, &initialState) == NOTIFY_STATUS_OK) sLocked = (initialState != 0);
-        AVApplyTickSchedule();
+        // Preserve the first immediate tick when starting unlocked.
+        if (sLocked || !sLastEnabled) AVApplyTickSchedule();
         AVLog([NSString stringWithFormat:@"automatic rules started interval=%.0fms build=%@", sTickInterval * 1000.0, kAVBuild]);
     });
 }

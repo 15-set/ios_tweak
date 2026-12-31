@@ -138,6 +138,7 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
     if (!key || !value) return;
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
+    if ([key isEqualToString:@"enabled"]) CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.rulechange"), NULL, NULL, true);
 }
 
 - (NSString *)stringPreference:(NSString *)key {
@@ -242,6 +243,7 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
     for (NSString *key in keys)
         CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, (__bridge CFStringRef)kAVPrefDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kAVPrefDomain);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.15set.autovpncontrol.rulechange"), NULL, NULL, true);
     [self reloadSpecifiers];
     [self showMessage:@"已还原全部设置（运行日志、已安装 App 列表和 VPN 列表保留）。"];
 }
