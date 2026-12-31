@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.29-appwatch";
+static NSString * const kAVBuild = @"0.4.30-cardwatch";
 
 /* NEVPNStatus */
 enum {
@@ -40,6 +40,7 @@ static NSString *sBoundVPN = nil;
 static BOOL sRestoredWatch = NO;
 static BOOL sObservedLive = NO;
 static BOOL sObservedCard = NO;
+static int sLastExitSample = -1;
 static int sActiveGoneTicks = 0;
 static NSTimeInterval sActiveGoneSince = 0;
 static int sLockToken = 0;
@@ -400,6 +401,7 @@ static void AVBindWatch(NSString *bundle, BOOL restored) {
     sBoundVPN = [sConnectionName copy];
     sRestoredWatch = restored;
     sObservedCard = NO; sObservedLive = !restored;
+    sLastExitSample = -1;
     sActiveGoneTicks = 0; sActiveGoneSince = 0;
     if (!restored) AVWritePref(@"appVPNWatch", @{@"vpn":sBoundVPN, @"app":sActiveNeedApp});
     AVLog([NSString stringWithFormat:@"app-watch %@ bundle=%@ vpn=%@", restored ? @"restored" : @"bound", bundle, sBoundVPN]);
@@ -786,23 +788,28 @@ static int AVProcessState(NSString *bundle) {
 
 static BOOL AVAppRunning(NSString *bundle) { return AVProcessState(bundle) > 0; }
 
-// Only consult switcher snapshots for a restored app with no live process.
+// 1: card present, 0: absent from a readable snapshot, -1: inconclusive.
 static int AVCardState(NSString *bundle) {
     @try {
         id controller = AVSend(objc_getClass("SBMainSwitcherViewController"), @"sharedInstance");
         id layouts = AVSend(controller, @"recentAppLayouts");
+        if (!layouts) layouts = AVSend(AVSend(controller, @"switcherModel"), @"recentAppLayouts");
+        if ([layouts isKindOfClass:[NSOrderedSet class]]) layouts = [layouts array];
         if (![layouts isKindOfClass:[NSArray class]]) return -1;
         BOOL uncertain = NO;
         for (id layout in layouts) {
             id items = AVSend(layout, @"allItems");
             if (!items) items = AVSend(layout, @"displayItems");
+            if (!items) items = AVSend(layout, @"rolesToLayoutItemsMap");
+            if ([items isKindOfClass:[NSOrderedSet class]]) items = [items array];
             if ([items isKindOfClass:[NSDictionary class]]) items = [items allValues];
             if ([items isKindOfClass:[NSSet class]]) items = [items allObjects];
             if (![items isKindOfClass:[NSArray class]] || ![items count]) { uncertain = YES; continue; }
             for (id item in items) {
-                id ident = AVSend(item, @"bundleIdentifier") ?: AVSend(item, @"displayIdentifier");
+                id display = AVSend(item, @"displayItem") ?: item;
+                id ident = AVSend(display, @"bundleIdentifier") ?: AVSend(display, @"displayIdentifier");
                 if ([bundle isEqual:ident]) return 1;
-                if (![ident isKindOfClass:[NSString class]]) uncertain = YES;
+                if (![ident isKindOfClass:[NSString class]] || ![ident length]) uncertain = YES;
             }
         }
         return uncertain ? -1 : 0;
@@ -974,8 +981,11 @@ static void AVAutoEvaluateForeground(void) {
 }
 
 static BOOL AVExitSample(int process, int card, BOOL restored, BOOL sawLive, BOOL sawCard) {
-    if (process > 0 || card > 0) return NO;
-    if (restored && sawCard) return card == 0;
+    // A verified present -> absent transition wins over a lingering player.
+    if (card > 0) return NO;
+    if (sawCard) return card == 0;
+    // Without a baseline, absence alone cannot disconnect a live app.
+    if (process > 0) return NO;
     if (restored && !sawLive) return card == 0 && process == 0;
     return process == 0;
 }
@@ -995,10 +1005,17 @@ static void AVCheckDeletedNeedApp(void) {
         AVExitReady(NO, 0); return;
     }
     int process = AVProcessState(sActiveNeedApp);
-    int card = sRestoredWatch && process <= 0 ? AVCardState(sActiveNeedApp) : -1;
+    int card = AVCardState(sActiveNeedApp);
     if (process > 0) sObservedLive = YES;
     if (card > 0) sObservedCard = YES;
     BOOL missing = AVExitSample(process, card, sRestoredWatch, sObservedLive, sObservedCard);
+    BOOL foreground = [AVForegroundBundles() containsObject:sActiveNeedApp];
+    if (foreground) missing = NO;
+    int sample = (card + 1) * 100 + (process + 1) * 10 + (foreground ? 2 : 0) + (missing ? 1 : 0);
+    if (sample != sLastExitSample) {
+        sLastExitSample = sample;
+        AVLog([NSString stringWithFormat:@"app-card bundle=%@ card=%d seen=%d process=%d fg=%d missing=%d", sActiveNeedApp, card, sObservedCard, process, foreground, missing]);
+    }
     NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
     if (!AVExitReady(missing, now)) return;
     AVLog([NSString stringWithFormat:@"auto app-gone bundle=%@ ticks=%d missing=%.1fs restored=%d card=%d", sActiveNeedApp, sActiveGoneTicks, now - sActiveGoneSince, sRestoredWatch, card]);
@@ -1224,7 +1241,7 @@ static void AVTick(void) {
 
     AVSyncTarget();
 
-    if (sLocked) return;
+    if (sLocked) { AVExitReady(NO, 0); return; }
 
     if ((now - sLastSSIDRefreshAt) >= 90.0) {
         sLastSSIDRefreshAt = now;

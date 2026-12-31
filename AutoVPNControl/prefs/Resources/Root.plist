@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.29：自动跟随系统最近发起连接的 VPN，断开后保留目标。注销恢复最多重试 8 次；检测到新的连接动作时停止旧目标重试。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.30：自动跟随系统最近发起连接的 VPN，断开后保留目标。注销恢复最多重试 8 次；检测到新的连接动作时停止旧目标重试。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>本机已配置 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
@@ -16,7 +16,7 @@
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>不需要 VPN 的 App</string><key>action</key><string>openNoNeedList</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>刷新 App 与 VPN 列表</string><key>action</key><string>refreshAppList</string></dict>
 
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则</string><key>footerText</key><string>启用时约每 2 秒检查一次前台 App；锁屏或关闭总开关后自动降频以省电，VPN 状态变化仍实时响应。划掉 App 后连续确认退出至少 7.5 秒才断开。注销后继续跟踪原来触发 VPN 的 App，不接管手动连接。“注销后恢复已连接的 VPN”仅在注销前 VPN 已连接/连接中时才会自动重连；注销前未连接则不会主动打开。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>自动规则</string><key>footerText</key><string>启用时约每 2 秒检查一次前台 App；锁屏或关闭总开关后自动降频以省电，VPN 状态变化仍实时响应。优先识别后台卡片由有到无，连续确认至少 7.5 秒才断开；未观察到卡片时参考进程退出状态。注销后继续跟踪原来触发 VPN 的 App，不接管手动连接。“注销后恢复已连接的 VPN”仅在注销前 VPN 已连接/连接中时才会自动重连；注销前未连接则不会主动打开。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>回到桌面自动断开</string><key>key</key><string>turnOffOnHome</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏自动断开</string><key>key</key><string>turnOffWhenLocked</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>后台划掉 App 后断开</string><key>key</key><string>turnOffWhenDeleted</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
