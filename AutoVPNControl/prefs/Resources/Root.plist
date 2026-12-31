@@ -5,7 +5,7 @@
     <key>title</key><string>AutoVPN Control</string>
     <key>items</key>
     <array>
-        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.34：自动跟随系统最近发起连接的 VPN，断开后保留目标。注销恢复最多重试 8 次；检测到新的连接动作时停止旧目标重试。</string></dict>
+        <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>控制设置</string><key>footerText</key><string>0.4.35：自动跟随系统最近发起连接的 VPN，断开后保留目标。注销恢复最多重试 8 次；检测到新的连接动作时停止旧目标重试。</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>启用控制</string><key>key</key><string>enabled</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>当前 VPN 状态</string><key>id</key><string>statusRow</string><key>get</key><string>readStatus:</string></dict>
         <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>本机已配置 VPN</string><key>id</key><string>vpnSelection</string><key>action</key><string>openVPNList</string></dict>
@@ -21,6 +21,7 @@
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>锁屏自动断开</string><key>key</key><string>turnOffWhenLocked</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>后台划掉 App 后断开</string><key>key</key><string>turnOffWhenDeleted</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>后台播放时保持连接</string><key>key</key><string>holdWhenPlaying</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
+        <dict><key>cell</key><string>PSSegmentCell</string><key>label</key><string>缓冲保护</string><key>key</key><string>bufferSeconds</string><key>default</key><integer>30</integer><key>defaults</key><string>com.15set.autovpncontrol</string><key>validTitles</key><array><string>15 秒</string><string>30 秒</string><string>60 秒</string></array><key>validValues</key><array><integer>15</integer><integer>30</integer><integer>60</integer></array></dict>
         <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>注销后恢复已连接的 VPN</string><key>key</key><string>turnOnAfterRespring</string><key>default</key><false/><key>defaults</key><string>com.15set.autovpncontrol</string></dict>
 
         <dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>连接保护</string><key>footerText</key><string>“不主动断开手动连接”开启时，由你手动打开或由其他途径建立的连接不会被自动规则断开；下方“断开当前 VPN”按钮仍可强制断开。</string></dict>

@@ -237,7 +237,7 @@ static NSString * const kAVUIRefreshNotification = @"com.15set.autovpncontrol.ui
 - (void)resetAll {
     NSArray *keys = @[@"enabled", @"needVPNApps", @"noNeedVPNApps",
                       @"turnOffWhenLocked", @"turnOffOnHome", @"turnOffWhenDeleted",
-                      @"holdWhenPlaying", @"turnOnAfterRespring", @"disabledWiFiNetworks",
+                      @"holdWhenPlaying", @"bufferSeconds", @"turnOnAfterRespring", @"disabledWiFiNetworks",
                       @"protectManual", @"avoidOtherVPN",
                       @"lastConnectedVPN"];
     for (NSString *key in keys)

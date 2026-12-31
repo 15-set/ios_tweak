@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.34-follow";
+static NSString * const kAVBuild = @"0.4.35-buffer";
 
 /* NEVPNStatus */
 enum {
@@ -383,7 +383,29 @@ static void AVUpdateStatusPref(void) {
     }
 }
 
+// Playback history belongs to one automatic app/VPN binding only.
+static double sPlayedAt, sSilentSince;
+static BOOL sHeldHome;
+static void AVResetPlayback(void) {
+    sHeldHome = NO;
+    sPlayedAt = sSilentSince = 0;
+}
+static int AVGraceSeconds(int value) {
+    return (value == 15 || value == 60) ? value : 30;
+}
+// 0 normal handling, 1 retain, 2 expired. A silent sample never renews the window.
+static int AVBufferDecision(BOOL home, BOOL returned, BOOL playing, double now, int limit) {
+    if (playing) { sPlayedAt = now; sSilentSince = 0; }
+    else if (sPlayedAt && !sSilentSince) sSilentSince = now;
+    if (!home) { sHeldHome = NO; return 0; }
+    if (!sHeldHome && (!returned || !sPlayedAt)) return 0;
+    if (!playing && now - sSilentSince >= limit) { AVResetPlayback(); return 2; }
+    sHeldHome = YES;
+    return 1;
+}
+
 static void AVClearWatch(void) {
+    AVResetPlayback();
     if (sBoundVPN || AVPref(@"appVPNWatch", nil)) AVWritePref(@"appVPNWatch", nil);
     sBoundVPN = nil;
     sRestoredWatch = sObservedLive = sObservedCard = NO;
@@ -397,6 +419,7 @@ static BOOL AVWatchEligible(BOOL owned, BOOL sameProfile, BOOL listed) {
 
 static void AVBindWatch(NSString *bundle, BOOL restored) {
     if (!bundle.length || !sConnectionName.length || !sConnectedByUs) return;
+    AVResetPlayback();
     sActiveNeedApp = [bundle copy];
     sBoundVPN = [sConnectionName copy];
     sRestoredWatch = restored;
@@ -922,7 +945,11 @@ static void AVAutoEvaluateForeground(NSArray *reported) {
     if (needHit) {
         if (sConnectedByUs && [sConnectionName isEqual:AVSelectedVPN()] && AVStatusActive(AVConnectionStatus(sConnection)) &&
             (!sBoundVPN || sRestoredWatch || ![sActiveNeedApp isEqual:needHit])) AVBindWatch(needHit, NO);
+        if (![needHit isEqual:sActiveNeedApp]) AVResetPlayback();
         sActiveNeedApp = [needHit copy];
+        if (sConnectedByUs && [sBoundVPN isEqual:sConnectionName] && AVFlag(@"holdWhenPlaying") && AVFlag(@"turnOffOnHome")) {
+            AVBufferDecision(NO, NO, AVMediaPlaying(), [NSProcessInfo processInfo].systemUptime, 30);
+        } else AVResetPlayback();
         sActiveGoneTicks = 0; sActiveGoneSince = 0;
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
         long status = AVConnectionStatus(sConnection);
@@ -955,11 +982,29 @@ static void AVAutoEvaluateForeground(NSArray *reported) {
     if (!foregrounds.count) {
         BOOL activeAlive = sActiveNeedApp && AVAppRunning(sActiveNeedApp);
         BOOL playing = AVMediaPlaying();
-        if (activeAlive && playing && AVFlag(@"holdWhenPlaying")) {
+        BOOL holding = AVFlag(@"holdWhenPlaying");
+        BOOL homeRule = AVFlag(@"turnOffOnHome");
+        if (holding && homeRule && sConnectedByUs && sActiveNeedApp && [sBoundVPN isEqual:sConnectionName] &&
+            [sBoundVPN isEqual:AVSelectedVPN()] && AVStatusActive(AVConnectionStatus(sConnection))) {
+            int limit = AVGraceSeconds([AVPref(@"bufferSeconds", @30) intValue]);
+            BOOL waiting = sHeldHome && sSilentSince > 0;
+            int action = AVBufferDecision(YES, returnedFromApp, playing, [NSProcessInfo processInfo].systemUptime, limit);
+            if (action == 1) {
+                if (!playing && !waiting) AVLog([NSString stringWithFormat:@"home buffer start limit=%d", limit]);
+                if (playing && waiting) AVLog(@"home buffer resumed");
+                return;
+            }
+            if (action == 2) {
+                AVLog(@"home buffer expired");
+                AVDisconnect(@"home-buffer-expired", NO);
+                return;
+            }
+        } else AVResetPlayback();
+        if (activeAlive && playing && holding) {
             if (changed) AVLog([NSString stringWithFormat:@"auto home hold-playing bundle=%@", sActiveNeedApp]);
             return;
         }
-        if (AVFlag(@"turnOffOnHome")) {
+        if (homeRule) {
             if (changed && !returnedFromApp) AVLog(@"home skipped no-app-transition");
             if (returnedFromApp) {
                 AVLog(@"auto home disconnect");
@@ -975,6 +1020,7 @@ static void AVAutoEvaluateForeground(NSArray *reported) {
         if (activeAlive && changed) AVLog([NSString stringWithFormat:@"auto home background-keep bundle=%@", sActiveNeedApp]);
         return;
     }
+    AVResetPlayback();
     /* Some unlisted app is in the foreground: keep the current state, but let
        AVCheckDeletedNeedApp decide whether the need-app was swiped away. */
 }
@@ -1268,6 +1314,7 @@ static void AVLockStateChanged(int token) {
     sLocked = (state != 0);
     if (sLocked) ++sFrontEpoch;
     if (sLocked && !wasLocked) {
+        AVResetPlayback();
         AVLog(@"lock state=locked");
         if (AVEnabled() && AVFlag(@"turnOffWhenLocked")) {
             if (AVFlag(@"holdWhenPlaying") && AVMediaPlaying()) {
@@ -1332,6 +1379,7 @@ static void AVTick(void) {
 
     BOOL enabled = AVEnabled();
     if (enabled != sLastEnabled) {
+        AVResetPlayback();
         sLastEnabled = enabled;
         ++sFrontEpoch;
         sLastSignature = nil;
