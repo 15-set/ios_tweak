@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.26-respringlock";
+static NSString * const kAVBuild = @"0.4.28-autoedge";
 
 /* NEVPNStatus */
 enum {
@@ -138,7 +138,7 @@ static NSString *AVSelectedVPN(void) {
     return recent.length ? recent : kAVDefaultVPN;
 }
 
-/* 只记录成功配置；通常由真实系统连接事件更新 lastConnectedVPN。 */
+/* 记录最近观察到的系统连接动作，不把 API 接受请求当作已连接。 */
 static void AVWriteRecentVPN(NSString *name, NSString *reason) {
     if (![name isKindOfClass:[NSString class]] || !name.length) return;
     if (sRespringRecoveryLock && sRespringTargetVPN.length &&
@@ -402,6 +402,30 @@ static void AVHandleStatusChange(long status) {
     AVUpdateStatusPref();
 }
 
+static void AVEndRestore(void) {
+    sWasConnectedBeforeRespring = NO;
+    sRespringRecoveryLock = NO;
+    sRespringTargetVPN = nil;
+    sStartupStateDecided = YES;
+}
+
+// The device can report only 1 -> 2 -> 1 even when started from Settings.
+// A first scan is a baseline, not a user action. 2 -> 3 is the same attempt.
+static BOOL AVNewStart(long prev, long status, BOOL notification) {
+    if (status != kAVStatusConnecting && status != kAVStatusConnected) return NO;
+    return prev == kAVStatusDisconnected || prev == kAVStatusInvalid ||
+           prev == kAVStatusDisconnecting || (prev < 0 && notification);
+}
+
+static void AVFollowStart(NSString *name, NSString *source) {
+    if (!name.length) return;
+    if (sRespringRecoveryLock || sWasConnectedBeforeRespring) {
+        AVLog([NSString stringWithFormat:@"respring-restore end old=%@ observed=%@", AVSelectedVPN(), name]);
+        AVEndRestore();
+    }
+    AVWriteRecentVPN(name, source);
+}
+
 static void AVScanActiveVPNManagers(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     /* 0.4.21: 2.5s 轻量 status 读取；单一真相源 lastConnectedVPN 按时间序「最后操作胜出」。
@@ -415,8 +439,9 @@ static void AVScanActiveVPNManagers(void) {
     if (!sConnectionCache) sConnectionCache = [NSMutableDictionary dictionary];
     if (!sScanStatusByName) sScanStatusByName = [NSMutableDictionary dictionary];
     NSMutableArray *details = [NSMutableArray array];
-    NSString *edgeName = nil;
-    long edgeFrom = -1, edgeTo = -1;
+    NSString *candidate = nil;
+    BOOL ambiguous = NO;
+    BOOL sawEdge = NO;
     for (NSString *name in sVPNNames) {
         id connection = [name isEqualToString:sConnectionName] ? sConnection : sConnectionCache[name];
         if (!connection) {
@@ -429,10 +454,13 @@ static void AVScanActiveVPNManagers(void) {
         long prev = prevNum ? prevNum.longValue : -1;
         if (prev != status) {
             sScanStatusByName[name] = @(status);
-            BOOL rising = (prev <= 1 && status >= 2);
-            BOOL falling = (prev >= 2 && status <= 1);
-            if ((rising || falling) && !edgeName.length) {
-                edgeName = name; edgeFrom = prev; edgeTo = status;
+            if (prevNum) {
+                sawEdge = YES;
+                AVLog([NSString stringWithFormat:@"system vpn edge name=%@ from=%ld to=%ld", name, prev, status]);
+            }
+            if (AVNewStart(prev, status, NO)) {
+                if (candidate && ![candidate isEqualToString:name]) ambiguous = YES;
+                candidate = name;
             }
         }
     }
@@ -443,24 +471,13 @@ static void AVScanActiveVPNManagers(void) {
         }
         for (NSString *key in stale) [sScanStatusByName removeObjectForKey:key];
     }
-    if ((now - sLastManagerScanLogAt) > 60.0 || edgeName.length) {
+    if (ambiguous) AVLog(@"multiple VPN starts in one scan; keeping target until named event");
+    else if (candidate) AVFollowStart(candidate, @"system scan");
+    if ((now - sLastManagerScanLogAt) > 60.0 || sawEdge) {
         sLastManagerScanLogAt = now;
         AVLog([NSString stringWithFormat:@"recent-vpn scan configs=%lu selected=%@ recent=%@ detail=%@",
                (unsigned long)sVPNNames.count, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)",
                [details componentsJoinedByString:@", "]]);
-    }
-    if (edgeName.length) {
-        AVLog([NSString stringWithFormat:@"system vpn edge name=%@ from=%ld to=%ld (recovery target locked=%@)",
-               edgeName, edgeFrom, edgeTo, sRespringRecoveryLock ? (sRespringTargetVPN ?: @"(none)") : @"no"]);
-        if ([edgeName isEqualToString:AVSelectedVPN()] && AVStatusActive(edgeTo)) {
-            sWasConnectedBeforeRespring = NO;
-            if (sRespringRecoveryLock) {
-                AVLog([NSString stringWithFormat:@"respring-restore connected target=%@; unlocking automatic match", sRespringTargetVPN]);
-                sRespringRecoveryLock = NO;
-                sRespringTargetVPN = nil;
-            }
-            sStartupStateDecided = YES;
-        }
     }
 }
 
@@ -499,7 +516,9 @@ static id AVEnsureConnection(void) {
     sConnectedByUs = NO;
     sLastObservedStatus = -1;
     sConnectionName = [name copy];
-    sConnection = AVCreateConnection(name);
+    id observed = sConnectionCache[name];
+    sConnection = (observed && AVConnectionStatus(observed) != kAVStatusInvalid) ? observed : AVCreateConnection(name);
+    if (sConnection) sConnectionCache[name] = sConnection;
     if (sConnection) {
         sStatusObserver = [[NSNotificationCenter defaultCenter]
             addObserverForName:@"NEVPNStatusDidChangeNotification"
@@ -561,8 +580,6 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
     AVLog([NSString stringWithFormat:@"connect name=%@ result=%d error=%ld(%@) reason=%@",
            name, ok ? 1 : 0, (long)error.code, error.localizedDescription ?: @"", reason]);
     if (ok) {
-        AVWriteRecentVPN(name, @"connect success");
-        AVWritePref(@"lastSuccessfulVPN", name);
         /* manager2: 仅诊断，3 秒后仍未进入连接态时打一行状态；不重置加载、不重建、不循环重试。 */
         NSString *stallName = [name copy];
         id stallConn = connection;
@@ -599,38 +616,37 @@ static void AVConnect(NSString *reason, BOOL requireEnabled) {
 }
 
 static void AVAttemptRespringRestore(void) {
-    if (!sWasConnectedBeforeRespring || !AVEnabled() || !AVFlag(@"turnOnAfterRespring")) return;
+    if (!sWasConnectedBeforeRespring || !AVEnabled() || !AVFlag(@"turnOnAfterRespring")) {
+        AVEndRestore();
+        return;
+    }
     NSString *name = AVSelectedVPN();
     id connection = AVEnsureConnection();
     long status = AVConnectionStatus(connection);
     if (AVStatusActive(status)) {
         AVLog([NSString stringWithFormat:@"respring-restore already-active name=%@ state=%@", name, AVStatusLabel(status)]);
-        sRespringRecoveryLock = NO;
-        sRespringTargetVPN = nil;
-        sStartupStateDecided = YES;
+        AVEndRestore();
+        AVRecordConnectionState(status);
         return;
     }
     if (sRespringRetryAttempt >= 8) {
         AVLog([NSString stringWithFormat:@"respring-restore stopped name=%@ attempts=%lu state=%@; normal automatic matching resumes",
                name, (unsigned long)sRespringRetryAttempt, AVStatusLabel(status)]);
-        sStartupStateDecided = YES;
-        sRespringRecoveryLock = NO;
-        sRespringTargetVPN = nil;
+        AVEndRestore();
+        AVRecordConnectionState(status);
         return;
     }
     sRespringRetryAttempt++;
     AVLog([NSString stringWithFormat:@"respring-restore attempt=%lu name=%@ state=%@",
            (unsigned long)sRespringRetryAttempt, name, AVStatusLabel(status)]);
     AVConnect(@"respring", YES);
-    if (sRespringRetryAttempt < 8 && !sRespringRetryScheduled) {
+    // Check the final result too, but do not issue a ninth request.
+    if (!sRespringRetryScheduled) {
         sRespringRetryScheduled = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             sRespringRetryScheduled = NO;
-            if (sWasConnectedBeforeRespring && !AVStatusActive(AVConnectionStatus(AVEnsureConnection())))
-                AVAttemptRespringRestore();
+            if (sWasConnectedBeforeRespring) AVAttemptRespringRestore();
         });
-    } else if (sRespringRetryAttempt >= 8) {
-        sStartupStateDecided = YES;
     }
 }
 
@@ -1071,6 +1087,29 @@ static BOOL AVHasConfiguredRules(void) {
     return NO;
 }
 
+static void AVSyncTarget(void) {
+    NSString *selected = AVSelectedVPN();
+    if (![selected isEqualToString:sLastSelected ?: @""]) {
+        NSString *oldName = [sLastSelected copy];
+        id oldConnection = sConnection;
+        long oldStatus = AVConnectionStatus(oldConnection);
+        if ([oldName isEqualToString:sConnectionName] && oldConnection && sConnectedByUs && AVStatusActive(oldStatus)) {
+            SEL stopSel = sel_registerName("stopVPNTunnel");
+            if ([oldConnection respondsToSelector:stopSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(oldConnection, stopSel);
+                AVLog([NSString stringWithFormat:@"selected-vpn switch stopped old-owned name=%@", oldName ?: @""]);
+            }
+        }
+        sConnectedByUs = NO;
+        sLastSelected = [selected copy];
+        sLastSignature = nil;
+        sLastConnectTry = 0;
+        AVLog([NSString stringWithFormat:@"selected-vpn changed old=%@ new=%@", oldName ?: @"", selected]);
+        AVEnsureConnection();
+        AVUpdateStatusPref();
+    }
+}
+
 static void AVTick(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     if (sBusy && (now - sBusyAt) > 12.0) {
@@ -1093,26 +1132,7 @@ static void AVTick(void) {
         AVApplyTickSchedule();
     }
 
-    NSString *selected = AVSelectedVPN();
-    if (![selected isEqualToString:sLastSelected ?: @""]) {
-        NSString *oldName = [sLastSelected copy];
-        id oldConnection = sConnection;
-        long oldStatus = AVConnectionStatus(oldConnection);
-        if (oldConnection && sConnectedByUs && AVStatusActive(oldStatus)) {
-            SEL stopSel = sel_registerName("stopVPNTunnel");
-            if ([oldConnection respondsToSelector:stopSel]) {
-                ((void (*)(id, SEL))objc_msgSend)(oldConnection, stopSel);
-                AVLog([NSString stringWithFormat:@"selected-vpn switch stopped old-owned name=%@", oldName ?: @""]);
-            }
-        }
-        sConnectedByUs = NO;
-        sLastSelected = [selected copy];
-        sLastSignature = nil;
-        sLastConnectTry = 0;
-        AVLog([NSString stringWithFormat:@"selected-vpn changed old=%@ new=%@", oldName ?: @"", selected]);
-        AVEnsureConnection();
-        AVUpdateStatusPref();
-    }
+    AVSyncTarget();
 
     if (sLocked) return;
 
@@ -1165,7 +1185,10 @@ static BOOL AVSystemVPNActive(void) {
 static void AVSystemVPNChanged(void) {
     BOOL active = AVSystemVPNActive();
     AVLog([NSString stringWithFormat:@"system-vpn changed active=%d selected=%@ recent=%@", active ? 1 : 0, AVSelectedVPN(), AVRecentConnectedVPN() ?: @"(none)"]);
-    if (active) AVUpdateStatusPref();
+    sLastManagerScanAt = 0;
+    AVScanActiveVPNManagers();
+    AVSyncTarget();
+    AVUpdateStatusPref();
 }
 
 static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -1219,6 +1242,8 @@ static void AVObserveForegroundEvents(void) {
                         sFastUntil = now + 2.0;
                         AVApplyTickSchedule();
                         AVLog([NSString stringWithFormat:@"fg fast name=%@ bundle=%@", note.name ?: @"(unknown)", bundle]);
+                        AVScanActiveVPNManagers();
+                        AVSyncTarget();
                         AVAutoEvaluateForeground();
                         return;
                     }
@@ -1234,7 +1259,8 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     CFNotificationCenterRef center = CFNotificationCenterGetDarwinNotifyCenter();
     NSArray *names = @[@"connect", @"disconnect", @"scan", @"respring", @"refreshapps", @"refreshvpns", @"dumplog", @"SBVPNConnectionChangedNotification"];
     for (NSString *name in names) {
-        NSString *full = [@"com.15set.autovpncontrol." stringByAppendingString:name];
+        NSString *full = [name isEqualToString:@"SBVPNConnectionChangedNotification"] ? name :
+                         [@"com.15set.autovpncontrol." stringByAppendingString:name];
         CFNotificationCenterAddObserver(center, NULL, AVNotify, (__bridge CFStringRef)full, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     }
     sLastEnabled = AVEnabled();
@@ -1252,23 +1278,30 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
         @autoreleasepool {
             id changed = note.object;
             long changedStatus = AVConnectionStatus(changed);
-            NSString *changedName = AVSend(changed, @"configurationName");
-            if (![changedName isKindOfClass:[NSString class]] || ![(NSString *)changedName length]) {
-                if (changed == sConnection) changedName = AVSelectedVPN();
+            NSString *changedName = nil;
+            if (changed && changed == sConnection) changedName = sConnectionName;
+            if (changed && !changedName.length) {
+                for (NSString *key in sConnectionCache) {
+                    if (sConnectionCache[key] == changed) { changedName = key; break; }
+                }
+            }
+            if (!changedName.length) {
+                id reported = AVSend(changed, @"configurationName");
+                if ([reported isKindOfClass:[NSString class]]) changedName = reported;
             }
             AVLog([NSString stringWithFormat:@"status-notify name=%@ state=%ld(%@)",
                    changedName ?: @"(unknown)", changedStatus, AVStatusLabel(changedStatus)]);
-            if ([changedName isKindOfClass:[NSString class]] && changedName.length && AVStatusActive(changedStatus)) {
-                if (sRespringRecoveryLock && [changedName isEqualToString:sRespringTargetVPN]) {
-                    sRespringRecoveryLock = NO;
-                    sRespringTargetVPN = nil;
-                    sWasConnectedBeforeRespring = NO;
-                    sStartupStateDecided = YES;
-                    AVLog(@"respring-restore connected target; automatic matching unlocked");
-                } else {
-                    AVWriteRecentVPN(changedName, @"status notification");
-                }
+            if (changedName.length) {
+                if (!sScanStatusByName) sScanStatusByName = [NSMutableDictionary dictionary];
+                NSNumber *last = sScanStatusByName[changedName];
+                sScanStatusByName[changedName] = @(changedStatus);
+                if (AVNewStart(last ? last.longValue : -1, changedStatus, YES))
+                    AVFollowStart(changedName, @"status notification");
+            } else {
+                sLastManagerScanAt = 0;
+                AVScanActiveVPNManagers();
             }
+            AVSyncTarget();
             AVObserveStatus();
         }
     }];
@@ -1295,8 +1328,8 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
             long status = AVConnectionStatus(connection);
             if (AVStatusActive(status)) {
                 if (sConnectionName.length && [sConnectionName isEqualToString:sPriorOwnedVPN]) sConnectedByUs = YES;
+                AVEndRestore();
                 AVRecordConnectionState(status);
-                sStartupStateDecided = YES;
                 AVLog([NSString stringWithFormat:@"respring-restore skipped already-active state=%@", AVStatusLabel(status)]);
                 return;
             }

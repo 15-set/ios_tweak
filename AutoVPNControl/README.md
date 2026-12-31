@@ -2,6 +2,11 @@
 
 This is an original tweak, not a copy of AutoVPN and not a license workaround. The default selection is `LightXtreme VPN` because that name was reported by the device probe.
 
+## What 0.4.28-autoedge changes
+
+- Follow a new connecting or connected transition, including short attempts. Keep the target on disconnect. Use connection identity for unnamed notifications.
+- New starts supersede respring recovery. The eighth retry now has a final timeout check. No manual picker.
+
 ## What 0.4.26-respringlock changes
 
 - Keeps automatic matching of the most recently connected VPN during normal use.
