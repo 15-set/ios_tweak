@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.33-fast";
+static NSString * const kAVBuild = @"0.4.34-follow";
 
 /* NEVPNStatus */
 enum {
@@ -1061,6 +1061,92 @@ static void AVRefreshAppList(void) {
     AVLog([NSString stringWithFormat:@"app-list refreshed count=%lu", (unsigned long)list.count]);
 }
 
+static void AVSyncTarget(void);
+// Observe VPN service IP publication, not preference selection or a generic utun.
+// Resolve dynamically: some iOS builds do not export dynamic-store APIs.
+typedef const void *AVStore;
+static AVStore sServiceStore;
+static CFPropertyListRef (*AVCopyService)(AVStore, CFStringRef);
+static NSMutableSet *sLiveServices;
+static BOOL AVServiceStarted(BOOL baseline, BOOL wasLive, BOOL live, BOOL enabled) {
+    return !baseline && !wasLive && live && enabled;
+}
+static BOOL AVServiceHasAddress(NSString *key) {
+    NSDictionary *state = CFBridgingRelease(AVCopyService(sServiceStore, (__bridge CFStringRef)key));
+    if (![state isKindOfClass:[NSDictionary class]]) return NO;
+    id addresses = state[@"Addresses"];
+    return [addresses isKindOfClass:[NSArray class]] && [addresses count] > 0;
+}
+static void AVReadServiceChanges(NSArray *keys, BOOL baseline) {
+    if (!sServiceStore || !sVPNNames.count) return;
+    NSMutableSet *touched = [NSMutableSet set];
+    for (NSString *key in keys) {
+        NSArray *parts = [key componentsSeparatedByString:@"/"];
+        if (parts.count == 5) [touched addObject:[parts[3] uppercaseString]];
+    }
+    NSString *candidate = nil;
+    BOOL multiple = NO;
+    for (NSString *name in sVPNNames) {
+        NSString *uuid = [[sConfigIDsByName[name] description] uppercaseString];
+        if (!uuid.length || (!baseline && ![touched containsObject:uuid])) continue;
+        NSString *prefix = [@"State:/Network/Service/" stringByAppendingString:uuid];
+        BOOL live = AVServiceHasAddress([prefix stringByAppendingString:@"/IPv4"]) ||
+                    AVServiceHasAddress([prefix stringByAppendingString:@"/IPv6"]);
+        BOOL previous = [sLiveServices containsObject:uuid];
+        if (live) [sLiveServices addObject:uuid]; else [sLiveServices removeObject:uuid];
+        if (!baseline && previous != live) AVLog([NSString stringWithFormat:@"vpn service edge name=%@ live=%d", name, live]);
+        if (!AVServiceStarted(baseline, previous, live, sLastEnabled)) continue;
+        if (candidate) multiple = YES;
+        candidate = name;
+    }
+    if (candidate && !multiple && AVEnabled()) {
+        AVFollowStart(candidate, @"service address");
+        AVSyncTarget();
+    }
+}
+static void AVServiceChanged(AVStore store, CFArrayRef keys, void *info) {
+    (void)store; (void)info;
+    @autoreleasepool { AVReadServiceChanges((__bridge NSArray *)keys, NO); }
+}
+static void AVInstallServiceObserver(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *lib = dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", RTLD_LAZY);
+        if (!lib) return;
+        AVStore (*create)(CFAllocatorRef, CFStringRef, void (*)(AVStore, CFArrayRef, void *), void *) = dlsym(lib, "SCDynamicStoreCreate");
+        Boolean (*subscribe)(AVStore, CFArrayRef, CFArrayRef) = dlsym(lib, "SCDynamicStoreSetNotificationKeys");
+        Boolean (*enqueue)(AVStore, dispatch_queue_t) = dlsym(lib, "SCDynamicStoreSetDispatchQueue");
+        AVCopyService = dlsym(lib, "SCDynamicStoreCopyValue");
+        if (!create || !subscribe || !enqueue || !AVCopyService) return;
+        AVStore store = create(NULL, CFSTR("AutoVPNControl"), AVServiceChanged, NULL);
+        if (!store) return;
+        NSArray *patterns = @[@"State:/Network/Service/[^/]+/IPv[46]"];
+        if (!subscribe(store, NULL, (__bridge CFArrayRef)patterns) || !enqueue(store, dispatch_get_main_queue())) {
+            CFRelease(store); return;
+        }
+        sServiceStore = store;
+        sLiveServices = [NSMutableSet set];
+        AVReadServiceChanges(nil, YES);
+    });
+}
+
+// One immediate and one trailing sample per burst. No new recurring timer.
+static void AVNetworkHint(void) {
+    static BOOL pending;
+    if (!sLastEnabled || sLocked || !sVPNNames.count || pending) return;
+    pending = YES;
+    sLastManagerScanAt = 0;
+    AVScanActiveVPNManagers();
+    AVSyncTarget();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        pending = NO;
+        if (!sLastEnabled || sLocked) return;
+        sLastManagerScanAt = 0;
+        AVScanActiveVPNManagers();
+        AVSyncTarget();
+    });
+}
+
 static void AVRefreshVPNList(void) {
     Class managerClass = objc_getClass("NEConfigurationManager");
     SEL loadSel = sel_registerName("loadConfigurationsWithCompletionQueue:handler:");
@@ -1100,6 +1186,7 @@ static void AVRefreshVPNList(void) {
         [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
         [enabledNames sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
         sVPNNames = [names copy];
+        if (names.count) AVInstallServiceObserver();
         sVPNNamesAt = [NSDate date].timeIntervalSince1970;
         if (sConnectionCache) {
             NSMutableDictionary *filtered = [NSMutableDictionary dictionary];
@@ -1113,6 +1200,7 @@ static void AVRefreshVPNList(void) {
         AVLog([NSString stringWithFormat:@"vpn-list count=%lu enabled=%@",
                (unsigned long)names.count, [details componentsJoinedByString:@", "]]);
         static BOOL sConfigIDsLogged = NO;
+        if (!sConfigIDsLogged) AVLog([NSString stringWithFormat:@"vpn service observer=%d", sServiceStore != NULL]);
         if (!sConfigIDsLogged) {
             sConfigIDsLogged = YES;
             NSMutableArray *idItems = [NSMutableArray array];
@@ -1478,6 +1566,10 @@ __attribute__((constructor)) static void AutoVPNControlInit(void) {
     sLastRemembered = [remembered isKindOfClass:[NSString class]] ? [remembered copy] : @"";
     AVStartAutomaticRules();
     AVObserveForegroundEvents();
+    static int netToken;
+    notify_register_dispatch("com.apple.system.config.network_change", &netToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token; AVNetworkHint();
+    });
     [[NSNotificationCenter defaultCenter] addObserverForName:@"NEVPNStatusDidChangeNotification"
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]
