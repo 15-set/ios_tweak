@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.30-cardwatch";
+static NSString * const kAVBuild = @"0.4.31-instant";
 
 /* NEVPNStatus */
 enum {
@@ -990,6 +990,11 @@ static BOOL AVExitSample(int process, int card, BOOL restored, BOOL sawLive, BOO
     return process == 0;
 }
 
+static BOOL AVCardRemoved(BOOL seen, int card, BOOL foreground) {
+    return seen && card == 0 && !foreground;
+}
+
+// Debounce only the weaker process-only fallback, never an observed card removal.
 static BOOL AVExitReady(BOOL absent, NSTimeInterval now) {
     if (!absent) { sActiveGoneTicks = 0; sActiveGoneSince = 0; return NO; }
     if (sActiveGoneTicks++ == 0) sActiveGoneSince = now;
@@ -1017,6 +1022,11 @@ static void AVCheckDeletedNeedApp(void) {
         AVLog([NSString stringWithFormat:@"app-card bundle=%@ card=%d seen=%d process=%d fg=%d missing=%d", sActiveNeedApp, card, sObservedCard, process, foreground, missing]);
     }
     NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    if (AVCardRemoved(sObservedCard, card, foreground)) {
+        AVLog([NSString stringWithFormat:@"auto app-gone immediate bundle=%@ process=%d restored=%d", sActiveNeedApp, process, sRestoredWatch]);
+        AVDisconnect(@"app-deleted", NO);
+        return;
+    }
     if (!AVExitReady(missing, now)) return;
     AVLog([NSString stringWithFormat:@"auto app-gone bundle=%@ ticks=%d missing=%.1fs restored=%d card=%d", sActiveNeedApp, sActiveGoneTicks, now - sActiveGoneSince, sRestoredWatch, card]);
     AVDisconnect(@"app-deleted", NO);
@@ -1319,10 +1329,22 @@ static void AVNotify(CFNotificationCenterRef center, void *observer, CFStringRef
 /* 0.4.22: 前台切换事件驱动加速——消除 2s 轮询带来的 1-2s 连接延迟。
    监听常见 SpringBoard 前台通知名（监听不存在的名字无副作用），命中且前台已是需要 VPN 的 App 时
    立刻启动 400ms 快档并评估连接；断开类规则仍走原轮询，避免切换瞬间误断。 */
+// Coalesce process notifications; read the switcher after the current UI event.
+static void AVScheduleCardCheck(void) {
+    static BOOL queued = NO;
+    if (queued || !sActiveNeedApp || !sBoundVPN || !sConnectedByUs || sLocked || !sLastEnabled) return;
+    queued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        queued = NO;
+        if (!sLocked && sBoundVPN && sConnectedByUs) AVCheckDeletedNeedApp();
+    });
+}
+
 static void AVObserveForegroundEvents(void) {
     NSArray *names = @[
         @"SBApplicationDidActivateNotification",
         @"SBApplicationDidDeactivateNotification",
+        @"SBApplicationDidTerminateNotification",
         @"SBApplicationDidChangeProcessStateNotification",
         @"SBApplicationProcessStateDidChangeNotification",
         @"SBWorkspaceApplicationDidActivateNotification",
@@ -1337,7 +1359,9 @@ static void AVObserveForegroundEvents(void) {
                                                       usingBlock:^(NSNotification *note) {
             @autoreleasepool {
                 NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+                AVScheduleCardCheck();
                 if ((now - sLastForegroundEventAt) < 0.15) return;
+                if ([note.name isEqualToString:@"SBApplicationDidTerminateNotification"]) return;
                 sLastForegroundEventAt = now;
                 if (!sLastEnabled || sLocked) return;
                 if (!AVHasConfiguredRules()) return;
