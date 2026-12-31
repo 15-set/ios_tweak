@@ -13,7 +13,7 @@
 static NSString * const kAVDomain = @"com.15set.autovpncontrol";
 static NSString * const kAVDefaultVPN = @"LightXtreme VPN";
 static NSString * const kAVLogPath = @"/var/mobile/Library/Preferences/com.15set.autovpncontrol.log";
-static NSString * const kAVBuild = @"0.4.32-eco";
+static NSString * const kAVBuild = @"0.4.33-fast";
 
 /* NEVPNStatus */
 enum {
@@ -74,7 +74,7 @@ static NSTimeInterval sLastManagerScanLogAt = 0;
 static NSTimeInterval sTickInterval = 2.0;
 static NSTimeInterval sLastSSIDRefreshAt = 0;
 static NSTimeInterval sFastUntil = 0;
-static NSTimeInterval sLastForegroundEventAt = 0;
+static unsigned sFrontEpoch = 0;
 static void AVApplyTickSchedule(void);
 static void AVAttemptRespringRestore(void);
 
@@ -892,8 +892,7 @@ static void AVRememberForeground(NSArray *foregrounds) {
     AVWritePref(@"lastForegroundApp", remember);
 }
 
-static void AVAutoEvaluateForeground(void) {
-    NSArray *reported = AVForegroundBundles();
+static void AVAutoEvaluateForeground(NSArray *reported) {
     AVRememberForeground(reported);
     NSMutableArray *foregrounds = [NSMutableArray arrayWithCapacity:reported.count];
     for (NSString *bundle in reported) {
@@ -1179,6 +1178,7 @@ static void AVLockStateChanged(int token) {
     if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return;
     BOOL wasLocked = sLocked;
     sLocked = (state != 0);
+    if (sLocked) ++sFrontEpoch;
     if (sLocked && !wasLocked) {
         AVLog(@"lock state=locked");
         if (AVEnabled() && AVFlag(@"turnOffWhenLocked")) {
@@ -1245,6 +1245,7 @@ static void AVTick(void) {
     BOOL enabled = AVEnabled();
     if (enabled != sLastEnabled) {
         sLastEnabled = enabled;
+        ++sFrontEpoch;
         sLastSignature = nil;
         sLastConnectTry = 0;
         AVLog(enabled ? @"rule-switch enabled=1" : @"rule-switch enabled=0");
@@ -1270,7 +1271,7 @@ static void AVTick(void) {
     AVRefreshDerivedListsIfNeeded(NO);
     if (!AVHasConfiguredRules()) return;
 
-    AVAutoEvaluateForeground();
+    AVAutoEvaluateForeground(AVForegroundBundles());
     AVCheckDeletedNeedApp();
 }
 
@@ -1355,7 +1356,86 @@ static void AVScheduleCardCheck(void) {
     });
 }
 
+// Only a hint: never start from the notification payload, or infer a home transition here.
+static BOOL AVFrontReady(BOOL enabled, BOOL locked, unsigned ticket, unsigned epoch) {
+    return enabled && !locked && ticket == epoch;
+}
+static BOOL AVTargetVisible(NSString *need) {
+    id controller = AVSend(objc_getClass("SBApplicationController"), @"sharedInstance");
+    SEL sel = sel_registerName("applicationWithBundleIdentifier:");
+    if (![controller respondsToSelector:sel]) return YES; // full snapshot fallback
+    for (NSString *item in [need componentsSeparatedByString:@","]) {
+        NSString *bid = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!bid.length) continue;
+        id app = ((id (*)(id, SEL, id))objc_msgSend)(controller, sel, bid);
+        if (AVBoolSend(AVSend(app, @"processState"), @"isForeground")) return YES;
+    }
+    return NO;
+}
+
+static BOOL sFrontPending = NO;
+static unsigned sFrontTicket = 0;
+static void AVProbeFront(unsigned ticket, NSString *source, double start, unsigned step) {
+    if (ticket != sFrontTicket) return;
+    sFrontPending = NO;
+    if (!AVFrontReady(sLastEnabled, sLocked, ticket, sFrontEpoch) || !AVEnabled()) return;
+    NSString *need = AVPref(@"needVPNApps", @"");
+    if (![need isKindOfClass:[NSString class]] || !need.length) return;
+    if (AVTargetVisible(need)) {
+        NSArray *snapshot = AVForegroundBundles();
+        for (NSString *bid in snapshot) {
+            if (!AVListContains(need, bid)) continue;
+            if (AVStatusActive(AVConnectionStatus(sConnection)) && [bid isEqualToString:sActiveNeedApp]) return;
+            AVScanActiveVPNManagers();
+            AVSyncTarget();
+            AVLog([NSString stringWithFormat:@"fg confirmed source=%@ step=%u delay=%.0fms", source, step,
+                   ([NSProcessInfo processInfo].systemUptime - start) * 1000.0]);
+            AVAutoEvaluateForeground(snapshot);
+            return;
+        }
+    }
+    // Three bounded, targeted rechecks; no VPN scan for unrelated apps.
+    static const unsigned gaps[] = {90, 170, 340};
+    if (step >= sizeof(gaps)/sizeof(gaps[0])) return;
+    sFrontPending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)gaps[step] * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        AVProbeFront(ticket, source, start, step + 1);
+    });
+}
+
+static void AVFrontHint(NSString *source) {
+    if (sLocked || !sLastEnabled || (sFrontPending && sFrontTicket == sFrontEpoch)) return;
+    sFrontPending = YES;
+    unsigned ticket = sFrontTicket = ++sFrontEpoch;
+    double start = [NSProcessInfo processInfo].systemUptime;
+    dispatch_async(dispatch_get_main_queue(), ^{ AVProbeFront(ticket, source, start, 0); });
+}
+
+// Optional display transition observer, not a method replacement. Fall back on older systems.
+static void AVObserveDisplay(void) {
+    static id monitor;
+    @try {
+        Class cls = objc_getClass("FBSDisplayLayoutMonitor");
+        id config = AVSend(objc_getClass("FBSDisplayLayoutMonitorConfiguration"), @"configurationForDefaultMainDisplayMonitor");
+        SEL make = sel_registerName("monitorWithConfiguration:");
+        SEL set = sel_registerName("setTransitionHandler:");
+        if (!config || ![config respondsToSelector:set] || ![cls respondsToSelector:make]) return;
+        void (^handler)(id, id) = ^(id sender, id transition) {
+            (void)sender; (void)transition;
+            dispatch_async(dispatch_get_main_queue(), ^{ AVFrontHint(@"display"); });
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(config, set, handler);
+        monitor = ((id (*)(id, SEL, id))objc_msgSend)(cls, make, config);
+        if (monitor) AVLog(@"fg display observer ready");
+    } @catch (NSException *exception) { (void)exception; AVLog(@"fg display observer unavailable"); }
+}
+
 static void AVObserveForegroundEvents(void) {
+    static int frontToken;
+    notify_register_dispatch("com.apple.springboard.frontmostapplicationchanged", &frontToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token; AVFrontHint(@"frontmost");
+    });
+    dispatch_async(dispatch_get_main_queue(), ^{ AVObserveDisplay(); });
     NSArray *names = @[
         @"SBApplicationDidActivateNotification",
         @"SBApplicationDidDeactivateNotification",
@@ -1373,27 +1453,8 @@ static void AVObserveForegroundEvents(void) {
                                                            queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(NSNotification *note) {
             @autoreleasepool {
-                NSTimeInterval now = [NSDate date].timeIntervalSince1970;
                 AVScheduleCardCheck();
-                if ((now - sLastForegroundEventAt) < 0.15) return;
-                if ([note.name isEqualToString:@"SBApplicationDidTerminateNotification"]) return;
-                sLastForegroundEventAt = now;
-                if (!sLastEnabled || sLocked) return;
-                if (!AVHasConfiguredRules()) return;
-                NSString *need = AVPref(@"needVPNApps", @"");
-                if (![need isKindOfClass:[NSString class]] || ![(NSString *)need length]) return;
-                NSArray *foregrounds = AVForegroundBundles();
-                for (NSString *bundle in foregrounds) {
-                    if (AVListContains(need, bundle)) {
-                        sFastUntil = now + 2.0;
-                        AVApplyTickSchedule();
-                        AVLog([NSString stringWithFormat:@"fg fast name=%@ bundle=%@", note.name ?: @"(unknown)", bundle]);
-                        AVScanActiveVPNManagers();
-                        AVSyncTarget();
-                        AVAutoEvaluateForeground();
-                        return;
-                    }
-                }
+                if (![note.name isEqualToString:@"SBApplicationDidTerminateNotification"]) AVFrontHint(note.name);
             }
         }];
     }
