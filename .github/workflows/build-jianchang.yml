@@ -15,9 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install prebuilt ldid
+      - name: Install dpkg and prebuilt ldid
         run: |
           set -e
+          brew install dpkg || brew upgrade dpkg || true
           curl -L --fail --silent --show-error https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64 -o /tmp/ldid
           chmod +x /tmp/ldid
           /tmp/ldid -h >/dev/null 2>&1 || true
