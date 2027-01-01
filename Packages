@@ -1,20 +1,3 @@
-Package: com.15set.autovpncontrol
-Architecture: iphoneos-arm64e
-Version: 0.4.24+king3
-Maintainer: King
-Installed-Size: 508
-Depends: mobilesubstrate, preferenceloader
-Filename: debs/AutoVPNControl-0.4.24-king3_iphoneos-arm64e.deb
-Size: 67386
-MD5sum: 4057385a2995dc7ec05513603e747001
-SHA1: 632befde4982527dd30750b4c9c570c6d7cb22ff
-SHA256: fccc09d2c1ec990ea3b5c1d686dc36238a8ff4fd947d3c1aeceece4491704bb5
-SHA512: 26c44ede2a06b14da81859fbd076ec45319c87ca04ffd01d9b647973b4d2182ec6ebfd2b5f4150bdfd7a0a5ac682a98b00434b814718999c749f5fe95a1bcc0f
-Section: King
-Description: 自动匹配最近连接过的 VPN：按需为指定 App 自动连接或断开，支持 Wi-Fi 例外与手动连接保护。
-Name: AutoVPN Control
-Author: King
-
 Package: byg.iosios.net.smartbatteryios15
 Architecture: iphoneos-arm64
 Version: 1.6
@@ -33,6 +16,23 @@ Name: SmartBattery省电插件-Rootless
 Author: EliasSfeir, King
 Sponsor: 搬运工
 Icon: https://chinesebuilding.club/pic/cydia.png
+
+Package: com.15set.autovpncontrol
+Architecture: iphoneos-arm64e
+Version: 0.4.35-buffer+help1
+Maintainer: King
+Installed-Size: 524
+Depends: mobilesubstrate, preferenceloader
+Filename: debs/com.15set.autovpncontrol_0.4.35-buffer_help1_iphoneos-arm64e.deb
+Size: 75148
+MD5sum: 0b6a553360ece551d73d072870741773
+SHA1: 059fdf8fea186eef6723462e5197a68df84c6e74
+SHA256: e811984a97f5d3f4b3dd2347e75ffb4948b2660410328e109617c447ee240759
+SHA512: f7985be1dabd169d4f59a159ba2a3c47ea3b1cf9b61b103e5809c4e24fba6eafd254491d32d8f9efa756eb410947c9b687c9b718db10d36635255867aae37b63
+Section: King
+Description: 自动匹配最近连接过的 VPN：按需为指定 App 自动连接或断开，支持 Wi-Fi 例外与手动连接保护。
+Name: AutoVPN Control
+Author: King
 
 Package: com.be-huge.insulation
 Architecture: iphoneos-arm64e
