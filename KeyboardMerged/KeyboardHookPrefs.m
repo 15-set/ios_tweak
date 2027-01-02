@@ -17,7 +17,6 @@
 @interface KeyboardHookRootListController : PSListController
 @end
 
-static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.baiy.keyboardhook.plist";
 static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off";
 
 @implementation KeyboardHookRootListController
@@ -31,39 +30,33 @@ static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preference
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath];
-    id value = dict[key];
-    if ([key isEqualToString:@"enableGlassBoard"] && value == nil) {
+    NSString *defaults = [specifier propertyForKey:@"defaults"];
+    if ([key isEqualToString:@"enableGlassBoard"]) {
         BOOL markerExists = [[NSFileManager defaultManager] fileExistsAtPath:kGlassOffMarker];
-        if (markerExists) value = @NO;
+        return @(markerExists ? NO : YES);
     }
+    id value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)defaults);
     if (value == nil) value = [specifier propertyForKey:@"default"];
     return value ?: @NO;
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
-    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:kPrefsPath];
-    if (dict == nil) dict = [NSMutableDictionary dictionary];
-    if (key != nil && value != nil) {
-        [dict setObject:value forKey:key];
-        [dict writeToFile:kPrefsPath atomically:YES];
+    NSString *defaults = [specifier propertyForKey:@"defaults"];
+    if (key != nil && defaults != nil && value != nil) {
+        CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)defaults);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)defaults);
     }
     if ([key isEqualToString:@"enableGlassBoard"]) {
         NSFileManager *fm = [NSFileManager defaultManager];
         if ([value boolValue]) {
-            if ([fm fileExistsAtPath:kGlassOffMarker]) {
-                [fm removeItemAtPath:kGlassOffMarker error:nil];
-            }
-        } else {
-            if (![fm fileExistsAtPath:kGlassOffMarker]) {
-                [fm createFileAtPath:kGlassOffMarker contents:[NSData data] attributes:nil];
-            }
+            if ([fm fileExistsAtPath:kGlassOffMarker]) [fm removeItemAtPath:kGlassOffMarker error:nil];
+        } else if (![fm fileExistsAtPath:kGlassOffMarker]) {
+            [fm createFileAtPath:kGlassOffMarker contents:[NSData data] attributes:nil];
         }
     }
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         CFSTR("com.baiy.keyboardhook/ReloadPrefs"),
-                                         NULL, NULL, YES);
+                                         CFSTR("com.baiy.keyboardhook/ReloadPrefs"), NULL, NULL, YES);
 }
 
 @end
