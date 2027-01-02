@@ -35,7 +35,7 @@ static NSString *const kGlassOffMarker = @"/var/mobile/Library/Preferences/com.b
         BOOL markerExists = [[NSFileManager defaultManager] fileExistsAtPath:kGlassOffMarker];
         return @(markerExists ? NO : YES);
     }
-    id value = CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)defaults);
+    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)defaults));
     if (value == nil) value = [specifier propertyForKey:@"default"];
     return value ?: @NO;
 }
