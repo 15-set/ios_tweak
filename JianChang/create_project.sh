@@ -1479,7 +1479,7 @@ cat > "$DEST/prefs/JianChangPrefs.xm" <<'JC_EOF'
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout",@"JCForceOnce136"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
@@ -1541,7 +1541,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>桌面预热打开后，每次注销/重启后首次进入空闲桌面都会尝试一次。微信预热为独立开关，默认关闭，使用 QQ 成功版的安全门控；打开后在微信进入前台时尝试静默预热。</string>
+			<string>桌面预热打开后，每次注销/重启后首次进入空闲桌面都会尝试一次。微信按 QQ 成功案例使用相同的静默预热与触摸让出门控，在微信进程内默认启用。</string>
 			<key>label</key>
 			<string>键畅 · D0138</string>
 		</dict>
@@ -1556,18 +1556,6 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<string>JCDesktop135</string>
 			<key>label</key>
 			<string>桌面预热</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCWeChatWarm</string>
-			<key>label</key>
-			<string>微信预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>

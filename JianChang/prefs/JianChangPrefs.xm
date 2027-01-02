@@ -68,7 +68,7 @@
 }
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout",@"JCForceOnce136"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];

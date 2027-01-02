@@ -5,7 +5,6 @@
 + (id)remoteKeyboardWindowForScreen:(UIScreen *)screen create:(BOOL)create;
 @end
 static NSString *const JCQuietKey=@"com.local.jianchang.d01";
-static BOOL wechatPrewarmEnabled(void){Boolean valid=false;Boolean value=CFPreferencesGetAppBooleanValue(CFSTR("JCWeChatWarm"),CFSTR("com.local.jianchang"),&valid);return valid&&value;}
 static UIWindow *keyboardSurface(BOOL create){Class c=NSClassFromString(@"UIRemoteKeyboardWindow");if(![c respondsToSelector:@selector(remoteKeyboardWindowForScreen:create:)])return nil;UIWindow *w=[c remoteKeyboardWindowForScreen:UIScreen.mainScreen create:create];if(![w isKindOfClass:c]||!w.isKindOfClass:UIWindow.class||w.screen!=UIScreen.mainScreen||w.isKeyWindow)return nil;return w;}
 #include "gate.h"
 static BOOL editing(UIView *v){if(v.isFirstResponder&&[v conformsToProtocol:@protocol(UIKeyInput)])return YES;for(UIView *s in v.subviews)if(editing(s))return YES;return NO;}
@@ -29,4 +28,4 @@ static JCDRunnerMini *runner;
 -(void)didShow:(NSNotification*)n{if(phase!=1||!probe.isFirstResponder)return;if(![self intact]){[self stop];return;}phase=2;[self testBottom];[self considerEarlyRelease];if(done)return;hold=dispatch_block_create(0,^{[runner releaseProbeEarly:NO];});dispatch_after(dispatch_time(DISPATCH_TIME_NOW,850*NSEC_PER_MSEC),dispatch_get_main_queue(),hold);}
 -(void)didHide:(NSNotification*)n{if(phase)[self stop];}
 @end
-__attribute__((constructor)) static void setup(void){dispatch_async(dispatch_get_main_queue(),^{NSString *b=NSBundle.mainBundle.bundleIdentifier;BOOL normal=[b isEqual:@"com.tencent.mqq"]||[b isEqual:@"com.openminis.app"];BOOL wx=[b isEqual:@"com.tencent.xin"]&&wechatPrewarmEnabled();if(!normal&&!wx)return;runner=[JCDRunnerMini new];[NSNotificationCenter.defaultCenter addObserver:runner selector:@selector(active:) name:UIApplicationDidBecomeActiveNotification object:nil];[runner active:nil];});}
+__attribute__((constructor)) static void setup(void){dispatch_async(dispatch_get_main_queue(),^{if(![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.tencent.xin"])return;runner=[JCDRunnerMini new];[NSNotificationCenter.defaultCenter addObserver:runner selector:@selector(active:) name:UIApplicationDidBecomeActiveNotification object:nil];[runner active:nil];});}
