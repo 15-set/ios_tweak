@@ -1455,31 +1455,9 @@ cat > "$DEST/prefs/JianChangPrefs.xm" <<'JC_EOF'
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)requestDesktopWakeOnce:(id)sender {
-    CFStringRef domain=CFSTR("com.local.jianchang");
-    CFPreferencesAppSynchronize(domain);
-    Boolean valid=false;
-    BOOL enabled=CFPreferencesGetAppBooleanValue(CFSTR("JCDesktop135"),domain,&valid);
-    if(valid&&!enabled){
-        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"桌面预热已关闭" message:@"请先打开“桌面预热”，再登记下次注销后的唤醒请求。" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return;
-    }
-    CFPreferencesSetAppValue(CFSTR("JCForceOnce136"),kCFBooleanTrue,domain);
-    CFPreferencesAppSynchronize(domain);
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"一次性桌面唤醒" message:@"已登记：下次注销后，首次进入空闲桌面时唤醒并收起键盘一次。" preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-- (void)setWeChatPrewarm:(id)sender {
-    UISwitch *sw=(UISwitch *)sender;
-    CFPreferencesSetAppValue(CFSTR("JCWeChatWarm"),sw.on?kCFBooleanTrue:kCFBooleanFalse,CFSTR("com.local.jianchang"));
-    CFPreferencesAppSynchronize(CFSTR("com.local.jianchang"));
-}
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout",@"JCForceOnce136"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
@@ -1541,7 +1519,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>桌面预热打开后，每次注销/重启后首次进入空闲桌面都会尝试一次。微信按 QQ 成功案例使用相同的静默预热与触摸让出门控，在微信进程内默认启用。</string>
+			<string>打开“注销后桌面唤醒”后，每次注销或重启后首次进入空闲桌面都会尝试唤醒并收起键盘一次；关闭则停止。微信在微信进程内默认使用 QQ 成功案例的静默预热与触摸让出逻辑。</string>
 			<key>label</key>
 			<string>键畅 · D0138</string>
 		</dict>
@@ -1553,15 +1531,15 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
-			<string>JCDesktop135</string>
+			<string>JCLogoutDeskWake</string>
 			<key>label</key>
-			<string>桌面预热</string>
+			<string>注销后桌面唤醒</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>showResult:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>查看上次结果</string>
 		</dict>
