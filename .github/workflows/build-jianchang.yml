@@ -102,7 +102,7 @@ jobs:
           chk arm64e/JianChangDesktopWake.dylib
           chk arm64e/JCDoubaoHome.dylib
           mkdir -p out
-          cp arm64/JianChang* out/
+          cp arm64/JianChang* arm64/JCDoubaoHome.dylib out/
           for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDesktopWake.dylib JCDoubaoHome.dylib; do
             mv out/$f out/$f.arm64
             cp arm64e/$f out/$f.arm64e
