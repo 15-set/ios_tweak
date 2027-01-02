@@ -10,7 +10,6 @@ on:
       - 'insulation.plist'
       - 'InsulationPrefs/**'
       - 'layout/**'
-      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 concurrency:
