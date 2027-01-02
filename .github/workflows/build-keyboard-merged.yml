@@ -15,9 +15,9 @@ jobs:
       - name: Install ldid
         run: |
           set -e
-          brew install ldid
-          command -v ldid
-          ldid --help >/dev/null 2>&1 || true
+          curl -L --fail --silent --show-error https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o /tmp/ldid
+          chmod +x /tmp/ldid
+          echo /tmp >> "$GITHUB_PATH"
 
       - name: Build Preferences.framework link stub
         working-directory: KeyboardMerged
