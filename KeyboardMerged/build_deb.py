@@ -172,12 +172,13 @@ def main():
     keys = [i.get("key") for i in root["items"]]
     assert "enableGlassBoard" in keys and "enableSystemKeyboardCorner" not in keys and "systemKeyboardCornerRadius" not in keys
     print("  Root.plist: enableGlassBoard present, old system corner removed, items", len(keys))
-    assert b"Package: com.yourepo.axs.keyboardhook" in gzip.decompress(p["control.tar.gz"])
-    assert b"Name: KeyboardPro" in gzip.decompress(p["control.tar.gz"])
-    assert b"Author: baiy, King" in gzip.decompress(p["control.tar.gz"])
-    assert b"Description: 自定义系统与微信输入法的外观" in gzip.decompress(p["control.tar.gz"])
-    assert b"KeyboardMerged/assets/KeyboardProIcon.png" in gzip.decompress(p["control.tar.gz"])
-    assert b"firmware" not in gzip.decompress(p["control.tar.gz"])
+    control_text = gzip.decompress(p["control.tar.gz"]).decode("utf-8")
+    assert "Package: com.yourepo.axs.keyboardhook" in control_text
+    assert "Name: KeyboardPro" in control_text
+    assert "Author: baiy, King" in control_text
+    assert "Description: 自定义系统与微信输入法的外观" in control_text
+    assert "KeyboardMerged/assets/KeyboardProIcon.png" in control_text
+    assert "firmware" not in control_text
     print("  control: single substrate dep, no firmware, Conflicts includes kbrc")
     for k in ("Keyboardhook.dylib", "kbrc.dylib", "keyboardhook"):
         binpath = [n for n in content if n.endswith("/" + k)][0]
