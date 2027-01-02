@@ -5,7 +5,7 @@
 + (id)remoteKeyboardWindowForScreen:(UIScreen *)screen create:(BOOL)create;
 @end
 static NSString *const JCQuietKey=@"com.local.jianchang.d01";
-static UIWindow *keyboardSurface(BOOL create){Class c=NSClassFromString(@"UIRemoteKeyboardWindow");if(![c respondsToSelector:@selector(remoteKeyboardWindowForScreen:create:)])return nil;UIWindow *w=[c remoteKeyboardWindowForScreen:UIScreen.mainScreen create:create];if(![w isKindOfClass:c]||!w.isKindOfClass:UIWindow.class||w.screen!=UIScreen.mainScreen||w.isKeyWindow)return nil;return w;}
+static UIWindow *keyboardSurface(BOOL create){Class c=NSClassFromString(@"UIRemoteKeyboardWindow");if(![c respondsToSelector:@selector(remoteKeyboardWindowForScreen:create:)])return nil;UIWindow *w=[c remoteKeyboardWindowForScreen:UIScreen.mainScreen create:create];if(![w isKindOfClass:c]||![w isKindOfClass:UIWindow.class]||w.screen!=UIScreen.mainScreen||w.isKeyWindow)return nil;return w;}
 #include "gate.h"
 static BOOL editing(UIView *v){if(v.isFirstResponder&&[v conformsToProtocol:@protocol(UIKeyInput)])return YES;for(UIView *s in v.subviews)if(editing(s))return YES;return NO;}
 @interface JCDRunnerMini:NSObject<UIGestureRecognizerDelegate>
