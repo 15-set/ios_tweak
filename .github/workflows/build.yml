@@ -335,6 +335,7 @@ jobs:
           name: insulation-${{ matrix.scheme }}
           path: packages/*.deb
           if-no-files-found: error
+          retention-days: 14
 
       # 把 deb 发布到独立分支, 便于用 raw.githubusercontent.com 匿名下载(artifact 下载需登录)
       - name: 发布 deb 到 artifacts 分支
