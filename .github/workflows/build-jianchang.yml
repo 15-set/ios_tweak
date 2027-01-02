@@ -2,6 +2,9 @@ name: Build JianChang rootless
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - jianchang-d0136-panel-arm64e
 
 permissions:
   contents: read
