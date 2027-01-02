@@ -17,7 +17,7 @@
 @interface KeyboardHookRootListController : PSListController
 @end
 
-static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off";
+static NSString *const kGlassOffMarker = @"/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off";
 
 @implementation KeyboardHookRootListController
 

@@ -10,7 +10,7 @@ import hashlib, os, struct, sys
 BASE = r"C:\Users\Administrator\WorkBuddy\2026-12-03-10-22-08\work\kbrc_merge"
 KBRC = os.path.join(BASE, "kbrc", "root", "Library", "MobileSubstrate", "DynamicLibraries", "kbrc.dylib")
 KBHOOK = os.path.join(BASE, "kbhook", "root", "var", "jb", "Library", "MobileSubstrate", "DynamicLibraries", "Keyboardhook.dylib")
-MARKER = b"/var/jb/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off\0"
+MARKER = b"/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off\0"
 MODE = b"r\0"
 
 def slices(d):

@@ -3,10 +3,6 @@ name: Build Keyboardhook GlassBoard Merged
 on:
   workflow_dispatch:
 
-concurrency:
-  group: build-keyboard-merged
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
