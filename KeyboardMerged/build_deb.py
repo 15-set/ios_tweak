@@ -136,11 +136,12 @@ def main():
         else:
             assert os.path.isfile(src), src
             payloads[name] = open(src, "rb").read()
-    # build dirs
+    # build dirs（跳过 name 的前导 '.'，统一输出 ./var/... 风格，避免 ././var 双前缀）
     dirs = set()
     for name in payloads:
+        seg = name[2:] if name.startswith("./") else name
         p = "./"
-        for part in name.split("/")[:-1]:
+        for part in seg.split("/")[:-1]:
             p += part + "/"
             dirs.add(p)
     members = [(d, None, 0o755) for d in sorted(dirs)]
