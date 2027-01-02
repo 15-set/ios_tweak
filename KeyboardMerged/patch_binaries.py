@@ -125,17 +125,15 @@ def verify_cd(d, so, label):
         print(f"  {label} CD {hex(typ)}: {ncode}/{ncode} pages OK")
 
 def cave_ctor_bytes(cave_vm, guard_vm, ctor_vm, arm64e):
-    skip = cave_vm + 24
+    # Keep the caller's signed LR on the stack across BL; x9/x10 are volatile.
+    disabled = cave_vm + 16
     ins = [
-        b"\xaa\x03\x00\x91",                       # mov x9, x30 (save original LR, PAC-signed on arm64e)
-        bl(cave_vm + 4, guard_vm),                 # bl _kbrc_guardTripped -> 1 if disabled (marker exists)
-        struct.pack("<I", 0x35000000 | (((skip - (cave_vm + 8)) >> 2) & 0x7ffff) << 5),  # cbnz w0, skip (disabled -> skip ctor)
-        b"\xf9\x7b\xbf\xa9",                       # stp x29, x9, [sp, #-0x10]! (replay original prologue)
-        struct.pack("<I", 0x14000000 | (((ctor_vm + (8 if arm64e else 4) - (cave_vm + 16)) >> 2) & 0x3ffffff)),
-        b"\xfe\x01\x00\x91",                       # mov x30, x9 (restore LR)
-        # arm64e: LR was signed by pacibsp at ctor entry -> MUST retab to authenticate;
-        # arm64: no PAC -> plain ret. (0xD60B5FD6 was an undefined instruction = SIGILL crash!)
-        b"\xff\x0b\x5f\xd6" if arm64e else b"\xc0\x03\x5f\xd6",  # retab / ret
+        b"\xfd\x7b\xbf\xa9",                       # stp x29, x30, [sp, #-0x10]!
+        bl(cave_vm + 4, guard_vm),                 # guard; x9/x10 cannot hold LR across BL
+        struct.pack("<I", 0x34000000 | (((disabled - (cave_vm + 8)) >> 2) & 0x7ffff) << 5),  # cbz w0, disabled
+        struct.pack("<I", 0x14000000 | (((ctor_vm + (8 if arm64e else 4) - (cave_vm + 12)) >> 2) & 0x3ffffff)),
+        b"\xfd\x7b\xc1\xa8",                       # ldp x29, x30, [sp], #0x10
+        b"\xff\x0f\x5f\xd6" if arm64e else b"\xc0\x03\x5f\xd6",  # retab / ret
     ]
     return b"".join(ins)
 
