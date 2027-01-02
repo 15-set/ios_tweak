@@ -45,13 +45,13 @@ PL_ENTRY = {
 FILES = [
     ("./var/jb/Library/MobileSubstrate/DynamicLibraries/Keyboardhook.dylib", os.path.join(ROOT, "bin", "Keyboardhook.dylib"), 0o755),
     ("./var/jb/Library/MobileSubstrate/DynamicLibraries/Keyboardhook.plist",
-     os.path.join(BASE, "kbhook", "root", "var", "jb", "Library", "MobileSubstrate", "DynamicLibraries", "Keyboardhook.plist"), 0o644),
+     os.path.join(ROOT, "assets", "Keyboardhook.plist"), 0o644),
     ("./var/jb/Library/MobileSubstrate/DynamicLibraries/kbrc.dylib", os.path.join(ROOT, "bin", "kbrc.dylib"), 0o755),
     ("./var/jb/Library/MobileSubstrate/DynamicLibraries/kbrc.plist", os.path.join(ROOT, "bin", "kbrc.plist"), 0o644),
     ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Info.plist", None, 0o644),
     ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Root.plist", os.path.join(ROOT, "Root.plist"), 0o644),
     ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/icon@2x.png",
-     os.path.join(BASE, "kbhook", "root", "var", "jb", "Library", "PreferenceBundles", "keyboardhook.bundle", "icon@2x.png"), 0o644),
+     os.path.join(ROOT, "assets", "icon@2x.png"), 0o644),
     ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/keyboardhook", PREFS_BIN, 0o755),
     ("./var/jb/Library/PreferenceLoader/Preferences/keyboardhook.plist", None, 0o644),
 ]
