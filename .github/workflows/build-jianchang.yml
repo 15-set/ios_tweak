@@ -17,6 +17,8 @@ jobs:
       IOS_SDK: iPhoneOS16.5.sdk
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: jianchang-d0136-panel-arm64e
 
       - name: Install dpkg and prebuilt ldid
         run: |
