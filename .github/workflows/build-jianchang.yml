@@ -1,106 +1,91 @@
-name: Build JianChang roothide
+name: Build JianChang rootless
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    runs-on: macos-15
+    env:
+      THEOS: ${{ github.workspace }}/theos-rootless
+      IOS_SDK: iPhoneOS16.5.sdk
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: jianchang-d0136-panel-arm64e
-          persist-credentials: false
-      - name: Verify sources and get iOS toolchain
-        working-directory: JianChang
-        shell: bash
+
+      - name: Install dpkg and prebuilt ldid
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import plistlib
-          r=plistlib.load(open("prefs/Resources/Root.plist","rb")); switches={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
-          assert switches=={"JCLogoutDeskWake":True},switches
-          assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
-          assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
-          assert "JCForceOnce136" not in open("DesktopWake.mm").read()
-          assert "com.tencent.xin" in open("WeChatMini.mm").read()
-          print("D0138 persistent logout wake switch and WeChat-only module verified")
-          PY
-          cat > /tmp/probe.c <<'EOF'
-          int call_one(int (*f)(int), int i) { return f(i)+1; }
-          EOF
-          chk() { python3 -c 'import sys,struct; t=struct.unpack_from("<I",open(sys.argv[1],"rb").read(),8)[0];print(sys.argv[1],hex(t));assert t==0x80000002' "$1"; }
-          probe() {
-            "$1" --version && "$1" -target arm64e-apple-ios15.0 -fptrauth-abi-version=0 -c /tmp/probe.c -o /tmp/probe.o && chk /tmp/probe.o
-          }
-          NEW=
-          for c in "$(dirname "$(command -v swiftc || echo /none)")/clang" /usr/share/swift/usr/bin/clang /usr/local/swift/usr/bin/clang; do
-            if test -x "$c" && probe "$c"; then NEW=$c; break; fi
-          done
-          if test -z "$NEW"; then
-            mkdir /tmp/swift6
-            curl -fsSL --retry 2 https://download.swift.org/swift-6.2-RELEASE/ubuntu2404/swift-6.2-RELEASE/swift-6.2-RELEASE-ubuntu24.04.tar.gz | tar xz -C /tmp/swift6 --strip-components=1
-            NEW=/tmp/swift6/usr/bin/clang
-            probe "$NEW"
-          fi
-          echo "NEW=$NEW" >> "$GITHUB_ENV"
-          mkdir /tmp/toolchain
-          curl -fsSL --retry 2 https://github.com/kabiroberai/swift-toolchain-linux/releases/download/v2.3.0/swift-5.8-ubuntu22.04.tar.xz | tar -xJ -C /tmp/toolchain
-          ls /tmp/toolchain/linux/iphone/bin
-          git clone -q -n --depth 1 --filter=tree:0 https://github.com/theos/sdks.git /tmp/sdks
-          git -C /tmp/sdks sparse-checkout set --no-cone /iPhoneOS16.5.sdk/
-          git -C /tmp/sdks checkout
-          git clone -q --depth 1 https://github.com/theos/logos.git /tmp/logos
-      - name: Cross compile arm64 and arm64e against iOS SDK
-        working-directory: JianChang
-        shell: bash
+          set -e
+          brew install dpkg || brew upgrade dpkg || true
+          curl -L --fail --silent --show-error https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64 -o /tmp/ldid
+          chmod +x /tmp/ldid
+          /tmp/ldid -h >/dev/null 2>&1 || true
+          echo /tmp >> "$GITHUB_PATH"
+
+      - name: Install Theos and iOS SDK
         run: |
-          set -euo pipefail
-          export BIN=/tmp/toolchain/linux/iphone/bin
-          export PATH=$BIN:$PATH
-          export LD_LIBRARY_PATH=/tmp/toolchain/linux/iphone/lib:${LD_LIBRARY_PATH:-}
-          C=$BIN/clang
-          $C --version
-          sdk=/tmp/sdks/iPhoneOS16.5.sdk
-          test -d $sdk/System/Library/Frameworks/UIKit.framework
-          perl /tmp/logos/bin/logos.pl Tweak.xm > Tweak.mm
-          perl /tmp/logos/bin/logos.pl prefs/JianChangPrefs.xm > Prefs.mm
-          chk() { python3 -c 'import sys,struct; t=struct.unpack_from("<I",open(sys.argv[1],"rb").read(),8)[0];print(sys.argv[1],hex(t));assert t==0x80000002' "$1"; }
-          $C -target arm64e-apple-ios15.0 -isysroot $sdk -dynamiclib /tmp/probe.o -o /tmp/probe.dylib
-          chk /tmp/probe.dylib
-          for arch in arm64 arm64e; do
-            mkdir -p $arch/Preferences.framework
-            common=(-target $arch-apple-ios15.0 -isysroot $sdk)
-            extra=()
-            if test "$arch" = arm64e; then extra=(-fptrauth-abi-version=0); fi
-            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DesktopWake.mm; do
-              obj=$arch/$(basename $src).o
-              env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
-              if test "$arch" = arm64e; then chk "$obj"; fi
-            done
-            flags=("${common[@]}" -framework Foundation -framework UIKit -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -lobjc)
-            $C "${flags[@]}" -dynamiclib -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences -o $arch/Preferences.framework/Preferences $arch/PreferencesStub.m.o
-            $C "${flags[@]}" -dynamiclib -install_name @loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib -lc++ -o $arch/JianChang.dylib $arch/Tweak.mm.o
-            $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
-            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangWeChat.dylib -o $arch/JianChangWeChat.dylib $arch/WeChatMini.mm.o
-            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDesktopWake.dylib -o $arch/JianChangDesktopWake.dylib $arch/DesktopWake.mm.o
-            file $arch/JianChang.dylib $arch/JianChangPrefs
-          done
-          chk arm64e/JianChang.dylib
-          chk arm64e/JianChangPrefs
-          chk arm64e/JianChangWeChat.dylib
-          chk arm64e/JianChangDesktopWake.dylib
-          mkdir -p out
-          cp arm64/JianChang* out/
-          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDesktopWake.dylib; do
-            mv out/$f out/$f.arm64
-            cp arm64e/$f out/$f.arm64e
-          done
-          sha256sum out/*
-      - uses: actions/upload-artifact@v4
+          set -e
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          git clone -n --depth 1 --filter=tree:0 https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set --no-cone "$IOS_SDK"
+          git checkout
+          mv "/tmp/sdks/$IOS_SDK" "$THEOS/sdks/$IOS_SDK"
+          echo "SDK: $THEOS/sdks/$IOS_SDK"
+
+      - name: Generate Preferences.framework link stub
+        working-directory: JianChang
+        run: |
+          set -e
+          SDK="$THEOS/sdks/$IOS_SDK"
+          CLANG="$(xcrun --sdk iphoneos -f clang)"
+          mkdir -p stubs/Preferences.framework
+          rm -f stubs/Preferences.framework/Preferences
+          "$CLANG" -isysroot "$SDK" -I stubs -miphoneos-version-min=15.0 \
+            -arch arm64 -fobjc-arc -dynamiclib \
+            -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences \
+            -o stubs/Preferences.framework/Preferences stubs/PreferencesStub.m \
+            -framework Foundation -framework UIKit
+          "$(xcrun -f lipo)" -info stubs/Preferences.framework/Preferences
+          nm -gU stubs/Preferences.framework/Preferences | grep -E "PSListController|PSSpecifier" | head
+
+      - name: Build and package rootless deb
+        working-directory: JianChang
+        run: |
+          set -o pipefail
+          export THEOS="$THEOS"
+          export THEOS_PACKAGE_SCHEME=rootless
+          make clean
+          make -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$RUNNER_TEMP/jc-build.log"
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/jc-pkg.log"
+          deb=$(ls -t packages/*.deb | head -1)
+          echo "DEB=$deb"
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb"
+
+      - name: Verify deb contents
+        working-directory: JianChang
+        run: |
+          set -e
+          deb=$(ls -t packages/*.deb | head -1)
+          rm -rf "$RUNNER_TEMP/jc-chk" && mkdir -p "$RUNNER_TEMP/jc-chk"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/jc-chk"
+          find "$RUNNER_TEMP/jc-chk" -type f | sort
+          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
+          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
+          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
+          test -f "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceLoader/Preferences/JianChang.plist"
+          plutil -p "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.plist"
+          otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib"
+          otool -L "$RUNNER_TEMP/jc-chk/var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs"
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: jianchang-ios15-linux
-          path: JianChang/out/*
+          name: jianchang-rootless-deb
+          path: JianChang/packages/*.deb
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
