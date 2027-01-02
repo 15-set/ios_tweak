@@ -3,6 +3,10 @@ name: Convert ClarifySR model
 on:
   workflow_dispatch:
 
+concurrency:
+  group: convert-model
+  cancel-in-progress: true
+
 jobs:
   convert:
     runs-on: macos-15
