@@ -1,1 +1,14 @@
-Run bash verify.sh and build-jianchang.yml. Device testing required: locked, home, early app launch, keyboard timeout, next unlock, switch off.
+交付前自检（源码静态 + 产物实证 + 真机）
+1. 源码静态：bash verify.sh 全部通过（注入范围/开关/版本/隔离 bundle/无锁无定时器/无危险路径/Doubao 策略回归门）
+2. 产物实证：bash verify.sh <artifact解包目录> 通过（12 个文件；arm64=0x0，arm64e=0x80000002 ptrauth ABI v0；
+   install_name 正确；依赖仅 /System/Library 与 /usr/lib，零第三方）
+3. CI：Build JianChang roothide 成功，artifact jianchang-ios15-linux 含 6 组件 × 2 架构
+4. 真机（iPhone 13 Pro Max / iOS 15.3.1 / RootHide）必测：
+   - 锁屏态：不预热、不亮屏、不误触
+   - 桌面空闲：注销后首次空闲桌面仅尝试一次；开关关闭后不再触发
+   - 微信：冷启动 400ms 后 settle，主窗口就绪即预热；TabBar 底部点击立即收起；上方点击提前让出；聊天输入框不长驻
+   - 豆包：冷启动主窗口慢时 3 秒内每 100ms 重试；就绪后预热；直接对话页弹出可预热；底部/上方触摸保护在 3 秒重试后仍有效
+   - 抖音极速版：隔离模块独立生效，不影响微信/豆包
+   - 键盘超时（3.3s）自动还原，无残留 probe、无可见键盘、无黑屏、无发热异常
+   - 关闭开关 / 卸载后行为回到原状
+5. 安装方式沿用既有流程（分架构取对应 dylib 放入 jbroot 对应目录，自行签名/respring）

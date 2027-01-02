@@ -19,7 +19,7 @@
     CFStringRef domain=CFSTR("com.local.jianchang");
     CFPreferencesAppSynchronize(domain);
     id result=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("JCWarmResult"),domain));
-    NSString *msg=[result isKindOfClass:[NSString class]]?result:@"暂无记录。请开启注销后拉起一次，再注销并解锁。";
+    NSString *msg=[result isKindOfClass:[NSString class]]?result:@"暂无记录。请开启「注销后桌面唤醒」，注销并解锁停在桌面后，再打开微信/豆包/抖音极速版，模块会自动尝试预热。";
     NSArray *parts=[msg componentsSeparatedByString:@"\n—— 详情 ——\n"];
     NSString *detail=parts.count==2?parts.lastObject:nil;
     NSString *summary=detail?parts.firstObject:msg;

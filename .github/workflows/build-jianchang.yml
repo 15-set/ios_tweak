@@ -29,9 +29,13 @@ jobs:
           assert "JCForceOnce136" not in open("DesktopWake.mm").read()
           assert "com.tencent.xin" in open("WeChatMini.mm").read()
           assert "com.ss.iphone.ugc.aweme.lite" in open("DouyinMini.mm").read()
-          assert "com.bot.doubao" in open("DoubaoMini.mm").read()
+          doubao = open("DoubaoMini.mm").read()
+          assert "com.bot.doubao" in doubao
+          assert "3.0" in doubao and "100*NSEC_PER_MSEC" in doubao
+          assert "start=CACurrentMediaTime()" in doubao and "CACurrentMediaTime()-start>4" in doubao
+          assert "settle" not in doubao
           assert "400*NSEC_PER_MSEC" in open("WeChatMini.mm").read()
-          print("D0138 persistent logout wake switch and WeChat-only module verified")
+          print("D0138 persistent logout wake switch and isolated WeChat/Douyin/Doubao modules verified")
           PY
           cat > /tmp/probe.c <<'EOF'
           int call_one(int (*f)(int), int i) { return f(i)+1; }
