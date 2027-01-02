@@ -28,6 +28,7 @@ jobs:
           assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
           assert "JCForceOnce136" not in open("DesktopWake.mm").read()
           assert "com.tencent.xin" in open("WeChatMini.mm").read()
+          assert "com.ss.iphone.ugc.aweme.lite" in open("DouyinMini.mm").read()
           print("D0138 persistent logout wake switch and WeChat-only module verified")
           PY
           cat > /tmp/probe.c <<'EOF'
@@ -77,7 +78,7 @@ jobs:
             common=(-target $arch-apple-ios15.0 -isysroot $sdk)
             extra=()
             if test "$arch" = arm64e; then extra=(-fptrauth-abi-version=0); fi
-            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DesktopWake.mm; do
+            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DouyinMini.mm DesktopWake.mm; do
               obj=$arch/$(basename $src).o
               env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
               if test "$arch" = arm64e; then chk "$obj"; fi
@@ -87,16 +88,18 @@ jobs:
             $C "${flags[@]}" -dynamiclib -install_name @loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib -lc++ -o $arch/JianChang.dylib $arch/Tweak.mm.o
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangWeChat.dylib -o $arch/JianChangWeChat.dylib $arch/WeChatMini.mm.o
+            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDouyin.dylib -o $arch/JianChangDouyin.dylib $arch/DouyinMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDesktopWake.dylib -o $arch/JianChangDesktopWake.dylib $arch/DesktopWake.mm.o
             file $arch/JianChang.dylib $arch/JianChangPrefs
           done
           chk arm64e/JianChang.dylib
           chk arm64e/JianChangPrefs
           chk arm64e/JianChangWeChat.dylib
+          chk arm64e/JianChangDouyin.dylib
           chk arm64e/JianChangDesktopWake.dylib
           mkdir -p out
           cp arm64/JianChang* out/
-          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDesktopWake.dylib; do
+          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDesktopWake.dylib; do
             mv out/$f out/$f.arm64
             cp arm64e/$f out/$f.arm64e
           done
