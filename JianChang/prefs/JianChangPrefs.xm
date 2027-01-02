@@ -44,9 +44,26 @@
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)requestDesktopWakeOnce:(id)sender {
+    CFStringRef domain=CFSTR("com.local.jianchang");
+    CFPreferencesAppSynchronize(domain);
+    Boolean valid=false;
+    BOOL enabled=CFPreferencesGetAppBooleanValue(CFSTR("JCDesktop135"),domain,&valid);
+    if(valid&&!enabled){
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"桌面预热已关闭" message:@"请先打开“桌面预热”，再登记下次注销后的唤醒请求。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    CFPreferencesSetAppValue(CFSTR("JCForceOnce136"),kCFBooleanTrue,domain);
+    CFPreferencesAppSynchronize(domain);
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"一次性桌面唤醒" message:@"已登记：下次注销后，首次进入空闲桌面时唤醒并收起键盘一次。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
-    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
+    for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])
         CFPreferencesSetAppValue((__bridge CFStringRef)key,NULL,domain);
     CFPreferencesAppSynchronize(domain);
     [self reloadSpecifiers];
