@@ -8,6 +8,10 @@ on:
       - '.github/workflows/build-weibo.yml'
   workflow_dispatch:
 
+concurrency:
+  group: build-weibo
+  cancel-in-progress: true
+
 jobs:
   build:
     # arm64e 的 ABI v2 只有 Apple clang(Xcode) 能产出，所以必须 macOS runner
