@@ -6,20 +6,20 @@ import gzip, hashlib, io, lzma, os, plistlib, struct, sys, tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(ROOT)
-OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-3_iphoneos-arm64.deb")
+OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-4_iphoneos-arm64.deb")
 PREFS_BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "compiled_keyboardhook")
 
 CONTROL = """Package: com.yourepo.axs.keyboardhook
 Architecture: iphoneos-arm64
 Name: KeyboardPro
-Version: 2.2-3
-Description: KeyboardPro：系统/微信输入法颜色、圆角、阴影、边框等自定义，并内置 GlassBoard 系统键盘效果；可在设置页一键开关 GlassBoard。
+Version: 2.2-4
+Description: 自定义系统与微信输入法的外观，包括颜色、按键样式、阴影、边框及圆角效果，并提供独立开关。
 Author: baiy, King <qiaozhani000@163.com>
 Section: Tweaks
 Depends: mobilesubstrate
 Recommends: preferenceloader
 Conflicts: lym.keyboardhook, com.tsangbaby.kbrc
-Icon: https://axs66.github.io/pro/icon/keyboardhook.png
+Icon: https://raw.githubusercontent.com/15-set/ios_tweak/keyboardpro-glassboard-231/KeyboardMerged/assets/KeyboardProIcon.png?v=2.2-4
 Maintainer: Axs <qiaozhani000@163.com>
 """
 
@@ -31,7 +31,7 @@ INFO_PLIST = {
     "CFBundlePackageType": "BNDL",
     "CFBundleShortVersionString": "2.2",
     "CFBundleSignature": "????",
-    "CFBundleVersion": "2.2-3",
+    "CFBundleVersion": "2.2-4",
     "CFBundleDisplayName": "KeyboardPro",
     "NSPrincipalClass": "KeyboardHookRootListController",
 }
@@ -175,11 +175,20 @@ def main():
     assert b"Package: com.yourepo.axs.keyboardhook" in gzip.decompress(p["control.tar.gz"])
     assert b"Name: KeyboardPro" in gzip.decompress(p["control.tar.gz"])
     assert b"Author: baiy, King" in gzip.decompress(p["control.tar.gz"])
+    assert b"Description: 自定义系统与微信输入法的外观" in gzip.decompress(p["control.tar.gz"])
+    assert b"KeyboardMerged/assets/KeyboardProIcon.png" in gzip.decompress(p["control.tar.gz"])
     assert b"firmware" not in gzip.decompress(p["control.tar.gz"])
     print("  control: single substrate dep, no firmware, Conflicts includes kbrc")
     for k in ("Keyboardhook.dylib", "kbrc.dylib", "keyboardhook"):
         binpath = [n for n in content if n.endswith("/" + k)][0]
         verify_cd(content[binpath], k)
+        sls = fat_slices(content[binpath])
+        assert {(x[0], x[1]) for x in sls} == {(0x0100000C, 0), (0x0100000C, 0x80000002)}
+    prefs = content["./var/jb/Library/PreferenceBundles/keyboardhook.bundle/keyboardhook"]
+    assert b"KeyboardHookRootListController" in prefs, "prefs controller class missing"
+    assert b"specifiers" in prefs and b"loadSpecifiersFromPlistName" in prefs, "prefs specifier loader missing"
+    assert plistlib.loads(content["./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Info.plist"])["CFBundleExecutable"] == "keyboardhook"
+    print("  prefs: controller class, specifiers loader, Info.plist executable OK")
     print("ALL CHECKS PASSED")
 
 if __name__ == "__main__":

@@ -22,12 +22,11 @@ static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preference
 
 @implementation KeyboardHookRootListController
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        [self loadSpecifiersFromPlistName:@"Root" target:self];
+- (NSArray *)specifiers {
+    if (_specifiers == nil) {
+        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
-    return self;
+    return _specifiers;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
