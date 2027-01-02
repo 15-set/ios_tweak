@@ -19,4 +19,8 @@
 请勿在临时输入框里输入内容。设置页「查看上次结果」可看桌面唤醒上次记录。
 
 【构建】GitHub Actions: Build JianChang roothide（push 本分支自动触发），产物 12 个文件（6 个组件 × arm64/arm64e）
-【自检】bash verify.sh（源码静态实证）；bash verify.sh <artifact解包目录> 追加 Mach-O 实证
+【deb 打包】CI 的 package job（macos-15）下载 12 个分架构产物，ldid -S 逐片签名后合并为 fat（arm64+arm64e），
+  按 RootHide 布局（Library/...，所有父目录 DIRTYPE，无根目录条目）打包为
+  com.local.jianchang_1.0.38-1_iphoneos-arm64e.deb，artifact 名 jianchang-deb-roothide。
+  本地复现：python3 pack_deb.py <12文件目录> out.deb --ldid <ldid路径>；python3 verify_deb.py out.deb
+【自检】bash verify.sh（源码静态实证）；bash verify.sh <artifact解包目录> 追加 Mach-O 实证；python3 verify_deb.py <deb>（deb 结构/签名实证）

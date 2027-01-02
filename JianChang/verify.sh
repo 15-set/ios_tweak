@@ -21,9 +21,11 @@ def read(rel):
 # 1) 当前分支文件清单（D0138 + 隔离豆包/微信/抖音模块）
 files = [
     "Makefile", "control", "JianChang.plist", "JianChangWeChat.plist",
-    "JianChangDouyin.plist", "JianChangDoubao.plist", "gate.h", "Tweak.xm",
+    "JianChangDouyin.plist", "JianChangDoubao.plist", "JianChangDesktopWake.plist",
+    "gate.h", "Tweak.xm",
     "WeChatMini.mm", "DouyinMini.mm", "DoubaoMini.mm", "DesktopWake.mm",
-    "postinst", "prerm", "prefs/Makefile", "prefs/JianChangPrefs.xm",
+    "postinst", "prerm", "pack_deb.py", "verify_deb.py",
+    "prefs/Makefile", "prefs/JianChangPrefs.xm",
     "prefs/Resources/Info.plist", "prefs/Resources/Root.plist",
     "prefs/Resources/JianChangEntry.plist",
     "stubs/Preferences/Preferences.h", "stubs/PreferencesStub.m",
@@ -46,7 +48,8 @@ def bundle_of(rel):
 if bundle_of("JianChangWeChat.plist") != "com.tencent.xin": fail("WeChat plist bundle mismatch")
 if bundle_of("JianChangDouyin.plist") != "com.ss.iphone.ugc.aweme.lite": fail("Douyin plist bundle mismatch")
 if bundle_of("JianChangDoubao.plist") != "com.bot.doubao": fail("Doubao plist bundle mismatch")
-print("2) injection scope OK (main = SpringBoard+Minis+Notes; WeChat/Douyin/Doubao isolated per-bundle)")
+if bundle_of("JianChangDesktopWake.plist") != "com.apple.springboard": fail("DesktopWake plist bundle mismatch")
+print("2) injection scope OK (main = SpringBoard+Minis+Notes; DesktopWake = SpringBoard; WeChat/Douyin/Doubao isolated per-bundle)")
 
 # 3) 设置面板：当前分支只保留“注销后桌面唤醒”主开关，默认开
 root_pl = plistlib.load(open(os.path.join(root, "prefs/Resources/Root.plist"), "rb"))

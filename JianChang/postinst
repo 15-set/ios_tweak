@@ -1,5 +1,14 @@
 #!/bin/sh
 set +e
 # 安装阶段不重启桌面：避免安装即 respring 引发循环；由用户自行 respring
-chmod 755 /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib || true
+# 六个可执行体：主 tweak、桌面唤醒、微信/抖音极速版/豆包三个隔离模块、设置面板
+for f in \
+  /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib \
+  /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChangDesktopWake.dylib \
+  /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChangWeChat.dylib \
+  /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChangDouyin.dylib \
+  /var/jb/Library/MobileSubstrate/DynamicLibraries/JianChangDoubao.dylib \
+  /var/jb/Library/PreferenceBundles/JianChangPrefs.bundle/JianChangPrefs; do
+  [ -f "$f" ] && chmod 755 "$f"
+done
 exit 0

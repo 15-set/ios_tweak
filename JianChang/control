@@ -2,7 +2,7 @@ Package: com.local.jianchang
 Name: JianChang
 Version: 1.0.38
 Architecture: iphoneos-arm64e
-Description: 键畅 · 解锁后一次性预热，支持可选静默模式。
+Description: 键畅 · 注销后桌面唤醒，微信/豆包/抖音极速版隔离键盘预热（RootHide）。
 Maintainer: King
 Author: King
 Section: Tweaks

@@ -21,12 +21,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import plistlib
+          import os, plistlib
           r=plistlib.load(open("prefs/Resources/Root.plist","rb")); switches={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
           assert switches=={"JCLogoutDeskWake":True},switches
           assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
           assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
           assert "JCForceOnce136" not in open("DesktopWake.mm").read()
+          dw=plistlib.load(open("JianChangDesktopWake.plist","rb"))
+          assert dw["Filter"]["Bundles"]==["com.apple.springboard"],dw
           assert "com.tencent.xin" in open("WeChatMini.mm").read()
           assert "com.ss.iphone.ugc.aweme.lite" in open("DouyinMini.mm").read()
           doubao = open("DoubaoMini.mm").read()
@@ -35,6 +37,7 @@ jobs:
           assert "start=CACurrentMediaTime()" in doubao and "CACurrentMediaTime()-start>4" in doubao
           assert "settle" not in doubao
           assert "400*NSEC_PER_MSEC" in open("WeChatMini.mm").read()
+          assert os.path.isfile("pack_deb.py") and os.path.isfile("verify_deb.py")
           print("D0138 persistent logout wake switch and isolated WeChat/Douyin/Doubao modules verified")
           PY
           cat > /tmp/probe.c <<'EOF'
@@ -118,3 +121,36 @@ jobs:
           path: JianChang/out/*
           if-no-files-found: error
           retention-days: 7
+
+  package:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: jianchang-doubao-wechat-stable-141
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: jianchang-ios15-linux
+          path: out
+      - name: Sign thin slices, merge fat binaries, build RootHide deb
+        working-directory: JianChang
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l ../out
+          curl -fsSL --retry 2 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64 -o /tmp/ldid
+          chmod +x /tmp/ldid
+          /tmp/ldid 2>&1 | head -2 || true
+          python3 pack_deb.py ../out ../dist/com.local.jianchang_1.0.38-1_iphoneos-arm64e.deb --ldid /tmp/ldid
+          python3 verify_deb.py ../dist/com.local.jianchang_1.0.38-1_iphoneos-arm64e.deb
+          sha256sum ../dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jianchang-deb-roothide
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+

@@ -3,6 +3,9 @@
 2. 产物实证：bash verify.sh <artifact解包目录> 通过（12 个文件；arm64=0x0，arm64e=0x80000002 ptrauth ABI v0；
    install_name 正确；依赖仅 /System/Library 与 /usr/lib，零第三方）
 3. CI：Build JianChang roothide 成功，artifact jianchang-ios15-linux 含 6 组件 × 2 架构
+   deb：python3 verify_deb.py <deb> 全过（ar 成员/control 1.0.38-1 iphoneos-arm64e/postinst+prerm 可执行无 killall/
+        无根目录条目/所有父目录 DIRTYPE/17 个文件无冲突/6 个 fat 二进制含 arm64+arm64e 且双片已签名/
+        仅系统依赖/5 个 Filter 各自正确/设置 bundle 与入口 plist 完整）；artifact 名 jianchang-deb-roothide
 4. 真机（iPhone 13 Pro Max / iOS 15.3.1 / RootHide）必测：
    - 锁屏态：不预热、不亮屏、不误触
    - 桌面空闲：注销后首次空闲桌面仅尝试一次；开关关闭后不再触发
@@ -11,4 +14,4 @@
    - 抖音极速版：隔离模块独立生效，不影响微信/豆包
    - 键盘超时（3.3s）自动还原，无残留 probe、无可见键盘、无黑屏、无发热异常
    - 关闭开关 / 卸载后行为回到原状
-5. 安装方式沿用既有流程（分架构取对应 dylib 放入 jbroot 对应目录，自行签名/respring）
+5. 安装：用 Filza/Sileo 安装 jianchang-deb-roothide 的 deb（RootHide 自动落 jbroot，无需手工拷贝），装后注销；或沿用既有分架构手工安装流程
