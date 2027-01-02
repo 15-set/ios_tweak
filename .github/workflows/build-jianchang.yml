@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - jianchang-wechat-firsttouch-139
+      - jianchang-doubao-wechat-stable-141
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: jianchang-wechat-firsttouch-139
+          ref: jianchang-doubao-wechat-stable-141
           persist-credentials: false
       - name: Verify sources and get iOS toolchain
         working-directory: JianChang
@@ -29,6 +29,8 @@ jobs:
           assert "JCForceOnce136" not in open("DesktopWake.mm").read()
           assert "com.tencent.xin" in open("WeChatMini.mm").read()
           assert "com.ss.iphone.ugc.aweme.lite" in open("DouyinMini.mm").read()
+          assert "com.bot.doubao" in open("DoubaoMini.mm").read()
+          assert "400*NSEC_PER_MSEC" in open("WeChatMini.mm").read()
           print("D0138 persistent logout wake switch and WeChat-only module verified")
           PY
           cat > /tmp/probe.c <<'EOF'
@@ -78,7 +80,7 @@ jobs:
             common=(-target $arch-apple-ios15.0 -isysroot $sdk)
             extra=()
             if test "$arch" = arm64e; then extra=(-fptrauth-abi-version=0); fi
-            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DouyinMini.mm DesktopWake.mm; do
+            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DouyinMini.mm DoubaoMini.mm DesktopWake.mm; do
               obj=$arch/$(basename $src).o
               env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
               if test "$arch" = arm64e; then chk "$obj"; fi
@@ -89,6 +91,7 @@ jobs:
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangWeChat.dylib -o $arch/JianChangWeChat.dylib $arch/WeChatMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDouyin.dylib -o $arch/JianChangDouyin.dylib $arch/DouyinMini.mm.o
+            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDoubao.dylib -o $arch/JianChangDoubao.dylib $arch/DoubaoMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDesktopWake.dylib -o $arch/JianChangDesktopWake.dylib $arch/DesktopWake.mm.o
             file $arch/JianChang.dylib $arch/JianChangPrefs
           done
@@ -96,10 +99,11 @@ jobs:
           chk arm64e/JianChangPrefs
           chk arm64e/JianChangWeChat.dylib
           chk arm64e/JianChangDouyin.dylib
+          chk arm64e/JianChangDoubao.dylib
           chk arm64e/JianChangDesktopWake.dylib
           mkdir -p out
           cp arm64/JianChang* out/
-          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDesktopWake.dylib; do
+          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDoubao.dylib JianChangDesktopWake.dylib; do
             mv out/$f out/$f.arm64
             cp arm64e/$f out/$f.arm64e
           done
