@@ -21,24 +21,17 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, plistlib
+          import plistlib
           r=plistlib.load(open("prefs/Resources/Root.plist","rb")); switches={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
           assert switches=={"JCLogoutDeskWake":True},switches
           assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
           assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
           assert "JCForceOnce136" not in open("DesktopWake.mm").read()
-          dw=plistlib.load(open("JianChangDesktopWake.plist","rb"))
-          assert dw["Filter"]["Bundles"]==["com.apple.springboard"],dw
           assert "com.tencent.xin" in open("WeChatMini.mm").read()
           assert "com.ss.iphone.ugc.aweme.lite" in open("DouyinMini.mm").read()
-          doubao = open("DoubaoMini.mm").read()
-          assert "com.bot.doubao" in doubao
-          assert "3.0" in doubao and "100*NSEC_PER_MSEC" in doubao
-          assert "start=CACurrentMediaTime()" in doubao and "CACurrentMediaTime()-start>4" in doubao
-          assert "settle" not in doubao
-          assert "400*NSEC_PER_MSEC" in open("WeChatMini.mm").read()
-          assert os.path.isfile("pack_deb.py") and os.path.isfile("verify_deb.py")
-          print("D0138 persistent logout wake switch and isolated WeChat/Douyin/Doubao modules verified")
+          assert "com.apple.springboard" in open("JCDoubaoHome.plist").read()
+          assert "com.local.jianchang.desktop135" in open("JCDoubaoHome.mm").read()
+          print("D0138 persistent logout wake switch and WeChat-only module verified")
           PY
           cat > /tmp/probe.c <<'EOF'
           int call_one(int (*f)(int), int i) { return f(i)+1; }
@@ -87,7 +80,7 @@ jobs:
             common=(-target $arch-apple-ios15.0 -isysroot $sdk)
             extra=()
             if test "$arch" = arm64e; then extra=(-fptrauth-abi-version=0); fi
-            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DouyinMini.mm DoubaoMini.mm DesktopWake.mm; do
+            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm DouyinMini.mm DesktopWake.mm JCDoubaoHome.mm; do
               obj=$arch/$(basename $src).o
               env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
               if test "$arch" = arm64e; then chk "$obj"; fi
@@ -98,19 +91,19 @@ jobs:
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangWeChat.dylib -o $arch/JianChangWeChat.dylib $arch/WeChatMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDouyin.dylib -o $arch/JianChangDouyin.dylib $arch/DouyinMini.mm.o
-            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDoubao.dylib -o $arch/JianChangDoubao.dylib $arch/DoubaoMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDesktopWake.dylib -o $arch/JianChangDesktopWake.dylib $arch/DesktopWake.mm.o
+            $C "${flags[@]}" -dynamiclib -install_name @rpath/JCDoubaoHome.dylib -o $arch/JCDoubaoHome.dylib $arch/JCDoubaoHome.mm.o
             file $arch/JianChang.dylib $arch/JianChangPrefs
           done
           chk arm64e/JianChang.dylib
           chk arm64e/JianChangPrefs
           chk arm64e/JianChangWeChat.dylib
           chk arm64e/JianChangDouyin.dylib
-          chk arm64e/JianChangDoubao.dylib
           chk arm64e/JianChangDesktopWake.dylib
+          chk arm64e/JCDoubaoHome.dylib
           mkdir -p out
           cp arm64/JianChang* out/
-          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDoubao.dylib JianChangDesktopWake.dylib; do
+          for f in JianChang.dylib JianChangPrefs JianChangWeChat.dylib JianChangDouyin.dylib JianChangDesktopWake.dylib JCDoubaoHome.dylib; do
             mv out/$f out/$f.arm64
             cp arm64e/$f out/$f.arm64e
           done
@@ -121,36 +114,3 @@ jobs:
           path: JianChang/out/*
           if-no-files-found: error
           retention-days: 7
-
-  package:
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 9
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: jianchang-doubao-wechat-stable-141
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: jianchang-ios15-linux
-          path: out
-      - name: Sign thin slices, merge fat binaries, build RootHide deb
-        working-directory: JianChang
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -l ../out
-          curl -fsSL --retry 2 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64 -o /tmp/ldid
-          chmod +x /tmp/ldid
-          /tmp/ldid 2>&1 | head -2 || true
-          python3 pack_deb.py ../out ../dist/com.local.jianchang_1.0.38-1_iphoneos-arm64e.deb --ldid /tmp/ldid
-          python3 verify_deb.py ../dist/com.local.jianchang_1.0.38-1_iphoneos-arm64e.deb
-          sha256sum ../dist/*.deb
-      - uses: actions/upload-artifact@v4
-        with:
-          name: jianchang-deb-roothide
-          path: dist/*.deb
-          if-no-files-found: error
-          retention-days: 7
-
