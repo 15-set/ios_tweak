@@ -22,7 +22,7 @@ static void report(NSString *text){
  CFPreferencesSetAppValue(CFSTR("JCWarmResult"),(__bridge CFStringRef)line,domain);
  CFPreferencesAppSynchronize(domain);
 }
-static BOOL enabled(void){Boolean valid=false;Boolean value=CFPreferencesGetAppBooleanValue(CFSTR("JCLogoutDeskWake"),domain,&valid);return !valid||value;}
+static BOOL enabled(void){Boolean valid=false;Boolean value=CFPreferencesGetAppBooleanValue(CFSTR("JCLogoutDeskWake"),domain,&valid);return valid?value:YES;}
 typedef NS_ENUM(int,State){Unknown,Locked,Cover,Busy,Home};
 static State state(void){
  @try{

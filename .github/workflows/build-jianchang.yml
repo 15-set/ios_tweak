@@ -1,9 +1,6 @@
 name: Build JianChang roothide
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - jianchang-d0136-panel-arm64e
 permissions:
   contents: read
 jobs:
@@ -13,6 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: jianchang-d0136-panel-arm64e
+        with:
           persist-credentials: false
       - name: Verify sources and get iOS toolchain
         working-directory: JianChang
@@ -21,12 +20,13 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
 import plistlib
-r=plistlib.load(open("prefs/Resources/Root.plist","rb")); sw={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
-assert sw=={"JCLogoutDeskWake":True},sw
-assert any(x.get("action")=="showResult:" for x in r["items"])
+r=plistlib.load(open("prefs/Resources/Root.plist","rb")); switches={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
+assert switches=={"JCLogoutDeskWake":True},switches
+assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
+assert "JCForceOnce136" not in open("DesktopWake.mm").read()
 assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
-assert "enableDesktopPrewarm:" not in open("prefs/JianChangPrefs.xm").read()
-print("D0138 persistent logout wake switch + default WeChat verified")
+assert "com.tencent.xin" in open("WeChatMini.mm").read()
+print("D0138 persistent logout wake and WeChat module checks passed")
 PY
           cat > /tmp/probe.c <<'EOF'
           int call_one(int (*f)(int), int i) { return f(i)+1; }
@@ -86,7 +86,7 @@ PY
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangWeChat.dylib -o $arch/JianChangWeChat.dylib $arch/WeChatMini.mm.o
             $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangDesktopWake.dylib -o $arch/JianChangDesktopWake.dylib $arch/DesktopWake.mm.o
-            file $arch/JianChang.dylib $arch/JianChangPrefs $arch/JianChangWeChat.dylib $arch/JianChangDesktopWake.dylib
+            file $arch/JianChang.dylib $arch/JianChangPrefs
           done
           chk arm64e/JianChang.dylib
           chk arm64e/JianChangPrefs

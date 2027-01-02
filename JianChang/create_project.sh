@@ -1519,7 +1519,7 @@ cat > "$DEST/prefs/Resources/Root.plist" <<'JC_EOF'
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>打开“注销后桌面唤醒”后，每次注销或重启后首次进入空闲桌面都会尝试唤醒并收起键盘一次；关闭则停止。微信在微信进程内默认使用 QQ 成功案例的静默预热与触摸让出逻辑。</string>
+			<string>打开“注销后桌面唤醒”后，每次注销/重启后首次进入空闲桌面都会尝试唤醒并收起键盘；关闭则停止。微信在微信进程内默认使用 QQ 成功案例的静默预热与触摸让出逻辑。</string>
 			<key>label</key>
 			<string>键畅 · D0138</string>
 		</dict>
