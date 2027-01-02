@@ -61,6 +61,11 @@
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)setWeChatPrewarm:(id)sender {
+    UISwitch *sw=(UISwitch *)sender;
+    CFPreferencesSetAppValue(CFSTR("JCWeChatWarm"),sw.on?kCFBooleanTrue:kCFBooleanFalse,CFSTR("com.local.jianchang"));
+    CFPreferencesAppSynchronize(CFSTR("com.local.jianchang"));
+}
 - (void)resetDefaults:(id)sender {
     CFStringRef domain=CFSTR("com.local.jianchang");
     for(NSString *key in @[@"JCEnabled",@"JCWarmOnce",@"JCBackground143",@"JCGlobal156",@"JCWait",@"JCLog",@"JCWarmResult",@"JCQuiet",@"JCEarly",@"JCInitOnce",@"JCRelay",@"JCOffer",@"JCNotesRelay",@"JCNotesOffer",@"JCNotesTrace120",@"JCIdleArm",@"JCMergeLayout"])

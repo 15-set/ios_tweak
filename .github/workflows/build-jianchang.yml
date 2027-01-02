@@ -16,7 +16,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash verify.sh
+          python3 - <<'PY'
+import plistlib
+r=plistlib.load(open("prefs/Resources/Root.plist","rb")); sw={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
+assert sw=={"JCDesktop135":True,"JCWeChatWarm":False},sw
+assert any(x.get("action")=="showResult:" for x in r["items"])
+assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
+print("D0138 persistent desktop + opt-in WeChat UI verified")
+PY
           cat > /tmp/probe.c <<'EOF'
           int call_one(int (*f)(int), int i) { return f(i)+1; }
           EOF
@@ -64,7 +71,7 @@ jobs:
             common=(-target $arch-apple-ios15.0 -isysroot $sdk)
             extra=()
             if test "$arch" = arm64e; then extra=(-fptrauth-abi-version=0); fi
-            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm; do
+            for src in stubs/PreferencesStub.m Tweak.mm Prefs.mm WeChatMini.mm; do
               obj=$arch/$(basename $src).o
               env -u LD_LIBRARY_PATH "$NEW" "${common[@]}" "${extra[@]}" -Os -fobjc-arc -fblocks -I stubs -Wno-unused-parameter -c "$src" -o "$obj"
               if test "$arch" = arm64e; then chk "$obj"; fi
@@ -73,13 +80,14 @@ jobs:
             $C "${flags[@]}" -dynamiclib -install_name /System/Library/PrivateFrameworks/Preferences.framework/Preferences -o $arch/Preferences.framework/Preferences $arch/PreferencesStub.m.o
             $C "${flags[@]}" -dynamiclib -install_name @loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/JianChang.dylib -lc++ -o $arch/JianChang.dylib $arch/Tweak.mm.o
             $C "${flags[@]}" -bundle -F$arch -framework Preferences -lc++ -o $arch/JianChangPrefs $arch/Prefs.mm.o
-            file $arch/JianChang.dylib $arch/JianChangPrefs
+            $C "${flags[@]}" -dynamiclib -install_name @rpath/JianChangMini.dylib -o $arch/JianChangMini.dylib $arch/WeChatMini.mm.o
+            file $arch/JianChang.dylib $arch/JianChangPrefs $arch/JianChangMini.dylib
           done
           chk arm64e/JianChang.dylib
           chk arm64e/JianChangPrefs
           mkdir -p out
           cp arm64/JianChang* out/
-          for f in JianChang.dylib JianChangPrefs; do
+          for f in JianChang.dylib JianChangPrefs JianChangMini.dylib; do
             mv out/$f out/$f.arm64
             cp arm64e/$f out/$f.arm64e
           done

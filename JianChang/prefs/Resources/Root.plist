@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>修改后请注销。接力仅限静默预热和立即档。解锁后先打开已选应用，桌面未请求时才尝试一次。触摸或已有输入则放弃。实验可能出现键盘闪动。</string>
+			<string>桌面预热打开后，每次注销/重启后首次进入空闲桌面都会尝试一次。微信预热为独立开关，默认关闭，使用 QQ 成功版的安全门控；打开后在微信进入前台时尝试静默预热。</string>
 			<key>label</key>
-			<string>键畅 1.0.38 · 备忘录早触诊断</string>
+			<string>键畅 · D0138</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -20,9 +20,9 @@
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
-			<string>JCEnabled</string>
+			<string>JCDesktop135</string>
 			<key>label</key>
-			<string>启用键畅</string>
+			<string>桌面预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -32,121 +32,17 @@
 			<key>defaults</key>
 			<string>com.local.jianchang</string>
 			<key>key</key>
-			<string>JCWarmOnce</string>
+			<string>JCWeChatWarm</string>
 			<key>label</key>
-			<string>注销后拉起一次</string>
+			<string>微信预热</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCQuiet</string>
-			<key>label</key>
-			<string>静默预热（实验）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCInitOnce</string>
-			<key>label</key>
-			<string>提前初始化键盘（实验）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCRelay</string>
-			<key>label</key>
-			<string>Minis Pro 接力（实验）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCNotesRelay</string>
-			<key>label</key>
-			<string>备忘录接力（实验）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSegmentCell</string>
-			<key>default</key>
-			<string>0</string>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCWait</string>
-			<key>validTitles</key>
-			<array>
-				<string>立即</string>
-				<string>0.5 秒</string>
-				<string>1 秒</string>
-				<string>2 秒</string>
-			</array>
-			<key>validValues</key>
-			<array>
-				<string>0</string>
-				<string>0.5</string>
-				<string>1</string>
-				<string>2</string>
-			</array>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>仅记录最近一次状态。收到显示通知不代表键盘肉眼可见，也不能确认微信输入法已就绪。</string>
-			<key>label</key>
-			<string>上次预热</string>
-		</dict>
-		<dict>
+			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>showResult:</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>查看上次结果</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.local.jianchang</string>
-			<key>key</key>
-			<string>JCLog</string>
-			<key>label</key>
-			<string>额外写入系统日志</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>resetDefaults:</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>恢复默认</string>
 		</dict>
 	</array>
 	<key>title</key>
