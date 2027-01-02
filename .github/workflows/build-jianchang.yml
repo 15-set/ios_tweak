@@ -2,6 +2,9 @@ name: Build JianChang rootless
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - jianchang-wechat-firsttouch-139
 
 permissions:
   contents: read
