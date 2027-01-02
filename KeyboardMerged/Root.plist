@@ -69,6 +69,20 @@
 			<string>系统键盘圆角与磨砂玻璃</string>
 		</dict>
 		<dict>
+			<key>PostNotification</key>
+			<string>com.baiy.keyboardhook/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.baiy.keyboardhook</string>
+			<key>key</key>
+			<string>enableGlassBoard</string>
+			<key>label</key>
+			<string>启用系统键盘圆角与磨砂玻璃</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>

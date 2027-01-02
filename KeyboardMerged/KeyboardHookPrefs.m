@@ -17,8 +17,8 @@
 @interface KeyboardHookRootListController : PSListController
 @end
 
-static NSString *const kPrefsPath = @"/var/jb/var/mobile/Library/Preferences/com.baiy.keyboardhook.plist";
-static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off";
+static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.baiy.keyboardhook.plist";
+static NSString *const kGlassOffMarker = @"/var/mobile/Library/Preferences/com.baiy.keyboardhook.glass_off";
 
 @implementation KeyboardHookRootListController
 
@@ -31,16 +31,13 @@ static NSString *const kGlassOffMarker = @"/var/jb/var/mobile/Library/Preference
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
-    if ([key isEqualToString:@"enableGlassBoard"]) {
-        // 标记文件是 GlassBoard 启用状态的唯一真相源：存在 = 关闭
-        BOOL markerExists = [[NSFileManager defaultManager] fileExistsAtPath:kGlassOffMarker];
-        return @(markerExists ? NO : YES);
-    }
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath];
     id value = dict[key];
-    if (value == nil) {
-        value = [specifier propertyForKey:@"default"];
+    if ([key isEqualToString:@"enableGlassBoard"] && value == nil) {
+        BOOL markerExists = [[NSFileManager defaultManager] fileExistsAtPath:kGlassOffMarker];
+        if (markerExists) value = @NO;
     }
+    if (value == nil) value = [specifier propertyForKey:@"default"];
     return value ?: @NO;
 }
 
