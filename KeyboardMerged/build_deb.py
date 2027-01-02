@@ -6,13 +6,13 @@ import gzip, hashlib, io, lzma, os, plistlib, struct, sys, tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(ROOT)
-OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-1_iphoneos-arm64.deb")
+OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-2_iphoneos-arm64.deb")
 PREFS_BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "compiled_keyboardhook")
 
 CONTROL = """Package: com.yourepo.axs.keyboardhook
 Architecture: iphoneos-arm64
 Name: Keyboard 系统输入法自定义 (GlassBoard)
-Version: 2.2-1
+Version: 2.2-2
 Description: 系统/微信输入法颜色、圆角、阴影、边框等自定义，并内置 GlassBoard 系统键盘按键圆角、面板顶部圆角与磨砂玻璃质感；可在设置页一键开关 GlassBoard 效果。
 Author: baiy <qiaozhani000@163.com>
 Section: Tweaks
