@@ -6,20 +6,20 @@ import gzip, hashlib, io, lzma, os, plistlib, struct, sys, tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(ROOT)
-OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-5_iphoneos-arm64e.deb")
+OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-6_iphoneos-arm64e.deb")
 PREFS_BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "compiled_keyboardhook")
 
 CONTROL = """Package: com.yourepo.axs.keyboardhook
 Architecture: iphoneos-arm64e
 Name: KeyboardPro
-Version: 2.2-5
+Version: 2.2-6
 Description: 自定义系统与微信输入法的外观，包括颜色、按键样式、阴影、边框及圆角效果，并提供独立开关。
 Author: baiy, King <qiaozhani000@163.com>
 Section: Tweaks
 Depends: mobilesubstrate
 Recommends: preferenceloader
 Conflicts: lym.keyboardhook, com.tsangbaby.kbrc
-Icon: https://raw.githubusercontent.com/15-set/ios_tweak/keyboardpro-glassboard-231/KeyboardMerged/assets/KeyboardProIcon.png?v=2.2-5
+Icon: https://raw.githubusercontent.com/15-set/ios_tweak/keyboardpro-glassboard-231/KeyboardMerged/assets/KeyboardProIcon.png?v=2.2-6
 Maintainer: Axs <qiaozhani000@163.com>
 """
 
@@ -31,7 +31,7 @@ INFO_PLIST = {
     "CFBundlePackageType": "BNDL",
     "CFBundleShortVersionString": "2.2",
     "CFBundleSignature": "????",
-    "CFBundleVersion": "2.2-5",
+    "CFBundleVersion": "2.2-6",
     "CFBundleDisplayName": "KeyboardPro",
     "NSPrincipalClass": "KeyboardHookRootListController",
 }
@@ -170,10 +170,11 @@ def main():
         assert content[name] == payloads[name]
     root = plistlib.loads(content["./Library/PreferenceBundles/keyboardhook.bundle/Root.plist"])
     keys = [i.get("key") for i in root["items"]]
-    assert "enableGlassBoard" in keys and "enableSystemKeyboardCorner" not in keys and "systemKeyboardCornerRadius" not in keys
+    assert "enableGlassBoard" in keys and "enableCornerRadius" in keys and "cornerRadius" in keys
+    assert "enableSystemKeyboardCorner" not in keys and "systemKeyboardCornerRadius" not in keys
     visible = " ".join(str(i.get(k, "")) for i in root["items"] for k in ("label", "footerText"))
     assert "GlassBoard" not in visible, "internal product name must not appear in visible settings text"
-    print("  Root.plist: enableGlassBoard present, old system corner removed, items", len(keys))
+    print("  Root.plist: WeChat corner controls and system glass switch present; items", len(keys))
     control_text = gzip.decompress(p["control.tar.gz"]).decode("utf-8")
     assert "Package: com.yourepo.axs.keyboardhook" in control_text
     assert "Name: KeyboardPro" in control_text
