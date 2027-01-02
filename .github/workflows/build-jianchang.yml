@@ -3,10 +3,6 @@ name: Build JianChang rootless
 on:
   workflow_dispatch:
 
-concurrency:
-  group: build-jianchang-rootless
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
