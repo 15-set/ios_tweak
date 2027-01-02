@@ -130,7 +130,7 @@ def cave_ctor_bytes(cave_vm, guard_vm, ctor_vm, arm64e):
     ins = [
         b"\xfd\x7b\xbf\xa9",                       # stp x29, x30, [sp, #-0x10]!
         bl(cave_vm + 4, guard_vm),                 # guard; x9/x10 cannot hold LR across BL
-        struct.pack("<I", 0x34000000 | (((disabled - (cave_vm + 8)) >> 2) & 0x7ffff) << 5),  # cbz w0, disabled
+        struct.pack("<I", 0x35000000 | (((disabled - (cave_vm + 8)) >> 2) & 0x7ffff) << 5),  # cbnz w0, disabled (marker exists)
         struct.pack("<I", 0x14000000 | (((ctor_vm + (8 if arm64e else 4) - (cave_vm + 12)) >> 2) & 0x3ffffff)),
         b"\xfd\x7b\xc1\xa8",                       # ldp x29, x30, [sp], #0x10
         b"\xff\x0f\x5f\xd6" if arm64e else b"\xc0\x03\x5f\xd6",  # retab / ret

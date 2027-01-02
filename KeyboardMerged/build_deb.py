@@ -6,20 +6,20 @@ import gzip, hashlib, io, lzma, os, plistlib, struct, sys, tarfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(ROOT)
-OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-4_iphoneos-arm64.deb")
+OUT = os.path.join(ROOT, "com.yourepo.axs.keyboardhook_2.2-5_iphoneos-arm64e.deb")
 PREFS_BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "compiled_keyboardhook")
 
 CONTROL = """Package: com.yourepo.axs.keyboardhook
-Architecture: iphoneos-arm64
+Architecture: iphoneos-arm64e
 Name: KeyboardPro
-Version: 2.2-4
+Version: 2.2-5
 Description: 自定义系统与微信输入法的外观，包括颜色、按键样式、阴影、边框及圆角效果，并提供独立开关。
 Author: baiy, King <qiaozhani000@163.com>
 Section: Tweaks
 Depends: mobilesubstrate
 Recommends: preferenceloader
 Conflicts: lym.keyboardhook, com.tsangbaby.kbrc
-Icon: https://raw.githubusercontent.com/15-set/ios_tweak/keyboardpro-glassboard-231/KeyboardMerged/assets/KeyboardProIcon.png?v=2.2-4
+Icon: https://raw.githubusercontent.com/15-set/ios_tweak/keyboardpro-glassboard-231/KeyboardMerged/assets/KeyboardProIcon.png?v=2.2-5
 Maintainer: Axs <qiaozhani000@163.com>
 """
 
@@ -31,7 +31,7 @@ INFO_PLIST = {
     "CFBundlePackageType": "BNDL",
     "CFBundleShortVersionString": "2.2",
     "CFBundleSignature": "????",
-    "CFBundleVersion": "2.2-4",
+    "CFBundleVersion": "2.2-5",
     "CFBundleDisplayName": "KeyboardPro",
     "NSPrincipalClass": "KeyboardHookRootListController",
 }
@@ -44,17 +44,17 @@ PL_ENTRY = {
 }
 
 FILES = [
-    ("./var/jb/Library/MobileSubstrate/DynamicLibraries/Keyboardhook.dylib", os.path.join(ROOT, "bin", "Keyboardhook.dylib"), 0o755),
-    ("./var/jb/Library/MobileSubstrate/DynamicLibraries/Keyboardhook.plist",
+    ("./Library/MobileSubstrate/DynamicLibraries/Keyboardhook.dylib", os.path.join(ROOT, "bin", "Keyboardhook.dylib"), 0o755),
+    ("./Library/MobileSubstrate/DynamicLibraries/Keyboardhook.plist",
      os.path.join(ROOT, "assets", "Keyboardhook.plist"), 0o644),
-    ("./var/jb/Library/MobileSubstrate/DynamicLibraries/kbrc.dylib", os.path.join(ROOT, "bin", "kbrc.dylib"), 0o755),
-    ("./var/jb/Library/MobileSubstrate/DynamicLibraries/kbrc.plist", os.path.join(ROOT, "bin", "kbrc.plist"), 0o644),
-    ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Info.plist", None, 0o644),
-    ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Root.plist", os.path.join(ROOT, "Root.plist"), 0o644),
-    ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/icon@2x.png",
+    ("./Library/MobileSubstrate/DynamicLibraries/kbrc.dylib", os.path.join(ROOT, "bin", "kbrc.dylib"), 0o755),
+    ("./Library/MobileSubstrate/DynamicLibraries/kbrc.plist", os.path.join(ROOT, "bin", "kbrc.plist"), 0o644),
+    ("./Library/PreferenceBundles/keyboardhook.bundle/Info.plist", None, 0o644),
+    ("./Library/PreferenceBundles/keyboardhook.bundle/Root.plist", os.path.join(ROOT, "Root.plist"), 0o644),
+    ("./Library/PreferenceBundles/keyboardhook.bundle/icon@2x.png",
      os.path.join(ROOT, "assets", "icon@2x.png"), 0o644),
-    ("./var/jb/Library/PreferenceBundles/keyboardhook.bundle/keyboardhook", PREFS_BIN, 0o755),
-    ("./var/jb/Library/PreferenceLoader/Preferences/keyboardhook.plist", None, 0o644),
+    ("./Library/PreferenceBundles/keyboardhook.bundle/keyboardhook", PREFS_BIN, 0o755),
+    ("./Library/PreferenceLoader/Preferences/keyboardhook.plist", None, 0o644),
 ]
 
 def tar_from(members):
@@ -168,9 +168,11 @@ def main():
     for name in payloads:
         assert name in content, "missing " + name
         assert content[name] == payloads[name]
-    root = plistlib.loads(content["./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Root.plist"])
+    root = plistlib.loads(content["./Library/PreferenceBundles/keyboardhook.bundle/Root.plist"])
     keys = [i.get("key") for i in root["items"]]
     assert "enableGlassBoard" in keys and "enableSystemKeyboardCorner" not in keys and "systemKeyboardCornerRadius" not in keys
+    visible = " ".join(str(i.get(k, "")) for i in root["items"] for k in ("label", "footerText"))
+    assert "GlassBoard" not in visible, "internal product name must not appear in visible settings text"
     print("  Root.plist: enableGlassBoard present, old system corner removed, items", len(keys))
     control_text = gzip.decompress(p["control.tar.gz"]).decode("utf-8")
     assert "Package: com.yourepo.axs.keyboardhook" in control_text
@@ -185,10 +187,10 @@ def main():
         verify_cd(content[binpath], k)
         sls = fat_slices(content[binpath])
         assert {(x[0], x[1]) for x in sls} == {(0x0100000C, 0), (0x0100000C, 0x80000002)}
-    prefs = content["./var/jb/Library/PreferenceBundles/keyboardhook.bundle/keyboardhook"]
+    prefs = content["./Library/PreferenceBundles/keyboardhook.bundle/keyboardhook"]
     assert b"KeyboardHookRootListController" in prefs, "prefs controller class missing"
     assert b"specifiers" in prefs and b"loadSpecifiersFromPlistName" in prefs, "prefs specifier loader missing"
-    assert plistlib.loads(content["./var/jb/Library/PreferenceBundles/keyboardhook.bundle/Info.plist"])["CFBundleExecutable"] == "keyboardhook"
+    assert plistlib.loads(content["./Library/PreferenceBundles/keyboardhook.bundle/Info.plist"])["CFBundleExecutable"] == "keyboardhook"
     print("  prefs: controller class, specifiers loader, Info.plist executable OK")
     print("ALL CHECKS PASSED")
 
