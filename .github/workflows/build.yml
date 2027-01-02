@@ -3,7 +3,19 @@ name: build-insulation
 on:
   push:
     branches: [main]
+    paths:
+      - 'Tweak.x'
+      - 'Makefile'
+      - 'control'
+      - 'insulation.plist'
+      - 'InsulationPrefs/**'
+      - 'layout/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+concurrency:
+  group: build-insulation
+  cancel-in-progress: true
 
 permissions:
   contents: write
