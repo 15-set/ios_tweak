@@ -11,7 +11,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: jianchang-d0136-panel-arm64e
-        with:
           persist-credentials: false
       - name: Verify sources and get iOS toolchain
         working-directory: JianChang
@@ -19,14 +18,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-import plistlib
-r=plistlib.load(open("prefs/Resources/Root.plist","rb")); sw={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
-assert sw=={"JCLogoutDeskWake":True},sw
-assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
-assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
-assert "com.tencent.xin" in open("WeChatMini.mm").read()
-print("D0138 source invariants OK")
-PY
+          import plistlib
+          r=plistlib.load(open("prefs/Resources/Root.plist","rb")); switches={x.get("key"):x.get("default") for x in r["items"] if x.get("cell")=="PSSwitchCell"}
+          assert switches=={"JCLogoutDeskWake":True},switches
+          assert "requestDesktopWakeOnce:" not in open("prefs/JianChangPrefs.xm").read()
+          assert "JCLogoutDeskWake" in open("DesktopWake.mm").read()
+          assert "JCForceOnce136" not in open("DesktopWake.mm").read()
+          assert "com.tencent.xin" in open("WeChatMini.mm").read()
+          print("D0138 persistent logout wake switch and WeChat-only module verified")
+          PY
           cat > /tmp/probe.c <<'EOF'
           int call_one(int (*f)(int), int i) { return f(i)+1; }
           EOF
